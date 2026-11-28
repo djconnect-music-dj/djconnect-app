@@ -9125,6 +9125,14 @@ public final class DJConnectAppModel: ObservableObject {
             ? [identity.deviceID, boundary].joined(separator: "|") : nil
     }
 
+    var musicCanvasPairingScope: String {
+        let local = Self.normalizedHomeAssistantURL(from: haLocalURL.isEmpty ? homeAssistantURL : haLocalURL)
+        let remote = Self.normalizedHomeAssistantURL(from: haRemoteURL)
+        return [profileDJSettingsBoundOwner ?? "", profileDJSettingsContext ?? "",
+                pairingTaskGeneration.uuidString, local?.absoluteString ?? "",
+                remote?.absoluteString ?? ""].joined(separator: "|")
+    }
+
     func bindProfileDJSettings(active: Bool) {
         reconcileLegacyCastScope()
         let owner = profileSettingsOwnerFence.owner(context: profileDJSettingsContext,
@@ -17445,7 +17453,7 @@ public final class DJConnectAppModel: ObservableObject {
         else if mode == .remote && localTransportProbeAfter == nil {
             localTransportProbeAfter = Date().addingTimeInterval(15)
         }
-        haConnectionMode = mode
+        if haConnectionMode != mode { haConnectionMode = mode }
         // The reporter may arrive after playback was applied. Rebind only the
         // public proxy URL now, so a working external status never leaves the
         // cover retrying the unavailable local address until another track.
