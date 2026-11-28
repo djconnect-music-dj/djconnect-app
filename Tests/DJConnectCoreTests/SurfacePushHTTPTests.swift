@@ -47,10 +47,11 @@ private func pushHTTPConfig() -> URLSessionConfiguration {
     return c
 }
 @Suite(.serialized) @MainActor struct SurfacePushHTTPTests {
-    private func client() -> DJConnectClient {
+    private func client(clientType: DJConnectClientType = .ios) -> DJConnectClient {
         let s = URLSession(configuration:pushHTTPConfig())
         return DJConnectClient(baseURL:URL(string:"http://127.0.0.1:18766")!,
-            identity:.init(deviceID:"djconnect-ios-ABCDEF123456",deviceName:"Fixture",clientType:.ios,firmware:"4.0.0",platform:.ios),
+            identity:.init(deviceID:"djconnect-\(clientType.rawValue)-ABCDEF123456",deviceName:"Fixture",clientType:clientType,firmware:"4.0.0",
+                platform: clientType == .macos ? .macos : .ios),
             tokenStore:DJConnectInMemoryTokenStore(token:"paired-fixture-token"),session:s)
     }
     @Test(.isolatedClientResources) func retainedWidgetHTTPSeparatesPairedAndBackgroundAuthority() async throws {
@@ -391,12 +392,25 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
         if readback && scenario == "mismatch" { payload["enabled"] = false }
         return (200, try JSONSerialization.data(withJSONObject: payload))
     }
-    func client() -> DJConnectClient {
+    func client(clientType: DJConnectClientType = .ios) -> DJConnectClient {
         let configuration = URLSessionConfiguration.ephemeral; configuration.protocolClasses = [OrdinaryWidgetConsentWire.self]
         return DJConnectClient(baseURL: URL(string: "https://"+host)!,
-            identity: .init(deviceID: "djconnect-ios-ABCDEF123456", deviceName: "Synthetic fixture", clientType: .ios, firmware: "4.1.0", platform: .ios),
+            identity: .init(deviceID: "djconnect-\(clientType.rawValue)-ABCDEF123456", deviceName: "Synthetic fixture",
+                clientType: clientType, firmware: "4.1.0", platform: clientType == .macos ? .macos : .ios),
             tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-ordinary-device-token"), session: URLSession(configuration: configuration))
     }
+}
+@Test(.isolatedClientResources)
+@MainActor func macWidgetConsentUsesThePairedMacIdentity() async throws {
+    let fixture = OrdinaryWidgetConsentFixture("committed")
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+
+    let result = try await fixture.client(clientType: .macos).readWidgetPushConsent(isCurrent: { true })
+    let request = try #require(fixture.requests.first)
+    #expect(!result.enabled && result.revision == 0)
+    #expect(request.value(forHTTPHeaderField: "X-DJConnect-Client-Type") == "macos")
+    #expect(request.value(forHTTPHeaderField: "X-DJConnect-Device-ID") == "djconnect-macos-ABCDEF123456")
 }
 @Test(.isolatedClientResources, arguments: ["committed", "withdrawn", "mismatch", "conflict", "auth", "owner", "lost"])
 @MainActor func ordinaryWidgetConsentRequiresIndependentCurrentReadback(_ scenario: String) async throws {
@@ -469,7 +483,7 @@ func ordinaryWidgetChallengeBindsExactProductionAudienceAndTranscript(_ mutation
 }
 
 extension SurfacePushHTTPTests {
-    @Test(.isolatedClientResources, arguments: ["prepared", "operation", "session", "extra", "version", "state", "duplicate", "bad-uuid", "cancelled"])
+    @Test(.isolatedClientResources, arguments: ["prepared", "mac-prepared", "operation", "session", "extra", "version", "state", "duplicate", "bad-uuid", "cancelled"])
     func widgetPurposePreparationACKIsClosedMetadataAndNeverStartsContext(_ scenario: String) async throws {
         let operation = scenario == "bad-uuid" ? "12345678-1234-4234-8234-123456789abc" : "12345678-1234-7234-8234-123456789abc"
         var reply: [String: Any] = ["contract_version": 1, "state": "prepared", "operation_id": operation, "session_id": "model-original-session"]
@@ -481,13 +495,14 @@ extension SurfacePushHTTPTests {
         var bytes = try JSONSerialization.data(withJSONObject: reply)
         if scenario == "duplicate" { bytes = Data(("{\"state\":\"prepared\"," + String(decoding: bytes.dropFirst(), as: UTF8.self)).utf8) }
         SurfacePushHTTPWire.setup(bytes)
+        let clientType: DJConnectClientType = scenario == "mac-prepared" ? .macos : .ios
         var accepted = false
         do {
-            try await client().prepareNativeWidgetSurface(sessionID: "model-original-session", operationID: operation,
+            try await client(clientType: clientType).prepareNativeWidgetSurface(sessionID: "model-original-session", operationID: operation,
                 isCurrent: { scenario != "cancelled" })
             accepted = true
         } catch { }
-        #expect(accepted == (scenario == "prepared"))
+        #expect(accepted == (scenario == "prepared" || scenario == "mac-prepared"))
         let calls = SurfacePushHTTPWire.captured
         #expect(calls.count == (["bad-uuid", "cancelled"].contains(scenario) ? 0 : 1))
         #expect(calls.allSatisfy { $0.url?.path == "/api/djconnect/v1/push/surface/widget/prepare" && $0.httpMethod == "POST" })
@@ -496,7 +511,8 @@ extension SurfacePushHTTPTests {
             let body = try #require(JSONSerialization.jsonObject(with: requestBytes) as? [String: Any])
             #expect(Set(body.keys) == ["contract_version", "operation_id", "device_id", "client_type", "session_id"])
             #expect(body["contract_version"] as? Int == 1 && body["operation_id"] as? String == operation)
-            #expect(body["client_type"] as? String == "ios")
+            #expect(body["client_type"] as? String == clientType.rawValue)
+            #expect(body["device_id"] as? String == "djconnect-\(clientType.rawValue)-ABCDEF123456")
             #expect(call.value(forHTTPHeaderField: "Authorization") == "Bearer paired-fixture-token")
             #expect(call.value(forHTTPHeaderField: "X-Ambient-Identity") == nil)
         }

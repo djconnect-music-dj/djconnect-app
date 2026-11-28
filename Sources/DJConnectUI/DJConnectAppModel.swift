@@ -13673,6 +13673,43 @@ public final class DJConnectAppModel: ObservableObject {
     nonisolated private static func currentWidgetPushTokenBytes() async -> Data? {
         await WidgetCenter.shared.currentPushInfo?.token
     }
+
+    #if os(macOS) && canImport(Security)
+    private static let embeddedMacWidgetPushEnvironment: DJConnectPushEnvironment? = {
+        // WidgetCenter can have a current token before its extension callback
+        // has populated the shared store. Read the entitlement of the actual
+        // signed extension embedded in this app, never that of the host app.
+        guard let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("DJConnectWidget.appex") else {
+            return nil
+        }
+        var host: SecCode?
+        var hostStatic: SecStaticCode?
+        var widget: SecStaticCode?
+        let flags = SecCSFlags(rawValue: kSecCSSigningInformation)
+        guard SecCodeCopySelf([], &host) == errSecSuccess, let host,
+              SecCodeCopyStaticCode(host, [], &hostStatic) == errSecSuccess, let hostStatic,
+              SecStaticCodeCreateWithPath(url as CFURL, [], &widget) == errSecSuccess, let widget,
+              SecStaticCodeCheckValidity(widget, SecCSFlags(rawValue: kSecCSStrictValidate), nil) == errSecSuccess else {
+            return nil
+        }
+        var hostInfo: CFDictionary?
+        var widgetInfo: CFDictionary?
+        guard SecCodeCopySigningInformation(hostStatic, flags, &hostInfo) == errSecSuccess,
+              SecCodeCopySigningInformation(widget, flags, &widgetInfo) == errSecSuccess,
+              let hostSigning = hostInfo as? [String: Any], let widgetSigning = widgetInfo as? [String: Any],
+              let team = hostSigning[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty,
+              widgetSigning[kSecCodeInfoTeamIdentifier as String] as? String == team,
+              widgetSigning[kSecCodeInfoIdentifier as String] as? String == "dev.djconnect.mac.track-insight-widget",
+              let entitlements = widgetSigning[kSecCodeInfoEntitlementsDict as String] as? [String: Any] else {
+            return nil
+        }
+        switch entitlements["com.apple.developer.aps-environment"] as? String {
+        case "development": return .sandbox
+        case "production": return .production
+        default: return nil
+        }
+    }()
+    #endif
     #endif
 
     struct NativePushInventoryAttempt {
@@ -13756,8 +13793,13 @@ public final class DJConnectAppModel: ObservableObject {
                                    #endif
                                }(),
                                widgetKinds: [widgetKind]) {
-                            let signedEnvironment = DJConnectWidgetPushToken.load(from: shared)?
+                            let callbackEnvironment = DJConnectWidgetPushToken.load(from: shared)?
                                 .environment(matching: bytes, extensionBundleID: token.extensionBundleID)
+                            #if os(macOS) && canImport(Security)
+                            let signedEnvironment = callbackEnvironment ?? Self.embeddedMacWidgetPushEnvironment
+                            #else
+                            let signedEnvironment = callbackEnvironment
+                            #endif
                             observeNativePushToken(bytes, role: .widget, target: [
                                 "instance_id": nativeWidgetRegistrationInstance, // Local operation target, NOT a WidgetInfo placement UUID.
                                 "app_bundle_id": identity.clientType == .macos ? "dev.djconnect.mac" : "dev.djconnect.ios",

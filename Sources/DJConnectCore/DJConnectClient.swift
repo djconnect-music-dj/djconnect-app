@@ -1,6 +1,6 @@
 import Foundation
 import CryptoKit
-#if os(iOS) && !targetEnvironment(simulator) && canImport(DeviceCheck)
+#if canImport(DeviceCheck) && (os(macOS) || (os(iOS) && !targetEnvironment(simulator)))
 import DeviceCheck
 #endif
 
@@ -580,7 +580,10 @@ public final class DJConnectClient: Sendable {
     public func enrollWidgetFirstKey(
         sourceReference: String? = nil, isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws {
-        #if os(iOS) && !targetEnvironment(simulator) && canImport(DeviceCheck)
+        #if canImport(DeviceCheck) && (os(macOS) || (os(iOS) && !targetEnvironment(simulator)))
+        #if os(macOS)
+        guard #available(macOS 27.0, *) else { throw DJConnectError.invalidResponse }
+        #endif
         let service = DCAppAttestService.shared
         guard isCurrent(), service.isSupported, !Self.widgetFirstKeyInFlight else {
             throw DJConnectError.invalidResponse
@@ -743,7 +746,9 @@ public final class DJConnectClient: Sendable {
         route: String, body: Data?, expectedPairing: Data? = nil, reauthorization: Bool = false,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Data {
-        guard identity.clientType == .ios else { throw DJConnectError.invalidResponse }
+        guard identity.clientType == .ios || identity.clientType == .macos else {
+            throw DJConnectError.invalidResponse
+        }
         let originalToken = try loadedToken()
         if let expectedPairing, widgetPairingBinding(token: originalToken) != expectedPairing {
             throw DJConnectError.invalidResponse
@@ -3637,7 +3642,7 @@ public extension DJConnectClient {
     /// The caller starts its separate context operation with a NEW C0 afterward.
     @MainActor public func prepareNativeWidgetSurface(sessionID: String, operationID: String,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
-        guard identity.clientType == .ios, DJConnectSurfacePushCoordinate.identifier(sessionID),
+        guard [.ios, .macos].contains(identity.clientType), DJConnectSurfacePushCoordinate.identifier(sessionID),
               operationID.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", options: .regularExpression) != nil else {
             throw DJConnectError.invalidResponse
         }
