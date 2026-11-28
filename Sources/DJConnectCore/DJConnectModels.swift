@@ -134,6 +134,11 @@ public struct DJConnectWatchProxyVoicePayload: Codable, Sendable {
 }
 
 public enum DJConnectPushEnvironment: String, Codable, Sendable {
+    /// Internal distribution records the validated entitlement before sealing the bundle.
+    public static var internalSigningEnvironment: String? {
+        Bundle.main.object(forInfoDictionaryKey: "DJConnectInternalAPNSEnvironment") as? String
+    }
+
     case sandbox
     case production
 
