@@ -2631,8 +2631,8 @@ public final class DJConnectAppModel: ObservableObject {
     @Published private var llmBackendStatus: DJConnectLLMBackendStatus?
     private var llmBackendStatusContext: [String] = []
     var currentLLMBackendStatus: DJConnectLLMBackendStatus? {
-        guard !isDemoMode, pairingStatus == .paired, isAppInForeground, isConnected,
-              haConnectionMode != .offline, llmBackendStatusContext == currentDeviceSpeechContext else { return nil }
+        guard !isDemoMode, isAppInForeground, actualConnectionMode != .offline,
+              llmBackendStatusContext == currentDeviceSpeechContext else { return nil }
         return llmBackendStatus
     }
 
@@ -10466,6 +10466,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private var endpointStatusRefreshAt: Date?
+    private var endpointStatusRefreshContext: [String] = []
     private var endpointStatusRefreshInProgress = false
 
     /// Only an authenticated, current status response may amend paired routes.
@@ -10506,16 +10507,19 @@ public final class DJConnectAppModel: ObservableObject {
         return true
     }
 
-    func refreshConnectionEndpointsIfNeeded(client: DJConnectClient) async throws {
-        guard !endpointStatusRefreshInProgress,
-              endpointStatusRefreshAt.map({ Date().timeIntervalSince($0) >= 60 }) ?? true else { return }
+    func refreshConnectionEndpointsIfNeeded(client: DJConnectClient, recoverMissingAIStatus: Bool = false) async throws {
+        let speechContext = currentDeviceSpeechContext
+        let recentForContext = endpointStatusRefreshContext == speechContext &&
+            (endpointStatusRefreshAt.map { Date().timeIntervalSince($0) < 60 } ?? false)
+        let needsAIStatus = recoverMissingAIStatus && currentLLMBackendStatus == nil
+        guard !endpointStatusRefreshInProgress, !recentForContext || needsAIStatus else { return }
         endpointStatusRefreshInProgress = true
         deviceSpeechAvailability = nil
-        let speechContext = currentDeviceSpeechContext
         defer { endpointStatusRefreshInProgress = false }
         let local = haLocalURL, remote = haRemoteURL, install = defaults.string(forKey: haInstallIDKey)
         let epoch = sessionHistory.responseEpoch
         endpointStatusRefreshAt = Date()
+        endpointStatusRefreshContext = speechContext
         do {
             let response = try await client.postStatus(DJConnectStatusPayload(identity: identity, haPairingStatus: .paired,
                 language: currentRequestLocale, logLevel: logLevel, appBuild: buildVersion,
@@ -10525,8 +10529,11 @@ public final class DJConnectAppModel: ObservableObject {
             guard !Task.isCancelled, epoch == sessionHistory.responseEpoch, isAppInForeground,
                   speechContext == currentDeviceSpeechContext else { return }
             _ = applyStatusEndpoints(response, expectedLocal: local, expectedRemote: remote, expectedInstall: install)
+            endpointStatusRefreshContext = currentDeviceSpeechContext
         } catch {
-            if (error as? DJConnectError)?.invalidatesSessionAuthority == true { throw error }
+            if recoverMissingAIStatus || (error as? DJConnectError)?.invalidatesSessionAuthority == true {
+                throw error
+            }
             // Metadata failure cannot discard a successful playback snapshot.
             log(.debug, "Connection metadata refresh deferred")
         }
@@ -10585,6 +10592,7 @@ public final class DJConnectAppModel: ObservableObject {
         local: String, remote: String, install: String?) {
         _ = applyStatusEndpoints(response, expectedLocal: local, expectedRemote: remote, expectedInstall: install)
         endpointStatusRefreshAt = Date()
+        endpointStatusRefreshContext = currentDeviceSpeechContext
         applyBootstrapContext(
             haInstallID: response.haInstallID,
             integrationVersion: response.integrationVersion,

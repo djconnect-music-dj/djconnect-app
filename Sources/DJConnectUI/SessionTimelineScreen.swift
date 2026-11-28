@@ -3296,14 +3296,14 @@ private struct LLMBackendConnectionStatus: View {
                 }
             } icon: {
                 Image(systemName: attention ? "exclamationmark.triangle" : "sparkles")
-                    .foregroundStyle(attention ? Color.orange : Color.secondary)
+                    .foregroundStyle(.white)
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("connection-llm-backend-status")
             .task {
                 guard model.canRefreshSessionHistory else { return }
                 try? await model.withHomeAssistantClient(notifiesTransportFailure: false) {
-                    try await model.refreshConnectionEndpointsIfNeeded(client: $0)
+                    try await model.refreshConnectionEndpointsIfNeeded(client: $0, recoverMissingAIStatus: true)
                 }
             }
         }
