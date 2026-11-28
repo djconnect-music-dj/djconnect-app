@@ -28,7 +28,7 @@ trap 'rm -rf "$scratch"' EXIT
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 sign_bundle() {
-  local bundle="$1" identifier required_udid profile decoded entitlements
+  local bundle="$1" identifier required_udid profile decoded entitlements apns_environment
   identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Info.plist")"
   required_udid="$ios_device_udid"
   if [[ "$identifier" == *".watch"* ]]; then
@@ -61,12 +61,23 @@ values[key] = "development"
 path.write_bytes(plistlib.dumps(values))
 PYTHON
   fi
+  case "$identifier" in
+    dev.djconnect.ios|dev.djconnect.ios.watch)
+      apns_environment="$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$entitlements")"
+      test "$apns_environment" = development
+      # Seal the selected environment into the bundle for iOS and watchOS, where
+      # Security does not expose the macOS process entitlement reader.
+      /usr/libexec/PlistBuddy -c 'Delete :DJConnectInternalAPNSEnvironment' "$bundle/Info.plist" >/dev/null 2>&1 || true
+      /usr/libexec/PlistBuddy -c "Add :DJConnectInternalAPNSEnvironment string $apns_environment" "$bundle/Info.plist"
+      ;;
+  esac
   cp "$profile" "$bundle/embedded.mobileprovision"
   /usr/bin/codesign --force --sign "$signing_identity" --entitlements "$entitlements" --timestamp=none --generate-entitlement-der "$bundle"
   case "$identifier" in
     dev.djconnect.ios|dev.djconnect.ios.watch)
       /usr/bin/codesign -d --entitlements - --xml "$bundle" > "$scratch/signed.plist"
-      test "$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$scratch/signed.plist")" = development
+      test "$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$scratch/signed.plist")" = "$apns_environment"
+      test "$(/usr/libexec/PlistBuddy -c 'Print :DJConnectInternalAPNSEnvironment' "$bundle/Info.plist")" = "$apns_environment"
       if [[ "$identifier" = dev.djconnect.ios ]]; then
         test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.devicecheck.appattest-environment' "$scratch/signed.plist")" = development
       fi

@@ -15261,6 +15261,8 @@ public final class DJConnectAppModel: ObservableObject {
         }
         return SecTaskCopyValueForEntitlement(task, "com.apple.developer.aps-environment" as CFString, nil) as? String
             ?? SecTaskCopyValueForEntitlement(task, "aps-environment" as CFString, nil) as? String
+        #elseif os(iOS)
+        return DJConnectPushEnvironment.internalSigningEnvironment
         #else
         return nil
         #endif

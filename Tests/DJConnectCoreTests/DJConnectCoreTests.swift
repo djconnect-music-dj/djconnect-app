@@ -13500,6 +13500,8 @@ func gamesKeepRoundSpritesAndMapTouchesIntoCenteredBoard(_ size: CGSize) {
     #expect(!deployment.contains("PUBLIC_RELEASES_TOKEN"))
     #expect(!deployment.contains("gh release download"))
     #expect(resigning.contains("Print :aps-environment"))
+    #expect(resigning.contains("Add :DJConnectInternalAPNSEnvironment string"))
+    #expect(resigning.contains("Print :DJConnectInternalAPNSEnvironment"))
     #expect(deployment.contains("Verified approved artifact checksum."))
     #expect(deployment.contains("Signed standalone iPad bundle."))
     #expect(smoke.contains("--json-output ipad-apps.json"))

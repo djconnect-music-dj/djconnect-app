@@ -5161,15 +5161,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     private static var apsEnvironmentEntitlement: String? {
-        #if os(macOS) && canImport(Security)
-        guard let task = SecTaskCreateFromSelf(nil),
-              let value = SecTaskCopyValueForEntitlement(task, "aps-environment" as CFString, nil) else {
-            return nil
-        }
-        return value as? String
-        #else
-        return nil
-        #endif
+        DJConnectPushEnvironment.internalSigningEnvironment
     }
 
     private func logPush(_ message: String, level: DJConnectWatchLogLevel = .debug) {
