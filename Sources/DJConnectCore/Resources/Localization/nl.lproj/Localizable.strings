@@ -1791,7 +1791,6 @@
 "ui.ask_moments.denied" = "Dit Moment is niet beschikbaar voor deze sessie.";
 "ui.ask_moments.cancelled" = "Je verzoek is gestopt.";
 "ui.ask_moments.cancel_checking" = "Ik controleer of je verzoek is gestopt…";
-"ui.ask_moments.already_saved" = "Dit Moment is al opgeslagen in je sessie.";
 "ui.ask_moments.accepted_not_saved" = "Dit Moment was al klaar. Het is niet opgeslagen.";
 "ui.ask_moments.not_retained" = "Dit Moment wordt niet opgeslagen.";
 "ui.ask_moments.keep_reading" = "Blijf lezen";
