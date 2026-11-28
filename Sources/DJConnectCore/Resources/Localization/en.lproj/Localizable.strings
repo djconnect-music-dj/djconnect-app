@@ -1791,7 +1791,6 @@
 "ui.ask_moments.denied" = "This Moment is not available for this session.";
 "ui.ask_moments.cancelled" = "Your request has stopped.";
 "ui.ask_moments.cancel_checking" = "Checking whether your request has stopped…";
-"ui.ask_moments.already_saved" = "This Moment is already saved in your session.";
 "ui.ask_moments.accepted_not_saved" = "This Moment was already ready. It was not saved.";
 "ui.ask_moments.not_retained" = "This Moment will not be saved.";
 "ui.ask_moments.keep_reading" = "Keep reading";

@@ -1791,7 +1791,6 @@
 "ui.ask_moments.denied" = "Ce Moment n’est pas disponible pour cette session.";
 "ui.ask_moments.cancelled" = "Votre demande a été arrêtée.";
 "ui.ask_moments.cancel_checking" = "Je vérifie si votre demande a été arrêtée…";
-"ui.ask_moments.already_saved" = "Ce Moment est déjà enregistré dans votre session.";
 "ui.ask_moments.accepted_not_saved" = "Ce Moment était déjà prêt. Il n’a pas été enregistré.";
 "ui.ask_moments.not_retained" = "Ce Moment ne sera pas enregistré.";
 "ui.ask_moments.keep_reading" = "Continuer la lecture";
