@@ -14692,9 +14692,9 @@ func parallelClientCasesShareTheirOwnCapsAndKeyQueue(_ caseNumber: Int) async th
     }
     func request(_ index: Int) -> URLRequest { URLRequest(url: URL(string: "https://" + host + "/" + String(index))!) }
     let one = Task { try await firstTransport.prepare(request(0)) }
-    await gates[0].waitForRequest()
+    try await gates[0].waitForRequest()
     let two = Task { try await firstTransport.prepare(request(1)) }
-    await gates[1].waitForRequest()
+    try await gates[1].waitForRequest()
     do {
         await #expect(throws: DJConnectError.invalidResponse) { try await firstTransport.prepare(request(2)) }
         #expect(!recorder.paths.contains("/2")) // The original per-runtime cap stays two.
