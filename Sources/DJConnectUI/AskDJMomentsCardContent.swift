@@ -25,7 +25,12 @@ struct AskDJMomentsCardContent: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(text("title")).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                Button { controller.close() } label: { Image(systemName: "xmark") }
+                Button {
+                    DJConnectHaptics.impact()
+                    controller.close()
+                } label: {
+                    Image(systemName: "xmark")
+                }
                     .djConnectButtonStyle(DJConnectButtonStyle(shape: .icon))
                     .accessibilityLabel(text("close"))
                     .accessibilityIdentifier("ask-moments-close")
@@ -152,7 +157,10 @@ struct AskDJMomentsCatalogue: View {
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), alignment: .leading)], alignment: .leading, spacing: 10) {
                 ForEach(inventory.visibleTypes) { item in
-                    Button { select(item) } label: {
+                    Button {
+                        DJConnectHaptics.selection()
+                        select(item)
+                    } label: {
                         HStack(alignment: .center, spacing: 12) {
                             Image(systemName: symbol(for: item.typeID))
                                 .font(.title2.weight(.medium))
