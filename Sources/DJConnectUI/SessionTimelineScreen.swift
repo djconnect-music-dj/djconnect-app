@@ -453,8 +453,8 @@ struct SessionTimelineScreen: View {
     @State private var feedbackMessage: DJConnectAskDJMessage?
     @State private var menuFrames: [SessionControlIntent.Kind: CGRect] = [:]
     @State private var currentHeaderVisible = true
-    @State private var canvasPresented = false
-    @State private var activeCanvasScope: String?
+    @Binding private var canvasPresented: Bool
+    private let isCanvasActive: Bool
     @State private var composerKeyboardVisible = false
     private var composerBottomPadding: CGFloat {
         #if os(iOS)
@@ -491,10 +491,13 @@ struct SessionTimelineScreen: View {
     @Environment(\.scenePhase) private var scenePhase
 
     init(model: DJConnectAppModel, sessionID: String, activeSession: DJConnectSessionRuntime? = nil,
-         initialAnchor: String? = nil, initialSearchQuery: String = "", openQueueAction: @escaping () -> Void = {}, refreshAction: (() async -> Bool)? = nil) {
+         initialAnchor: String? = nil, initialSearchQuery: String = "", openQueueAction: @escaping () -> Void = {}, refreshAction: (() async -> Bool)? = nil,
+         canvasPresented: Binding<Bool> = .constant(false), isCanvasActive: Bool = false) {
         self.model = model; history = model.sessionHistory; self.sessionID = sessionID
         self.activeSession = activeSession; self.initialAnchor = initialAnchor; self.openQueueAction = openQueueAction
         self.refreshAction = refreshAction
+        _canvasPresented = canvasPresented
+        self.isCanvasActive = isCanvasActive
         let initialQuery = initialSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         _query = State(initialValue: initialQuery)
         _searching = State(initialValue: !initialQuery.isEmpty)
@@ -518,24 +521,6 @@ struct SessionTimelineScreen: View {
 
     private var usesFloatingComposer: Bool { activeSession != nil }
 
-    private var canvasToolbarScope: String? {
-        guard let activeSession, activeSession.id == model.activeDJSession?.id,
-              scenePhase == .active, model.pairingStatus == .paired,
-              !model.isDemoMode, !model.isShowingVibeScape else { return nil }
-        return MusicCanvasView.scope(for: model, scenePhase: scenePhase)
-    }
-
-    private func updateCanvasActivity(_ snapshot: DJConnectCanvasSnapshot?, scope: String) {
-        guard scope == canvasToolbarScope else { return }
-        let enabled = snapshot.map { $0.preferences.enabled && !$0.preferences.selected_targets.isEmpty } ?? false
-        let nextScope = enabled ? scope : nil
-        if activeCanvasScope != nextScope { activeCanvasScope = nextScope }
-    }
-
-    private var isCanvasActive: Bool {
-        activeCanvasScope != nil && activeCanvasScope == canvasToolbarScope
-    }
-
     private var canvasToolbarButton: some View {
         Button { canvasPresented = true } label: {
             Image(systemName: "photo.artframe")
@@ -545,19 +530,6 @@ struct SessionTimelineScreen: View {
         .accessibilityAddTraits(isCanvasActive ? .isSelected : [])
         .accessibilityIdentifier("session-music-canvas")
         .help(text("ui.canvas.open"))
-    }
-
-    private func monitorCanvasActivity() async {
-        // The popup provides its own snapshots while it is open.
-        guard !canvasPresented, let scope = canvasToolbarScope else { return }
-        while !Task.isCancelled && scope == canvasToolbarScope && !canvasPresented {
-            let snapshot = try? await model.withHomeAssistantClient(notifiesTransportFailure: false) {
-                try await $0.musicCanvas()
-            }
-            guard !Task.isCancelled, !canvasPresented else { return }
-            updateCanvasActivity(snapshot, scope: scope)
-            try? await Task.sleep(for: .seconds(15))
-        }
     }
 
     private var allowsHandoffPresentation: Bool {
@@ -1195,12 +1167,6 @@ struct SessionTimelineScreen: View {
             .onDisappear(perform: timelineDidDisappear)
             .accessibilityElement(children: .contain)
             .modifier(timelineAccessibility)
-        }
-        .djConnectPopup(isPresented: $canvasPresented) {
-            MusicCanvasView(model: model, onSnapshot: updateCanvasActivity)
-        }
-        .task(id: canvasPresented ? nil : canvasToolbarScope) {
-            await monitorCanvasActivity()
         }
     }
 
