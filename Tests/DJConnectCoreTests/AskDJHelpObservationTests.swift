@@ -3,6 +3,20 @@ import Testing
 @testable import DJConnectCore
 @testable import DJConnectUI
 
+@Test(.isolatedClientResources) @MainActor
+func helpSelectsOnlyQualifiedPairedOriginsWhenThePreferredRouteIsUnavailable() throws {
+    let insecureHost = try #require(URL(string: "http://ha.example.com:8123"))
+    let local = try #require(URL(string: "http://ha.local:8123"))
+    let remote = try #require(URL(string: "https://ha.example.com"))
+
+    #expect(DJConnectAppModel.askDJHelpOrigin(local: insecureHost, remote: remote, mode: .local) == remote)
+    #expect(DJConnectAppModel.askDJHelpOrigin(local: nil, remote: remote, mode: .local) == remote)
+    #expect(DJConnectAppModel.askDJHelpOrigin(local: local, remote: remote, mode: .local) == local)
+    #expect(DJConnectAppModel.askDJHelpOrigin(local: local, remote: remote, mode: .remote) == remote)
+    #expect(DJConnectAppModel.askDJHelpOrigin(local: insecureHost, remote: insecureHost, mode: .remote) == nil)
+    #expect(DJConnectAppModel.askDJHelpOrigin(local: local, remote: remote, mode: .offline) == nil)
+}
+
 private final class HelpObservationWire: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var body = Data()

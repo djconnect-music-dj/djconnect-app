@@ -1863,12 +1863,25 @@ public final class DJConnectAppModel: ObservableObject {
     }
     private var askDJHelpRuntimeGeneration = UUID()
     func invalidateAskDJHelpObservationContext() { askDJHelpRuntimeGeneration = UUID() }
+
+    static func askDJHelpOrigin(local: URL?, remote: URL?, mode: DJConnectHAConnectionMode) -> URL? {
+        guard mode != .offline else { return nil }
+        let local = local.flatMap {
+            DJConnectHybridTransport.trustedOrigin($0) || DJConnectHybridTransport.isLocalTransportCandidate($0) ? $0 : nil
+        }
+        let remote = remote.flatMap { DJConnectHybridTransport.trustedOrigin($0) ? $0 : nil }
+        return mode == .remote ? remote ?? local : local ?? remote
+    }
+
     var askDJHelpCatalogueReader: AskDJHelpCatalogueModel.Reader? {
         { [weak self] original, surface, language, deadline in
             guard let self, let catalogue = DJConnectAskDJCatalogue.bundled,
                   self.canUseProfileConversation, self.isAppInForeground, !self.isOfflineModeActive,
-                  self.askDJExampleContext() == original, self.language == language,
-                  let origin = Self.normalizedHomeAssistantURL(from: self.haConnectionMode == .remote ? self.haRemoteURL : self.localHomeAssistantURL()) else { throw CancellationError() }
+                  self.askDJExampleContext() == original, self.language == language else { throw CancellationError() }
+            let routes = try self.homeAssistantClientRoutes()
+            guard let origin = Self.askDJHelpOrigin(local: routes.localURL, remote: routes.remoteURL, mode: self.haConnectionMode) else {
+                throw DJConnectError.invalidResponse
+            }
             let generation = self.askDJHelpRuntimeGeneration
             guard ContinuousClock.now < deadline else { throw CancellationError() }
             let request = try DJConnectAskDJHelpObservation.Request(surface: surface, language: language, sessionID: original.sessionID)
