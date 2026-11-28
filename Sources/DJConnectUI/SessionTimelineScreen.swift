@@ -528,7 +528,8 @@ struct SessionTimelineScreen: View {
     private func updateCanvasActivity(_ snapshot: DJConnectCanvasSnapshot?, scope: String) {
         guard scope == canvasToolbarScope else { return }
         let enabled = snapshot.map { $0.preferences.enabled && !$0.preferences.selected_targets.isEmpty } ?? false
-        activeCanvasScope = enabled ? scope : nil
+        let nextScope = enabled ? scope : nil
+        if activeCanvasScope != nextScope { activeCanvasScope = nextScope }
     }
 
     private var isCanvasActive: Bool {
@@ -929,12 +930,6 @@ struct SessionTimelineScreen: View {
                     }
                 }
             }
-            .djConnectPopup(isPresented: $canvasPresented) {
-                MusicCanvasView(model: model, onSnapshot: updateCanvasActivity)
-            }
-            .task(id: canvasPresented ? nil : canvasToolbarScope) {
-                await monitorCanvasActivity()
-            }
             .background(DJConnectMainScreenBackground(mood: activeSession?.selectedMood))
             .coordinateSpace(name: AskDJHelpPanelLayout.coordinateSpace)
             .simultaneousGesture(SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
@@ -1200,6 +1195,12 @@ struct SessionTimelineScreen: View {
             .onDisappear(perform: timelineDidDisappear)
             .accessibilityElement(children: .contain)
             .modifier(timelineAccessibility)
+        }
+        .djConnectPopup(isPresented: $canvasPresented) {
+            MusicCanvasView(model: model, onSnapshot: updateCanvasActivity)
+        }
+        .task(id: canvasPresented ? nil : canvasToolbarScope) {
+            await monitorCanvasActivity()
         }
     }
 

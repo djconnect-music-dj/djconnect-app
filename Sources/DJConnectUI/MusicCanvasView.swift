@@ -10,6 +10,7 @@ struct MusicCanvasView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var snapshot: DJConnectCanvasSnapshot?
     @State private var screenList: ScreenList?
+    @State private var loadedScope: String?
     @State private var busy = false
     @State private var refreshing = false
     @State private var readID = UUID()
@@ -49,7 +50,7 @@ struct MusicCanvasView: View {
     }
 
     private var selected: DJConnectCanvasTarget? {
-        guard let selectedTargetID else { return nil }
+        guard loadedScope == scope, current(scope), let selectedTargetID else { return nil }
         return snapshot?.targets.first { $0.id == selectedTargetID }
     }
 
@@ -64,16 +65,15 @@ struct MusicCanvasView: View {
     }
 
     static func scope(for model: DJConnectAppModel, scenePhase: ScenePhase) -> String {
-        [model.sessionHistory.authorizedProfileID ?? "", model.activeDJSession?.id ?? "",
-         String(describing: model.sessionHistory.responseEpoch), model.homeAssistantURL,
-         model.haLocalURL, model.haRemoteURL,
-         String(describing: model.pairingStatus), String(describing: scenePhase)].joined(separator: "|")
+        [model.musicCanvasPairingScope, model.activeDJSession?.id ?? "",
+         String(describing: scenePhase)].joined(separator: "|")
     }
     private func text(_ key: String) -> String {
         DJConnectLocalization.localized(key: "ui.canvas." + key, language: model.language)
     }
     private func current(_ captured: String) -> Bool {
-        captured == scope && scenePhase == .active && model.pairingStatus == .paired && !model.isDemoMode
+        captured == scope && scenePhase == .active && model.pairingStatus == .paired &&
+            model.activeDJSession != nil && !model.isDemoMode
     }
 
     var body: some View {
@@ -99,7 +99,7 @@ struct MusicCanvasView: View {
                         screenChooser(screenList).disabled(busy || snapshot == nil)
                     }
                 }
-                if let snapshot, !snapshot.image_generation_available {
+                if loadedScope == loadScope, let snapshot, !snapshot.image_generation_available {
                     Text(text("provider_required")).foregroundStyle(.secondary)
                 }
                 if let notice {
@@ -156,26 +156,27 @@ struct MusicCanvasView: View {
         }
         .accessibilityIdentifier(selectedTargetID == nil ? "music-canvas-popup" : "music-canvas-settings-page")
         .task(id: request) { await loadPreview(request) }
-        .task(id: loadScope) {
-            guard !Task.isCancelled, scope == loadScope else { return }
-            snapshot = nil; screenList = nil; selectedTargetID = nil; preview = nil; notice = nil
-            readID = UUID(); operationID = nil; busy = false; refreshing = false
-            artworkRequestTargetID = nil; shownArtworkPreviewRevision = nil
-            guard current(loadScope) else {
-                if scenePhase == .active { notice = text("not_offered") }
-                return
-            }
-            while !Task.isCancelled && current(loadScope) {
-                if !busy { await refresh(loadScope) }
+        .task {
+            // Keep one refresh loop for the sheet. Replacing a transport or
+            // history projection must not turn its responses into new reads.
+            while !Task.isCancelled {
+                let captured = scope
+                updateScope(captured)
+                if current(captured) { await refresh(captured) }
                 try? await Task.sleep(for: .seconds(5))
             }
         }
-        .onChange(of: scenePhase) { _, value in
-            if value != .active {
-                snapshot = nil; screenList = nil; selectedTargetID = nil; preview = nil; shownArtworkPreviewRevision = nil
-            }
-        }
+        .onChange(of: loadScope) { _, value in updateScope(value) }
         .onChange(of: selectedTargetID) { _, _ in openSetting = nil }
+    }
+
+    private func updateScope(_ captured: String) {
+        guard captured == scope, loadedScope != captured else { return }
+        loadedScope = captured
+        snapshot = nil; screenList = nil; selectedTargetID = nil; preview = nil
+        notice = scenePhase == .active && !current(captured) ? text("not_offered") : nil
+        readID = UUID(); operationID = nil; busy = false; refreshing = false
+        artworkRequestTargetID = nil; shownArtworkPreviewRevision = nil
     }
 
     private func returnToScreens() {
