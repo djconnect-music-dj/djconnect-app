@@ -43,8 +43,13 @@ struct PersonaReactionAvatarInteraction<Avatar: View>: View {
     var singleAction: (() -> Void)? = nil
     var singleEnabled = true
     private func activateSingle() {
-        if let singleAction { if singleEnabled { singleAction() } }
-        else if canStart { request(.checkIn) }
+        if let singleAction {
+            guard singleEnabled else { return }
+            DJConnectHaptics.impact()
+            singleAction()
+        } else if canStart {
+            request(.checkIn)
+        }
     }
     private func dispatch(_ kind: DJConnectPersonaReactionKind) {
         if kind == .checkIn { activateSingle() } else if canStart { request(kind) }
