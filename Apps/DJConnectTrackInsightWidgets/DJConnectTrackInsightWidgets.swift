@@ -120,6 +120,7 @@ struct DJConnectSessionWidgetProvider: TimelineProvider {
         }
         let palette = shared.flatMap { DJConnectWidgetPaletteSnapshot.load(from: $0, at: now) }
         let rich = shared.flatMap { DJConnectPassiveSurfaceCache.load(surface: .widget, from: $0, at: now) }
+            .flatMap { $0.projection.schema_version == 4 ? $0 : nil }
         return .init(date: now, snapshot: snapshot, palette: palette, rich: rich)
     }
 }

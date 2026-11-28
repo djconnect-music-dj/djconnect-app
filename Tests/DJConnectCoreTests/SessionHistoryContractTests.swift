@@ -5846,6 +5846,51 @@ func cancelledPresenceMenuReadPreservesConfirmedState(capabilityRead: Bool) asyn
     #expect(model.pairingStatus == .paired)
 }
 
+@Test(.isolatedClientResources) @MainActor func aiBackendStatusRefreshesWhenConnectionContextChanges() async throws {
+    let data = Data(#"{"success":true,"ha_install_id":"same-install","llm_backend_status":"active"}"#.utf8)
+    let fixture = HistoryWireFixture { _ in (200, data, 0) }
+    defer { fixture.close() }
+    let remote = URL(string: "https://ha.example")!
+    let (model, defaults, name) = fixture.model(remoteURL: remote)
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set("same-install", forKey: "DJConnectHAInstallID")
+    model.recordConnectionMode(.remote, baseURL: remote)
+    model.isConnected = true
+    model.language = "en"
+
+    try await model.refreshConnectionEndpointsIfNeeded(client: fixture.client())
+    #expect(model.currentLLMBackendStatus == .active)
+    model.language = "nl"
+    #expect(model.currentLLMBackendStatus == nil)
+    try await model.refreshConnectionEndpointsIfNeeded(client: fixture.client())
+    #expect(model.currentLLMBackendStatus == .active)
+    try await model.refreshConnectionEndpointsIfNeeded(client: fixture.client(), recoverMissingAIStatus: true)
+    #expect(fixture.requests.count == 2)
+}
+
+@Test(.isolatedClientResources) @MainActor func aiBackendStatusRecoversOnRemoteRouteAfterLocalFailure() async throws {
+    let data = Data(#"{"success":true,"ha_install_id":"same-install","llm_backend_status":"active"}"#.utf8)
+    let lan = HistoryWireFixture { _ in throw URLError(.cannotConnectToHost) }
+    let remote = HistoryWireFixture { _ in (200, data, 0) }
+    defer { lan.close(); remote.close() }
+    let (model, defaults, name) = lan.model(remoteURL: remote.baseURL)
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set("same-install", forKey: "DJConnectHAInstallID")
+    model.recordConnectionMode(.remote, baseURL: remote.baseURL)
+    model.isConnected = true
+    let manager = DJConnectHATransportManager(localURL: lan.baseURL, remoteURL: remote.baseURL,
+        allowsRemoteFallback: true, clientFactory: { url in
+            url == lan.baseURL ? lan.client() : remote.client()
+        })
+
+    try await manager.perform {
+        try await model.refreshConnectionEndpointsIfNeeded(client: $0, recoverMissingAIStatus: true)
+    }
+
+    #expect(lan.requests.count == 1 && remote.requests.count == 1)
+    #expect(model.currentLLMBackendStatus == .active)
+}
+
 @Test(.isolatedClientResources) @MainActor func earlierSessionManualSpeechCanRegenerateWithoutAnOldAudioGrant() async throws {
     let receipt = try historyObject()
     let timeline = try historyData(try #require(receipt["archived_timeline"]))

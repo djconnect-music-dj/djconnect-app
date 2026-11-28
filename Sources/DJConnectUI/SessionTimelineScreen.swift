@@ -3296,14 +3296,14 @@ private struct LLMBackendConnectionStatus: View {
                 }
             } icon: {
                 Image(systemName: attention ? "exclamationmark.triangle" : "sparkles")
-                    .foregroundStyle(attention ? Color.orange : Color.secondary)
+                    .foregroundStyle(.white)
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("connection-llm-backend-status")
             .task {
                 guard model.canRefreshSessionHistory else { return }
                 try? await model.withHomeAssistantClient(notifiesTransportFailure: false) {
-                    try await model.refreshConnectionEndpointsIfNeeded(client: $0)
+                    try await model.refreshConnectionEndpointsIfNeeded(client: $0, recoverMissingAIStatus: true)
                 }
             }
         }
@@ -3871,14 +3871,11 @@ struct SessionHorizonTrackContent: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(title).font(.title3.bold())
                     Text(artist).foregroundStyle(.secondary)
-                    if let intro { Text(intro).font(.title3).fixedSize(horizontal: false, vertical: true) }
-                    if SessionContributionLayout.usesWideColumns, let sourceURL {
+                    if let sourceURL {
                         SessionSpotifyAttributionLinks(urls: [sourceURL], alignsWithText: true)
                     }
+                    if let intro { Text(intro).font(.title3).fixedSize(horizontal: false, vertical: true) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if !SessionContributionLayout.usesWideColumns, let sourceURL {
-                SessionSpotifyAttributionLinks(urls: [sourceURL])
             }
         }
         .padding(20).frame(maxWidth: .infinity, alignment: .leading)

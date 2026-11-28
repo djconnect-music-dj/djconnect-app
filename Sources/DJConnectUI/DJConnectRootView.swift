@@ -1701,24 +1701,22 @@ private struct FirstSessionPushChoicesView: View {
                 Text(text(key))
                 Text(text(key + ".detail")).font(.caption).foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private func selectAll(_ enabled: Bool) {
-        choices.askDJ = enabled
-        choices.moments = enabled
-        if model.canChooseNativePushConsent {
-            choices.widget = enabled
-            #if os(iOS)
-            choices.activity = enabled
-            #endif
-        }
+        .toggleStyle(SwitchToggleStyle(tint: .green))
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(text("ui.push.setup.title")).font(.title2.weight(.semibold))
+                VStack(spacing: 16) {
+                    DJConnectHeroGlyph(systemImage: "bell.badge")
+                    Text(text("ui.push.setup.title"))
+                        .font(.title2.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .frame(maxWidth: .infinity)
                 Text(text("ui.push.setup.detail")).foregroundStyle(.secondary)
                 option("ui.settings.moment.notifications", $choices.moments)
                 option("ui.push.setup.ask_dj", $choices.askDJ)
@@ -1727,10 +1725,6 @@ private struct FirstSessionPushChoicesView: View {
                     #if os(iOS)
                     option("ui.surface.push.activity", $choices.activity)
                     #endif
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack { selectAllButtons }
-                    VStack(alignment: .leading) { selectAllButtons }
                 }
                 Button(text("ui.done")) { apply(choices) }
                     .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
@@ -1743,11 +1737,6 @@ private struct FirstSessionPushChoicesView: View {
         }
         .background { DJConnectCanvasBackground() }
         .accessibilityIdentifier("first-session-push-choices")
-    }
-
-    @ViewBuilder private var selectAllButtons: some View {
-        Button(text("ui.push.setup.enable_all")) { selectAll(true) }
-        Button(text("ui.push.setup.disable_all")) { selectAll(false) }
     }
 }
 
@@ -10917,6 +10906,7 @@ struct DJConnectPlaybackSlider: View {
             tracking = editing
             onEditingChanged(editing)
         }
+        .tint(DJConnectGlassAppearance.primaryFill)
         .accessibilityValue(Text("\(Int((min(1, max(0, (value - range.lowerBound) / max(1, range.upperBound - range.lowerBound))) * 100).rounded()))%"))
         .onChange(of: enabled) { _, enabled in
             if !enabled && tracking { tracking = false; onEditingCancelled() }
@@ -10971,7 +10961,6 @@ private struct ProgressScrubberView: View {
                     }
                 }
             )
-            .tint(djConnectAccent)
             .disabled(!canSeek)
             .opacity(canSeek ? 1 : 0.55)
             .accessibilityLabel(localizedKey(model.language, "ui.playback.position"))
@@ -18078,7 +18067,6 @@ struct SettingsView: View {
     @ObservedObject var model: DJConnectAppModel
     var returnToDJSession: () -> Void = {}
     @Environment(\.openURL) private var openURL
-    @State private var retainedWidgetSessionID: String?
     @State private var isShowingResetPairingConfirmation = false
     @State private var isShowingLoggingDisableConfirmation = false
     @State private var diagnosticLogClearFailed = false
@@ -18392,26 +18380,6 @@ struct SettingsView: View {
         .djCompactSettingsListRow()
     }
 
-    private var retainedWidgetConsentToggle: some View {
-        let enabled = model.passiveSurfaces.retainedWidgetEnabled
-        let sessionID = model.activeDJSession?.id
-        let offered = sessionID != nil && retainedWidgetSessionID == sessionID
-        return Toggle(isOn: Binding(
-            get: { model.passiveSurfaces.retainedWidgetEnabled },
-            set: { enabled in Task { await model.setRetainedWidgetContributionEnabled(enabled) } }
-        )) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(localizedKey(model.language, "ui.widget.retained.title"))
-                Text(localizedKey(model.language, "ui.widget.retained.detail"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .disabled(model.passiveSurfaces.busy(.widget) || (!offered && !enabled))
-        .accessibilityIdentifier("settings-widget-retained-contribution")
-        .djCompactSettingsListRow()
-    }
-
     private static func localizedAskDJHistoryExportFallback(language: String) -> String {
         localizedKey(language, "ui.ask.dj.history.export.failed")
     }
@@ -18601,30 +18569,11 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings-ask-dj-notifications")
                         .djCompactSettingsListRow()
                     }
-                    if model.canChooseNativePushConsent || model.passiveSurfaces.retainedWidgetEnabled || retainedWidgetSessionID != nil {
-                        DisclosureGroup {
-                            VStack(alignment: .leading, spacing: 12) {
-                                if model.canChooseNativePushConsent {
-                                    nativePushConsentToggle(.widget, title: "ui.surface.push.widget")
-                                    #if os(iOS)
-                                    nativePushConsentToggle(.liveActivityUpdate, title: "ui.surface.push.activity")
-                                    #endif
-                                }
-                                if model.passiveSurfaces.retainedWidgetEnabled || retainedWidgetSessionID != nil {
-                                    retainedWidgetConsentToggle
-                                }
-                            }
-                            .padding(.top, 8)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(localizedKey(model.language, "ui.surface.visibility"))
-                                Text(localizedKey(model.language, "ui.surface.visibility.detail"))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .accessibilityIdentifier("settings-session-visibility")
-                        .djCompactSettingsListRow()
+                    if model.canChooseNativePushConsent {
+                        nativePushConsentToggle(.widget, title: "ui.surface.push.widget")
+                        #if os(iOS)
+                        nativePushConsentToggle(.liveActivityUpdate, title: "ui.surface.push.activity")
+                        #endif
                     }
                     PermissionStatusRow(
                         title: localizedKey(model.language, "ui.microphone"),
@@ -18792,15 +18741,6 @@ struct SettingsView: View {
             .task {
                 model.refreshPermissionStatuses()
                 model.startPairingWait()
-            }
-            .task(id: model.activeDJSession?.id) {
-                guard let sessionID = model.activeDJSession?.id else {
-                    retainedWidgetSessionID = nil
-                    return
-                }
-                let offered = await model.supportsRetainedWidgetContribution()
-                guard !Task.isCancelled, model.activeDJSession?.id == sessionID else { return }
-                retainedWidgetSessionID = offered ? sessionID : nil
             }
         }
         .djConnectButtonStyle(DJConnectButtonStyle(usesDestructiveGlass: true))

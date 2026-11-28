@@ -74,6 +74,7 @@ struct VibeScapeScreen: View {
     @State private var lastStrokePoint: CGPoint?
     @State private var lastStrokeTime: TimeInterval = 0
     @State private var lastInteractionHaptic: TimeInterval?
+    @State private var lastFestivalStrobe: TimeInterval?
     @State private var unavailable = false
     @State private var visualHelp: DJConnectVisualHelp?
     @State private var helpLoading = false
@@ -83,6 +84,7 @@ struct VibeScapeScreen: View {
     @State private var directionScope: DJConnectVisualDirectionScope = .currentTrack
     @State private var screenIsActive = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDimFlashingLights) private var dimFlashingLights
     @Environment(\.scenePhase) private var scenePhase
 
     private var owner: String? { model.sessionHistory.authorizedProfileID }
@@ -99,6 +101,9 @@ struct VibeScapeScreen: View {
     private var admitted: Bool {
         model.isDemoMode || (model.pairingStatus == .paired && owner != nil && model.activeDJSession?.runtimeState == "active")
     }
+    private var showsFestivalStrobe: Bool {
+        scenePhase == .active && admitted && visit.scene?.family == .festival && !reduceMotion && !dimFlashingLights
+    }
     private func text(_ key: String) -> String { DJConnectLocalization.localized(key: key,language: model.language) }
     var body: some View {
         let controls = ZStack {
@@ -109,6 +114,22 @@ struct VibeScapeScreen: View {
                     .ignoresSafeArea().accessibilityHidden(true)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { canvasBounds = $0 }
                     .gesture(canvasInteraction)
+                    .overlay {
+                        if showsFestivalStrobe {
+                            Color.white
+                                .keyframeAnimator(initialValue: 0.0, trigger: lastFestivalStrobe) { light, intensity in
+                                    light.opacity(intensity)
+                                } keyframes: { _ in
+                                    LinearKeyframe(0.26, duration: 0.025)
+                                    LinearKeyframe(0, duration: 0.09)
+                                    LinearKeyframe(0, duration: 0.24)
+                                    LinearKeyframe(0.20, duration: 0.025)
+                                    LinearKeyframe(0, duration: 0.11)
+                                }
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
             }
             if unavailable {
                 Text(text("ui.vibescape.unavailable"))
@@ -435,7 +456,14 @@ struct VibeScapeScreen: View {
             }
             .exclusively(before: SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
                 if isControlArea(tap.location) { showControls() }
-                else { nudge(at: tap.location, strength: 2.4) }
+                else if visit.scene?.family == .festival {
+                    let time = ProcessInfo.processInfo.systemUptime
+                    guard showsFestivalStrobe, lastFestivalStrobe.map({ time - $0 >= 1.2 }) ?? true else { return }
+                    lastFestivalStrobe = time
+                    DJConnectHaptics.impact()
+                } else {
+                    nudge(at: tap.location, strength: 2.4)
+                }
             })
     }
     private func showControls() {
