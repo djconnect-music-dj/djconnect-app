@@ -12,14 +12,14 @@ import DJConnectCore
         public var authorize: (String, DJConnectPassiveSurface, Bool) async throws -> DJConnectPassiveSurfaceResponse?
         public var read: (String, DJConnectPassiveSurface, String) async throws -> DJConnectPassiveSurfaceResponse
         public var image: (DJConnectPassiveSession.Artwork, DJConnectPassiveSurfaceResponse) async throws -> Data
-        public var negotiate: (() async throws -> Int?)?
+        public var negotiate: (() async throws -> (standard: Int, widget: Int?)?)?
         public var authorizeVersioned: ((String, DJConnectPassiveSurface, Bool, Int) async throws -> DJConnectPassiveSurfaceResponse?)?
         public var readVersioned: ((String, DJConnectPassiveSurface, String, Int) async throws -> DJConnectPassiveSurfaceResponse)?
         public init(available: @escaping () async throws -> Bool,
                     authorize: @escaping (String, DJConnectPassiveSurface, Bool) async throws -> DJConnectPassiveSurfaceResponse?,
                     read: @escaping (String, DJConnectPassiveSurface, String) async throws -> DJConnectPassiveSurfaceResponse,
                     image: @escaping (DJConnectPassiveSession.Artwork, DJConnectPassiveSurfaceResponse) async throws -> Data,
-                    negotiate: (() async throws -> Int?)? = nil,
+                    negotiate: (() async throws -> (standard: Int, widget: Int?)?)? = nil,
                     authorizeVersioned: ((String, DJConnectPassiveSurface, Bool, Int) async throws -> DJConnectPassiveSurfaceResponse?)? = nil,
                     readVersioned: ((String, DJConnectPassiveSurface, String, Int) async throws -> DJConnectPassiveSurfaceResponse)? = nil) {
             self.negotiate = negotiate; self.authorizeVersioned = authorizeVersioned; self.readVersioned = readVersioned
@@ -35,6 +35,7 @@ import DJConnectCore
     public private(set) var renderingRevision = UUID()
     private func notify() { renderingRevision = UUID(); onChange?() }
     private var projectionVersion = 1
+    private var supportsLatestWidgetContribution = false
     private var owner: String?
     private var sessionID: String?
     private var settingsRevision: Int?
@@ -65,26 +66,10 @@ import DJConnectCore
     private var pendingInvalidations: Set<DJConnectPassiveSurface> = []
     private var lastInvalidationSequence = -1
     private var automaticAttempts: Set<DJConnectPassiveSurface> = []
-    private var retainedWidgetRequested = false
     private var lastDiagnosticConfiguration: Set<DJConnectPassiveSurface>?
     public init() {}
     public func enabled(_ surface: DJConnectPassiveSurface) -> Bool { grants[surface] != nil }
     public func busy(_ surface: DJConnectPassiveSurface) -> Bool { tasks[surface] != nil }
-    public var retainedWidgetEnabled: Bool { retainedWidgetRequested || grants[.widget]?.projectionVersion == 4 }
-
-    func setRetainedWidgetEnabled(_ enabled: Bool, services: Services) async {
-        let captured = epoch
-        guard active, !busy(.widget), enabled != retainedWidgetEnabled else { return }
-        let restoreOrdinaryWidget = !enabled && automaticAttempts.contains(.widget)
-        if !enabled { retainedWidgetRequested = false }
-        await setEnabled(enabled, surface: .widget, services: services, retainedLatest: enabled)
-        if enabled, epoch == captured, grants[.widget]?.projectionVersion == 4 {
-            retainedWidgetRequested = true
-        }
-        if restoreOrdinaryWidget, active, epoch == captured, phases[.widget] == .idle {
-            await setEnabled(true, surface: .widget, services: services)
-        }
-    }
 
     /// Typed receiving input from the actual original foreground read only.
     /// No cache/DTO constructor can create this C0, and it is not a successor
@@ -100,7 +85,6 @@ import DJConnectCore
                      settingsRevision nextRevision: Int? = nil, settingsGeneration nextGeneration: String? = nil) {
         let subjectChanged = owner != nextOwner || sessionID != nextSession
         let changed = subjectChanged || settingsRevision != nextRevision || settingsGeneration != nextGeneration
-        if subjectChanged { retainedWidgetRequested = false }
         if changed || active != foreground {
             epoch = UUID(); discovering = false
             if foreground { lastRead = [:] }
@@ -133,21 +117,24 @@ import DJConnectCore
         if !available { await discover(services) }
         guard active, captured == epoch, available else { return }
         for surface in DJConnectPassiveSurface.allCases {
-            guard active, captured == epoch else { return }
-            if !surfaces.contains(surface) {
-                automaticAttempts.remove(surface)
-                if surface == .widget { retainedWidgetRequested = false }
-                if enabled(surface) || busy(surface) {
-                    tasks[surface]?.cancel(); tasks[surface] = nil
-                    versions[surface] = UUID()
-                    await setEnabled(false, surface: surface, services: services)
-                }
+            guard active, captured == epoch, !Task.isCancelled else { return }
+            if !surfaces.contains(surface) || (surface == .widget && !supportsLatestWidgetContribution) {
+                await withdrawAutomaticSurface(surface, services: services)
             } else if !enabled(surface), !busy(surface), !automaticAttempts.contains(surface) {
                 automaticAttempts.insert(surface)
                 await setEnabled(true, surface: surface, services: services,
-                                 retainedLatest: surface == .widget && retainedWidgetRequested)
+                                 retainedLatest: surface == .widget)
             }
         }
+    }
+
+    func withdrawAutomaticSurface(_ surface: DJConnectPassiveSurface, services: Services) async {
+        guard active, !Task.isCancelled else { return }
+        let attempted = automaticAttempts.remove(surface) != nil
+        guard enabled(surface) || busy(surface) || (surface == .widget && attempted) else { return }
+        tasks[surface]?.cancel(); tasks[surface] = nil
+        versions[surface] = UUID()
+        await setEnabled(false, surface: surface, services: services)
     }
     public func suspend() {
         guard active || !tasks.isEmpty || discovering else { return }
@@ -170,14 +157,15 @@ import DJConnectCore
         let captured = epoch; discovering = true
         defer { if captured == epoch { discovering = false } }
         do {
-            let negotiated: Int?
+            let negotiated: (standard: Int, widget: Int?)?
             if let negotiate = services.negotiate { negotiated = try await negotiate() }
             else { negotiated = nil }
             let supported: Bool
-            if services.negotiate != nil { supported = negotiated == 1 || negotiated == 3 }
+            if services.negotiate != nil { supported = negotiated?.standard == 1 || negotiated?.standard == 3 }
             else { supported = try await services.available() }
-            guard captured == epoch, active else { return }
-            projectionVersion = negotiated ?? 1
+            guard captured == epoch, active, !Task.isCancelled else { return }
+            projectionVersion = negotiated?.standard ?? 1
+            supportsLatestWidgetContribution = negotiated?.widget == 4
             available = supported
             if !supported { grants = [:]; caches = [:]; nativeCaptures = [:]; notify() }
         } catch { if captured == epoch { available = false } }
@@ -220,7 +208,6 @@ import DJConnectCore
                 } else { phases[surface] = .idle }
             } catch {
                 guard current(captured, version, surface) else { return }
-                if retainedLatest { retainedWidgetRequested = false }
                 onDiagnostic?("authorize_failed surface=\(surface.rawValue) reason=\(Self.diagnosticCode(error))")
                 grants[surface] = nil; caches[surface] = nil; nativeCaptures[surface] = nil; phases[surface] = .unavailable; notify()
             }
@@ -320,7 +307,6 @@ import DJConnectCore
                     guard current(captured, version, surface) else { return }
                     onDiagnostic?("read_failed surface=\(surface.rawValue) withdraws=\(Self.withdraws(error)) reason=\(Self.diagnosticCode(error))")
                     if Self.withdraws(error) {
-                        if surface == .widget { retainedWidgetRequested = false }
                         grants[surface] = nil; caches[surface] = nil; nativeCaptures[surface] = nil; phases[surface] = .unavailable; notify()
                     }
                     // A network failure is not a fresh observation. Original

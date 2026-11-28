@@ -21,8 +21,9 @@ private func passiveOriginal() throws -> [String: Any] {
 private func passiveDecode(_ json: [String: Any]) throws -> DJConnectPassiveSurfaceResponse {
     try JSONDecoder().decode(DJConnectPassiveSurfaceResponse.self, from: JSONSerialization.data(withJSONObject: json))
 }
-private func passiveCurrent(surface: DJConnectPassiveSurface = .widget, mutation: (inout [String: Any]) -> Void = { _ in }) throws -> DJConnectPassiveSurfaceResponse {
-    var root = try passiveOriginal()
+private func passiveCurrent(surface: DJConnectPassiveSurface = .widget, original: [String: Any]? = nil,
+                            mutation: (inout [String: Any]) -> Void = { _ in }) throws -> DJConnectPassiveSurfaceResponse {
+    var root = try original ?? passiveOriginal()
     var p = try #require(root["passive_session"] as? [String: Any])
     let old = try #require((p["as_of"] as? String).flatMap(DJConnectHistoryEntry.date))
     let shift = Date().timeIntervalSince(old) - 0.02
@@ -510,13 +511,23 @@ private func passivePNG() throws -> Data {
 }
 
 @Test(.isolatedClientResources) @MainActor func passiveAutomaticConfigurationAuthorizesOnceAndRevalidatesWithoutAnotherSwitch() async throws {
-    let widget = try passiveCurrent(), activity = try passiveCurrent(surface: .liveActivity)
+    let widget = try passiveCurrentWidgetV4()
+    let activity = try passiveCurrent(surface: .liveActivity) {
+        $0["session_id"] = widget.passive_session.session_id
+        $0["navigation"] = ["kind": "open_session", "session_id": widget.passive_session.session_id]
+        $0["artwork"] = []
+    }
     let model = PassiveSessionSurfaceModel()
     var writes: [String] = [], reads = 0
-    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, surface, enabled in
-        writes.append(surface.rawValue + (enabled ? ":on" : ":off"))
-        return enabled ? (surface == .widget ? widget : activity) : nil
-    }, read: { _, surface, _ in reads += 1; return surface == .widget ? widget : activity }, image: { _, _ in Data() })
+    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in nil },
+        read: { _, _, _ in activity }, image: { _, _ in Data() }, negotiate: { (1, 4) },
+        authorizeVersioned: { _, surface, enabled, _ in
+            writes.append(surface.rawValue + (enabled ? ":on" : ":off"))
+            return enabled ? (surface == .widget ? widget : activity) : nil
+        }, readVersioned: { _, surface, _, _ in
+            reads += 1
+            return surface == .widget ? widget : activity
+        })
     await model.reconcileAutomatic(surfaces: [.widget, .liveActivity], services: services)
     #expect(writes.isEmpty)
     model.bind(owner: "A", sessionID: widget.passive_session.session_id, foreground: true)
@@ -537,11 +548,11 @@ private func passivePNG() throws -> Data {
 }
 
 @Test(.isolatedClientResources) @MainActor func passiveAutomaticUncertainAuthorizationIsNotReplayedByResumeOrTicks() async throws {
-    let model = PassiveSessionSurfaceModel(), response = try passiveCurrent()
+    let model = PassiveSessionSurfaceModel(), response = try passiveCurrentWidgetV4()
     var writes = 0
-    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in
-        writes += 1; throw URLError(.timedOut)
-    }, read: { _, _, _ in response }, image: { _, _ in Data() })
+    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in nil },
+        read: { _, _, _ in response }, image: { _, _ in Data() }, negotiate: { (1, 4) },
+        authorizeVersioned: { _, _, _, _ in writes += 1; throw URLError(.timedOut) })
     model.bind(owner: "A", sessionID: response.passive_session.session_id, foreground: true)
     for _ in 0..<5 { await model.reconcileAutomatic(surfaces: [.widget], services: services) }
     model.suspend(); model.bind(owner: "A", sessionID: response.passive_session.session_id, foreground: true)
@@ -553,13 +564,14 @@ private func passivePNG() throws -> Data {
 }
 
 @Test(.isolatedClientResources) @MainActor func passiveAutomaticOSRemovalFencesLateImageAndRevokesImmediately() async throws {
-    let model = PassiveSessionSurfaceModel(), response = try passiveCurrent(), png = try passivePNG()
+    let model = PassiveSessionSurfaceModel(), response = try passiveCurrentWidgetV4(), png = try passivePNG()
     var disabled = 0
-    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, enabled in
-        if !enabled { disabled += 1; return nil }; return response
-    }, read: { _, _, _ in response }, image: { _, _ in
-        try? await Task.sleep(for: .milliseconds(80)); return png
-    })
+    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in nil },
+        read: { _, _, _ in response }, image: { _, _ in
+            try? await Task.sleep(for: .milliseconds(80)); return png
+        }, negotiate: { (1, 4) }, authorizeVersioned: { _, _, enabled, _ in
+            if !enabled { disabled += 1; return nil }; return response
+        })
     model.bind(owner: "A", sessionID: response.passive_session.session_id, foreground: true)
     let preparation = Task { await model.reconcileAutomatic(surfaces: [.widget], services: services) }
     try await Task.sleep(for: .milliseconds(20))
@@ -569,13 +581,14 @@ private func passivePNG() throws -> Data {
 }
 
 @Test(.isolatedClientResources) @MainActor func passiveDiagnosticsIdentifyWidgetWithdrawalWithoutLeakingPrivateFieldsOrRetryingWrites() async throws {
-    let response = try passiveCurrent(), model = PassiveSessionSurfaceModel()
+    let response = try passiveCurrentWidgetV4(), model = PassiveSessionSurfaceModel()
     var events: [String] = [], writes = 0
     model.onDiagnostic = { events.append($0) }
     model.bind(owner: "SECRET_OWNER", sessionID: response.passive_session.session_id, foreground: true)
-    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in
-        writes += 1; return response
-    }, read: { _, _, _ in throw DJConnectError.routeMissing(message: "SECRET_SERVER_MESSAGE") }, image: { _, _ in Data() })
+    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in nil },
+        read: { _, _, _ in response }, image: { _, _ in Data() }, negotiate: { (1, 4) },
+        authorizeVersioned: { _, _, _, _ in writes += 1; return response },
+        readVersioned: { _, _, _, _ in throw DJConnectError.routeMissing(message: "SECRET_SERVER_MESSAGE") })
     await model.reconcileAutomatic(surfaces: [.widget], services: services)
     #expect(model.enabled(.widget) && model.caches[.widget] != nil)
     model.refresh(services, force: true)
@@ -922,6 +935,47 @@ private func passiveRetainedV4Fixture() throws -> [String: Any] {
     let result = try await client.authorizePassiveSurface(sessionID: sessionID, surface: .widget, enabled: true,
                                                           projectionVersion: 4, retainedLatest: true)
     #expect(result?.passive_session.schema_version == 4)
+}
+
+@Test(.isolatedClientResources) @MainActor func passiveAutomaticWidgetChoiceIncludesAndWithdrawsLatestContribution() async throws {
+    let response = try passiveCurrentWidgetV4()
+    let legacy = try passiveCurrent()
+    let model = PassiveSessionSurfaceModel()
+    var writes: [String] = []
+    var versions: (standard: Int, widget: Int?) = (3, 4)
+    let services = PassiveSessionSurfaceModel.Services(available: { false }, authorize: { _, _, _ in nil },
+        read: { _, _, _ in response }, image: { _, _ in Data() },
+        negotiate: { versions }, authorizeVersioned: { _, surface, enabled, version in
+            writes.append("\(surface.rawValue):\(enabled):\(version)")
+            return enabled ? response : nil
+        })
+    model.bind(owner: "widget-owner", sessionID: response.passive_session.session_id, foreground: true)
+
+    await model.reconcileAutomatic(surfaces: [], services: services)
+    #expect(writes.isEmpty)
+    await model.reconcileAutomatic(surfaces: [.widget], services: services)
+    #expect(writes == ["widget:true:4"])
+    #expect(model.caches[.widget]?.projection.currentWidgetContribution(at: Date())?.purpose == "retained_latest")
+    await model.reconcileAutomatic(surfaces: [.widget], services: services)
+    #expect(writes.count == 1)
+    await model.withdrawAutomaticSurface(.widget, services: services)
+    #expect(writes == ["widget:true:4", "widget:false:4"])
+    #expect(!model.enabled(.widget) && model.caches[.widget] == nil)
+
+    versions = (standard: 1, widget: nil)
+    model.bind(owner: "older-core", sessionID: legacy.passive_session.session_id, foreground: true)
+    await model.reconcileAutomatic(surfaces: [.widget], services: services)
+    #expect(writes.count == 2 && !model.enabled(.widget))
+    #expect(legacy.passive_session.currentWidgetContribution(at: Date()) == nil)
+}
+
+private func passiveCurrentWidgetV4() throws -> DJConnectPassiveSurfaceResponse {
+    let fixture = try passiveRetainedV4Fixture()
+    let examples = try #require(fixture["examples"] as? [[String: Any]])
+    let projection = try #require(examples.first?["passive_session"])
+    return try passiveCurrent(original: [
+        "success": true, "contract_version": 1, "grant_id": "fixture-v4-grant", "passive_session": projection
+    ])
 }
 
 @Test(.isolatedClientResources) func passiveV3ActivityTrackOutlivesOnlyTheShorterContributionWithinItsOwnLease() throws {

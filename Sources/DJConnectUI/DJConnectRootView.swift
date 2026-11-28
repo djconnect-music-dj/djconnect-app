@@ -18067,7 +18067,6 @@ struct SettingsView: View {
     @ObservedObject var model: DJConnectAppModel
     var returnToDJSession: () -> Void = {}
     @Environment(\.openURL) private var openURL
-    @State private var retainedWidgetSessionID: String?
     @State private var isShowingResetPairingConfirmation = false
     @State private var isShowingLoggingDisableConfirmation = false
     @State private var diagnosticLogClearFailed = false
@@ -18381,26 +18380,6 @@ struct SettingsView: View {
         .djCompactSettingsListRow()
     }
 
-    private var retainedWidgetConsentToggle: some View {
-        let enabled = model.passiveSurfaces.retainedWidgetEnabled
-        let sessionID = model.activeDJSession?.id
-        let offered = sessionID != nil && retainedWidgetSessionID == sessionID
-        return Toggle(isOn: Binding(
-            get: { model.passiveSurfaces.retainedWidgetEnabled },
-            set: { enabled in Task { await model.setRetainedWidgetContributionEnabled(enabled) } }
-        )) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(localizedKey(model.language, "ui.widget.retained.title"))
-                Text(localizedKey(model.language, "ui.widget.retained.detail"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .disabled(model.passiveSurfaces.busy(.widget) || (!offered && !enabled))
-        .accessibilityIdentifier("settings-widget-retained-contribution")
-        .djCompactSettingsListRow()
-    }
-
     private static func localizedAskDJHistoryExportFallback(language: String) -> String {
         localizedKey(language, "ui.ask.dj.history.export.failed")
     }
@@ -18590,18 +18569,13 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings-ask-dj-notifications")
                         .djCompactSettingsListRow()
                     }
-                    if model.canChooseNativePushConsent || model.passiveSurfaces.retainedWidgetEnabled || retainedWidgetSessionID != nil {
+                    if model.canChooseNativePushConsent {
                         DisclosureGroup {
                             VStack(alignment: .leading, spacing: 12) {
-                                if model.canChooseNativePushConsent {
-                                    nativePushConsentToggle(.widget, title: "ui.surface.push.widget")
-                                    #if os(iOS)
-                                    nativePushConsentToggle(.liveActivityUpdate, title: "ui.surface.push.activity")
-                                    #endif
-                                }
-                                if model.passiveSurfaces.retainedWidgetEnabled || retainedWidgetSessionID != nil {
-                                    retainedWidgetConsentToggle
-                                }
+                                nativePushConsentToggle(.widget, title: "ui.surface.push.widget")
+                                #if os(iOS)
+                                nativePushConsentToggle(.liveActivityUpdate, title: "ui.surface.push.activity")
+                                #endif
                             }
                             .padding(.top, 8)
                         } label: {
@@ -18781,15 +18755,6 @@ struct SettingsView: View {
             .task {
                 model.refreshPermissionStatuses()
                 model.startPairingWait()
-            }
-            .task(id: model.activeDJSession?.id) {
-                guard let sessionID = model.activeDJSession?.id else {
-                    retainedWidgetSessionID = nil
-                    return
-                }
-                let offered = await model.supportsRetainedWidgetContribution()
-                guard !Task.isCancelled, model.activeDJSession?.id == sessionID else { return }
-                retainedWidgetSessionID = offered ? sessionID : nil
             }
         }
         .djConnectButtonStyle(DJConnectButtonStyle(usesDestructiveGlass: true))

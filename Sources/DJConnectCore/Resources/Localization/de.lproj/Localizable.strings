@@ -1741,8 +1741,6 @@
 "ui.for_you.choose_output" = "Wähle, wo du diesen Mix abspielen möchtest.";
 "ui.for_you.preparing" = "Neue Mix-Auswahl für deine Stimmung wird vorbereitet…";
 
-"ui.widget.retained.title" = "Letzter DJ-Beitrag im Widget";
-"ui.widget.retained.detail" = "Erlaube dem großen Widget, den letzten verfügbaren DJ-Beitrag dieser Session anzuzeigen.";
 
 "ui.push.setup.watch_settings" = "Erlaube DJConnect-Mitteilungen in der Watch-App auf deinem iPhone und aktiviere diese Auswahl dann erneut.";
 "ui.push.setup.title" = "Mitteilungen und Sitzungsanzeige";

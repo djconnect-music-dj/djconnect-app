@@ -3218,6 +3218,11 @@ private extension PassiveSurfaceOwnerPolicy {
 public extension DJConnectClient {
     func passiveSurfaceAvailable() async throws -> Bool { try await passiveSurfaceProjectionVersion() != nil }
     func passiveSurfaceProjectionVersion(retainedWidget: Bool = false) async throws -> Int? {
+        guard let versions = try await passiveSurfaceProjectionVersions() else { return nil }
+        return retainedWidget ? versions.widget : versions.standard
+    }
+
+    func passiveSurfaceProjectionVersions() async throws -> (standard: Int, widget: Int?)? {
         struct Capability: Decodable {
             struct Descriptor: Decodable, PassiveSurfaceOwnerPolicy {
                 struct RetainedLatest: Decodable {
@@ -3259,15 +3264,15 @@ public extension DJConnectClient {
         guard c.validatesOwnerSurfaceContract() else { return nil }
         if let versions = c.projection_versions {
             guard c.default_projection_version == 1, versions.contains(1) else { return nil }
-            if retainedWidget {
-                guard versions.contains(4), let retained = c.retained_latest,
-                      retained.surface == "widget", retained.projection_version == 4,
-                      retained.consent_field == "retained_latest", retained.maximum_publication_seconds == 1800 else { return nil }
-                return 4
+            let standard = versions.contains(3) ? 3 : 1
+            if versions.contains(4), let retained = c.retained_latest,
+               retained.surface == "widget", retained.projection_version == 4,
+               retained.consent_field == "retained_latest", retained.maximum_publication_seconds == 1800 {
+                return (standard, 4)
             }
-            return versions.contains(3) ? 3 : 1
+            return (standard, nil)
         }
-        return retainedWidget ? nil : 1
+        return (1, nil)
     }
 
     /// Call only for an explicit foreground choice bound to the current Session.

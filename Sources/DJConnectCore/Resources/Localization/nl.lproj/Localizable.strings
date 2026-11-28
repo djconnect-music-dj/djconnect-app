@@ -1741,8 +1741,6 @@
 "ui.for_you.choose_output" = "Kies waar je deze mix wilt afspelen.";
 "ui.for_you.preparing" = "Nieuwe mixkeuzes voor je stemming worden klaargezet…";
 
-"ui.widget.retained.title" = "Laatste DJ-bijdrage in de widget";
-"ui.widget.retained.detail" = "Sta toe dat de grote widget de laatste beschikbare DJ-bijdrage uit deze sessie toont.";
 
 "ui.push.setup.watch_settings" = "Sta DJConnect-meldingen toe in de Watch-app op je iPhone en zet deze keuze daarna weer aan.";
 "ui.push.setup.title" = "Meldingen en sessieweergave";

@@ -3002,6 +3002,7 @@ public final class DJConnectAppModel: ObservableObject {
         let settingsGeneration: String?
         let moodRevision: Int?
         let mood: String
+        let widgetUpdatesEnabled: Bool
     }
     private var automaticPassiveContext: AutomaticPassiveContext?
     private var lastAutomaticPassiveQueryAt: Date?
@@ -13215,7 +13216,12 @@ public final class DJConnectAppModel: ObservableObject {
         if !enabled { setNativePushAllowed(false, for: .widget) }
         observedWidgetPlacement = nil
         lastAutomaticPassiveQueryAt = nil
-        scheduleAutomaticPassiveSessionSurfaces()
+        if enabled {
+            scheduleAutomaticPassiveSessionSurfaces()
+        } else {
+            lastPublishedPassiveRevision = nil
+            syncSessionSurfaces()
+        }
         objectWillChange.send()
     }
 
@@ -13596,7 +13602,7 @@ public final class DJConnectAppModel: ObservableObject {
             return try PassiveSessionSurfaceModel.cachePNG(for: image.image)
         }, negotiate: { [weak self] in
             guard let self else { throw CancellationError() }
-            return try await self.withHomeAssistantClient { try await $0.passiveSurfaceProjectionVersion() }
+            return try await self.withHomeAssistantClient { try await $0.passiveSurfaceProjectionVersions() }
         }, authorizeVersioned: { [weak self] session, surface, enabled, version in
             guard let self else { throw CancellationError() }
             return try await self.withHomeAssistantClient(allowsOperationReplay: false) {
@@ -13614,24 +13620,6 @@ public final class DJConnectAppModel: ObservableObject {
         if !profileDJSettings.negotiated { await refreshProfileDJSettings() }
         bindPassiveSessionSurfaces()
         await passiveSurfaces.discover(passiveSurfaceServices)
-    }
-    func supportsRetainedWidgetContribution() async -> Bool {
-        guard !isDemoMode, pairingStatus == .paired, isAppInForeground,
-              let session = activeDJSession, session.runtimeState == "active" else { return false }
-        let version = try? await withHomeAssistantClient(notifiesTransportFailure: false) {
-            try await $0.passiveSurfaceProjectionVersion(retainedWidget: true)
-        }
-        return !Task.isCancelled && activeDJSession?.id == session.id && version == 4
-    }
-    func setRetainedWidgetContributionEnabled(_ enabled: Bool) async {
-        guard let sessionID = activeDJSession?.id else { return }
-        if enabled {
-            guard await supportsRetainedWidgetContribution() else { return }
-            await preparePassiveSurfaceControls()
-        }
-        guard !Task.isCancelled, activeDJSession?.id == sessionID else { return }
-        bindPassiveSessionSurfaces()
-        await passiveSurfaces.setRetainedWidgetEnabled(enabled, services: passiveSurfaceServices)
     }
     public func setPassiveSurface(_ surface: DJConnectPassiveSurface, enabled: Bool) async {
         let removed = enabled ? [] : retireRemovedDirectSessionSurfaces(configured: Set(DJConnectPassiveSurface.allCases.filter { $0 != surface }))
@@ -13697,7 +13685,8 @@ public final class DJConnectAppModel: ObservableObject {
         let context = AutomaticPassiveContext(binding: settings.binding, session: sessionID,
             settingsRevision: settings.snapshot.session?.revision ?? settings.snapshot.defaults_revision,
             settingsGeneration: settings.snapshot.session?.generation,
-            moodRevision: activeDJSession?.moodRevision, mood: activeDJSession?.selectedMood ?? "")
+            moodRevision: activeDJSession?.moodRevision, mood: activeDJSession?.selectedMood ?? "",
+            widgetUpdatesEnabled: completedFirstSessionPushSetup && updatesPlacedWidgets)
         if automaticPassiveContext != context {
             automaticPassiveTask?.cancel(); automaticPassiveTask = nil
             automaticPassiveTaskID = UUID(); lastAutomaticPassiveQueryAt = nil
@@ -13717,16 +13706,20 @@ public final class DJConnectAppModel: ObservableObject {
                   isCurrentNativePushInventory(inventoryAttempt, role: .liveActivityUpdate) else { return }
             var surfaces: Set<DJConnectPassiveSurface> = []
             #if canImport(WidgetKit)
+            if !context.widgetUpdatesEnabled {
+                await passiveSurfaces.withdrawAutomaticSurface(.widget, services: passiveSurfaceServices)
+                guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
+            }
             do {
                 let configured = try await WidgetCenter.shared.currentConfigurations()
                 guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
                 let widgetKind = DJConnectSessionSurfaceSnapshot.widgetKind
                 let hasPlacedWidget = configured.contains { $0.kind == widgetKind }
-                if hasPlacedWidget { surfaces.insert(.widget) }
+                if hasPlacedWidget && context.widgetUpdatesEnabled { surfaces.insert(.widget) }
                 if completedFirstSessionPushSetup, let pairing = nativePushConsentPairing,
                    observedWidgetPlacement?.pairing != pairing || observedWidgetPlacement?.placed != hasPlacedWidget {
                     observedWidgetPlacement = (pairing, hasPlacedWidget)
-                    let wantsWidgetPush = hasPlacedWidget && updatesPlacedWidgets
+                    let wantsWidgetPush = surfaces.contains(.widget)
                     if wantsWidgetPush != nativePushAllowed(.widget) {
                         setNativePushAllowed(wantsWidgetPush, for: .widget)
                     }
@@ -14030,12 +14023,20 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func publishPassiveSessionCaches(in shared: UserDefaults, publication: SessionSurfaceNativeCustody.Ticket, at now: Date) -> Bool? {
-        let richWidget = passiveSurfaces.caches[.widget].flatMap { $0.isCurrent(at: now) ? $0.removingExpiredFields(at: now) : nil }
+        let widgetUpdatesEnabled = updatesPlacedWidgets
+        let richWidget = widgetUpdatesEnabled
+            ? passiveSurfaces.caches[.widget].flatMap {
+                $0.projection.schema_version == 4 && $0.isCurrent(at: now) ? $0.removingExpiredFields(at: now) : nil
+            }
+            : nil
         var richChanged = false
         if lastPublishedPassiveRevision != passiveSurfaces.renderingRevision {
+            let hasStoredWidget = shared.object(forKey: DJConnectPassiveSurfaceCache.key(.widget)) != nil
             richChanged = !(lastPublishedWidgetRich?.hasSameDisplayContent(as: richWidget) ?? (richWidget == nil))
+                || (!widgetUpdatesEnabled && hasStoredWidget)
             for surface in DJConnectPassiveSurface.allCases {
-                let value = passiveSurfaces.caches[surface].flatMap { $0.isCurrent(at: now) ? $0.removingExpiredFields(at: now) : nil }
+                let value = surface == .widget ? richWidget :
+                    passiveSurfaces.caches[surface].flatMap { $0.isCurrent(at: now) ? $0.removingExpiredFields(at: now) : nil }
                 guard publication.isCurrent else { return nil }
                 try? DJConnectPassiveSurfaceCache.replace(value, surface: surface, in: shared)
             }

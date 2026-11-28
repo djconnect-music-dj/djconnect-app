@@ -282,8 +282,7 @@ public struct DJConnectPassiveSession: Codable, Equatable, Hashable, Sendable {
         isCurrent(at: now) && contribution?.isCurrent(at: now) == true ? contribution : nil
     }
     public func currentWidgetContribution(at now: Date) -> Contribution? {
-        guard surface == .widget else { return nil }
-        guard schema_version == 4 else { return currentContribution(at: now) }
+        guard surface == .widget, schema_version == 4 else { return nil }
         return isCurrent(at: now) && latest_contribution?.isCurrent(at: now) == true ? latest_contribution : nil
     }
     public func currentPlayback(at now: Date) -> NowPlaying? {
