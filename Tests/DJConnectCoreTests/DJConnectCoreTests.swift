@@ -9,16 +9,15 @@ import Testing
 private final class PushReplyGate: @unchecked Sendable {
     private let lock = NSLock()
     private var reply: (() -> Void)?
-    private var waiter: CheckedContinuation<Void, Never>?
     func install(_ reply: @escaping () -> Void) {
-        let waiting = lock.withLock { self.reply = reply; let value = waiter; waiter = nil; return value }
-        waiting?.resume()
+        lock.withLock { self.reply = reply }
     }
-    func waitForRequest() async {
-        await withCheckedContinuation { continuation in
-            let ready = lock.withLock { if reply != nil { return true }; waiter = continuation; return false }
-            if ready { continuation.resume() }
+    func waitForRequest() async throws {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !lock.withLock({ reply != nil }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
         }
+        try #require(lock.withLock { reply != nil }, "Expected the HTTP request to reach the test gate")
     }
     func release() {
         let callback = lock.withLock { let value = reply; reply = nil; return value }
@@ -707,6 +706,13 @@ private func musicDiscoveryPushPayload() -> [AnyHashable: Any] {
             ]
         ]
     ]
+}
+
+private func visiblePushOptInDefaults() throws -> UserDefaults {
+    let defaults = try testDefaults()
+    defaults.set(true, forKey: "DJConnectFirstSessionPushSetupCompleted")
+    defaults.set(true, forKey: "DJConnectAskDJNotificationsEnabled")
+    return defaults
 }
 
 @MainActor
@@ -3895,7 +3901,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
 
 @MainActor
 @Test(.isolatedClientResources) func macOSDevelopmentPushRegistrationAcceptsCanonicalSandboxResponse() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let recorder = RequestRecorder()
     let session = mockSession(host: "push-sandbox.local") { request in
         recorder.append(request)
@@ -3923,7 +3929,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
 
 @MainActor
 @Test(.isolatedClientResources) func macOSPushMissingBootstrapProofFetchesProofAndRetriesRegistration() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let recorder = RequestRecorder()
     let registerPayloads = RequestJSONRecorder()
     let issuerPayloads = RequestJSONRecorder()
@@ -4015,7 +4021,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
 
 @MainActor
 @Test(.isolatedClientResources) func statusResponseBootstrapContextIsUsedForPushIssuerRequest() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let recorder = RequestRecorder()
     let issuerPayloads = RequestJSONRecorder()
     let registerAttempts = RequestCounter()
@@ -4086,7 +4092,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
 
 @MainActor
 @Test(.isolatedClientResources) func macOSPushInvalidBootstrapProofStopsWithoutIssuerRetry() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let recorder = RequestRecorder()
     let registerAttempts = RequestCounter()
     let session = mockSession(host: "push-invalid-bootstrap.local") { request in
@@ -4123,7 +4129,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
 
 @MainActor
 @Test(.isolatedClientResources) func macOSPushInvalidBootstrapProofAfterFreshProofStopsBestEffort() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let recorder = RequestRecorder()
     let registerAttempts = RequestCounter()
     let bootstrapAttempts = RequestCounter()
@@ -4193,7 +4199,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
 
 @MainActor
 @Test(.isolatedClientResources) func macOSPushBootstrapProofUnavailableStopsBestEffort() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let recorder = RequestRecorder()
     let session = mockSession(host: "push-bootstrap-unavailable.local") { request in
         recorder.append(request)
@@ -4253,7 +4259,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
         "invalid_push_environment",
         "bootstrap_rate_limited",
     ] {
-        let defaults = try testDefaults()
+        let defaults = try visiblePushOptInDefaults()
         let recorder = RequestRecorder()
         let host = "push-central-\(code.replacingOccurrences(of: "_", with: "-")).local"
         let session = mockSession(host: host) { request in
@@ -4306,7 +4312,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
 
 @MainActor
 @Test(.isolatedClientResources) func macOSPushIssuerRejectsInvalidProofPrefixClientSide() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let recorder = RequestRecorder()
     let session = mockSession(host: "push-invalid-issuer-proof.local") { request in
         recorder.append(request)
@@ -4358,7 +4364,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
 
 @MainActor
 @Test(.isolatedClientResources) func macOSPushIssuerRejectsExpiredProofClientSide() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let recorder = RequestRecorder()
     let expired = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
     let session = mockSession(host: "push-expired-issuer-proof.local") { request in
@@ -4411,7 +4417,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
 
 @MainActor
 @Test(.isolatedClientResources) func macOSPushRegistrationCoalescesDuplicateTokenCallbacksDuringBootstrapRecovery() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let recorder = RequestRecorder()
     let registerAttempts = RequestCounter()
     let session = mockSession(host: "push-coalesce-bootstrap.local") { request in
@@ -4475,7 +4481,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
 
 @MainActor
 @Test(.isolatedClientResources) func sandboxPushRegistrationRejectsProductionResponseEnvironment() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let recorder = RequestRecorder()
     let session = mockSession(host: "push-production-mismatch.local") { request in
         recorder.append(request)
@@ -13455,13 +13461,13 @@ func gamesKeepRoundSpritesAndMapTouchesIntoCenteredBoard(_ size: CGSize) {
     #expect(deployment.contains("bash Tools/release/sign_internal_macos_bundle.sh"))
     #expect(installer.contains("Print :com.apple.developer.aps-environment"))
     #expect(deployment.contains("target_device"))
-    #expect(deployment.contains("test \"$TARGET_DEVICE\" = macbook"))
+    #expect(deployment.contains(#"[[ "$TARGET_DEVICE" = macbook || "$TARGET_DEVICE" = macmini ]]"#))
     #expect(deployment.contains("test \"$PAIRED_WATCH_VALIDATION\" = disabled"))
     #expect(!deployment.contains("Refuse distribution without an approved operational manifest"))
     #expect(deployment.contains("macmini-build"))
     #expect(deployment.contains("StrictHostKeyChecking=yes"))
     #expect(deployment.contains("bash Tools/release/install_signed_macos_archive.sh"))
-    #expect(deployment.contains("installed_hosts\": [\"macmini\", \"macbook\"]"))
+    #expect(deployment.contains(#""installed_hosts": ["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]"#))
     #expect(installer.contains("signed archive checksum mismatch"))
     #expect(installer.contains("unexpected deployment host"))
     #expect(installer.contains("codesign --verify --deep --strict"))
@@ -14003,7 +14009,7 @@ private extension String {
 }
 
 @MainActor @Test(.isolatedClientResources) func pushRegistrationRequiresExplicitServerConfirmation() async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     let session = mockSession(host: "push-unconfirmed.local") { request in
         (try httpResponse(for: request, statusCode: 200), Data(#"{"success":true,"push_supported":true,"push_environment":"sandbox"}"#.utf8))
     }
@@ -14091,7 +14097,7 @@ private extension String {
 
 @MainActor @Test(.isolatedClientResources) func obsoletePushRegistrationCannotAcceptOrReportFailureAfterHARouteChange() async throws {
     for fails in [false, true] {
-        let defaults = try testDefaults(), gate = PushReplyGate()
+        let defaults = try visiblePushOptInDefaults(), gate = PushReplyGate()
         let host = "push-obsolete-\(fails).local"
         let session = mockSession(host: host) { request in
             throw DeferredPushReply(gate: gate, response: try httpResponse(for: request, statusCode: fails ? 500 : 200),
@@ -14099,7 +14105,7 @@ private extension String {
         }
         let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
         model.handleRemoteNotificationDeviceToken(Data([1, 2]))
-        await gate.waitForRequest()
+        try await gate.waitForRequest()
         model.homeAssistantURL = "http://different-installation.local:8123"
         gate.release()
         try await Task.sleep(for: .milliseconds(300))
@@ -14109,14 +14115,14 @@ private extension String {
 }
 
 @MainActor @Test(.isolatedClientResources) func obsoletePushRegistrationCannotReconfirmAfterUnpairing() async throws {
-    let defaults = try testDefaults(), gate = PushReplyGate()
+    let defaults = try visiblePushOptInDefaults(), gate = PushReplyGate()
     let session = mockSession(host: "push-unpaired.local") { request in
         throw DeferredPushReply(gate: gate, response: try httpResponse(for: request, statusCode: 200),
                                 data: Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8))
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: "push-unpaired.local", session: session)
     model.handleRemoteNotificationDeviceToken(Data([1, 2]))
-    await gate.waitForRequest()
+    try await gate.waitForRequest()
     model.pairingStatus = .unpaired
     gate.release()
     try await Task.sleep(for: .milliseconds(300))
@@ -14138,7 +14144,7 @@ private extension String {
 }
 
 @MainActor @Test(.isolatedClientResources) func pushRegistrationRecoversOnceAfterForegroundOwnerEpochTransition() async throws {
-    let defaults = try testDefaults(), gate = PushReplyGate(), counter = RequestCounter()
+    let defaults = try visiblePushOptInDefaults(), gate = PushReplyGate(), counter = RequestCounter()
     let session = mockSession(host: "push-owner-transition.local") { request in
         counter.increment()
         let response = try httpResponse(for: request, statusCode: 200)
@@ -14148,7 +14154,7 @@ private extension String {
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: "push-owner-transition.local", session: session)
     model.handleRemoteNotificationDeviceToken(Data([4, 5]))
-    await gate.waitForRequest()
+    try await gate.waitForRequest()
     model.sessionHistory.reset()
     gate.release()
     for _ in 0..<100 where !defaults.bool(forKey: "DJConnectPushRegistered") {
@@ -14160,7 +14166,7 @@ private extension String {
 
 @MainActor @Test(.isolatedClientResources) func pushOwnerTransitionRecoveryIsBoundedAndDoesNotRetryInBackground() async throws {
     for background in [false, true] {
-        let defaults = try testDefaults(), first = PushReplyGate(), second = PushReplyGate(), counter = RequestCounter()
+        let defaults = try visiblePushOptInDefaults(), first = PushReplyGate(), second = PushReplyGate(), counter = RequestCounter()
         let host = "push-owner-bounded-\(background).local"
         let session = mockSession(host: host) { request in
             counter.increment()
@@ -14170,11 +14176,11 @@ private extension String {
         }
         let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
         model.handleRemoteNotificationDeviceToken(Data([6, 7]))
-        await first.waitForRequest()
+        try await first.waitForRequest()
         if background { model.markInactiveSession() } else { model.sessionHistory.reset() }
         first.release()
         if !background {
-            await second.waitForRequest()
+            try await second.waitForRequest()
             model.sessionHistory.reset()
             second.release()
         }
@@ -14186,7 +14192,7 @@ private extension String {
 
 @MainActor @Test(.isolatedClientResources, arguments: [503, 401])
 func pushFailureCannotWithdrawPairingWithoutIndependentHTTPRefusal(_ failure: Int) async throws {
-    let defaults = try testDefaults()
+    let defaults = try visiblePushOptInDefaults()
     defaults.set(true, forKey: "DJConnectPushRegistered") // An earlier confirmation must not survive this failure.
     let host = "push-reload-" + UUID().uuidString.lowercased() + ".local"
     let counter = RequestCounter()
@@ -14686,9 +14692,9 @@ func parallelClientCasesShareTheirOwnCapsAndKeyQueue(_ caseNumber: Int) async th
     }
     func request(_ index: Int) -> URLRequest { URLRequest(url: URL(string: "https://" + host + "/" + String(index))!) }
     let one = Task { try await firstTransport.prepare(request(0)) }
-    await gates[0].waitForRequest()
+    try await gates[0].waitForRequest()
     let two = Task { try await firstTransport.prepare(request(1)) }
-    await gates[1].waitForRequest()
+    try await gates[1].waitForRequest()
     do {
         await #expect(throws: DJConnectError.invalidResponse) { try await firstTransport.prepare(request(2)) }
         #expect(!recorder.paths.contains("/2")) // The original per-runtime cap stays two.
@@ -14858,7 +14864,7 @@ func discoveryPlayAdmitsOnlyOneRequestWhileTheOriginalReplyIsPending(_ fails: Bo
     let item = DJConnectMusicDiscoveryItem(id: "one", kind: .track, title: "One", uri: "spotify:track:one", reason: "Fixture")
     let other = DJConnectMusicDiscoveryItem(id: "two", kind: .track, title: "Two", uri: "spotify:track:two", reason: "Fixture")
     let original = Task { await model.playMusicDiscoveryItem(item, sectionID: "fresh") }
-    await gate.waitForRequest()
+    try await gate.waitForRequest()
     #expect(model.playingMusicDiscoveryItemID == item.id)
     for _ in 0..<10 {
         #expect(await model.playMusicDiscoveryItem(item, sectionID: "fresh") == false)
@@ -14912,7 +14918,7 @@ func discoveryPlayRefreshesTheQueueAfterAnyPreselectionReadFinishes(_ oldReadInF
     model.apply(commandResponse:try JSONDecoder().decode(DJConnectCommandResponse.self,from:old))
     #expect(model.queueItems.count == 12)
     let earlier = oldReadInFlight ? Task { await model.refreshQueue() } : nil
-    if oldReadInFlight { await gate.waitForRequest() }
+    if oldReadInFlight { try await gate.waitForRequest() }
     let item = DJConnectMusicDiscoveryItem(id:"new",kind:kind,title:"Selected item",uri:"spotify:\(kind.rawValue):new",reason:"Fixture")
     #expect(await model.playMusicDiscoveryItem(item,sectionID:"fresh"))
     if oldReadInFlight {
@@ -15531,11 +15537,13 @@ func demoEntryClearsPriorSessionFailureAfterOptionalRePairing(rePair: Bool) asyn
     let suiteName = "MomentNotificationPermission-" + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
+    defaults.set(true, forKey: "DJConnectFirstSessionPushSetupCompleted")
     let model = DJConnectAppModel(
         defaults: defaults,
-        tokenStore: DJConnectInMemoryTokenStore(),
+        tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-fixture-token"),
         startBackgroundTasks: false
     )
+    model.pairingStatus = .paired
 
     model.setMomentNotificationsEnabled(true)
 

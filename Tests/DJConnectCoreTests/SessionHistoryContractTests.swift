@@ -360,7 +360,10 @@ private final class HistoryWireFixture: @unchecked Sendable {
         defaults.set(baseURL.absoluteString, forKey: "DJConnectHomeAssistantURL")
         defaults.set(baseURL.absoluteString, forKey: "DJConnectHALocalURL")
         defaults.set("local", forKey: "DJConnectHAConnectionMode")
-        if momentNotifications { defaults.set(true, forKey: "DJConnectMomentNotificationsEnabled") }
+        if momentNotifications {
+            defaults.set(true, forKey: "DJConnectFirstSessionPushSetupCompleted")
+            defaults.set(true, forKey: "DJConnectMomentNotificationsEnabled")
+        }
         if let remoteURL { defaults.set(remoteURL.absoluteString, forKey: "DJConnectHARemoteURL") }
         return (DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-fixture-token"),
                                  urlSession: session(), startBackgroundTasks: false), defaults, name)
