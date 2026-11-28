@@ -1704,21 +1704,17 @@ private struct FirstSessionPushChoicesView: View {
         }
     }
 
-    private func selectAll(_ enabled: Bool) {
-        choices.askDJ = enabled
-        choices.moments = enabled
-        if model.canChooseNativePushConsent {
-            choices.widget = enabled
-            #if os(iOS)
-            choices.activity = enabled
-            #endif
-        }
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(text("ui.push.setup.title")).font(.title2.weight(.semibold))
+                VStack(spacing: 16) {
+                    DJConnectHeroGlyph(systemImage: "bell.badge")
+                    Text(text("ui.push.setup.title"))
+                        .font(.title2.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .frame(maxWidth: .infinity)
                 Text(text("ui.push.setup.detail")).foregroundStyle(.secondary)
                 option("ui.settings.moment.notifications", $choices.moments)
                 option("ui.push.setup.ask_dj", $choices.askDJ)
@@ -1727,10 +1723,6 @@ private struct FirstSessionPushChoicesView: View {
                     #if os(iOS)
                     option("ui.surface.push.activity", $choices.activity)
                     #endif
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack { selectAllButtons }
-                    VStack(alignment: .leading) { selectAllButtons }
                 }
                 Button(text("ui.done")) { apply(choices) }
                     .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
@@ -1743,11 +1735,6 @@ private struct FirstSessionPushChoicesView: View {
         }
         .background { DJConnectCanvasBackground() }
         .accessibilityIdentifier("first-session-push-choices")
-    }
-
-    @ViewBuilder private var selectAllButtons: some View {
-        Button(text("ui.push.setup.enable_all")) { selectAll(true) }
-        Button(text("ui.push.setup.disable_all")) { selectAll(false) }
     }
 }
 

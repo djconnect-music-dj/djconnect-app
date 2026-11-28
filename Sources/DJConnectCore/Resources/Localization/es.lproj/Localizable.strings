@@ -1749,8 +1749,6 @@
 "ui.push.setup.ask_dj" = "Respuestas de Ask DJ";
 "ui.push.setup.ask_dj.detail" = "Recibe una notificación cuando DJConnect responda a tu pregunta.";
 "ui.push.setup.detail" = "Elige qué funciones quieres usar en este dispositivo. Puedes cambiar cada opción en Ajustes.";
-"ui.push.setup.enable_all" = "Activar todo";
-"ui.push.setup.disable_all" = "Desactivar todo";
 "ui.surface.visibility" = "Visualización de la sesión";
 "ui.surface.visibility.detail" = "Elige dónde puede mostrar tu sesión este dispositivo.";
 "ui.surface.push.widget" = "Widget";
