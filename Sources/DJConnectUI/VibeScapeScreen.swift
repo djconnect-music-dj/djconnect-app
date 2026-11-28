@@ -114,22 +114,21 @@ struct VibeScapeScreen: View {
                     .ignoresSafeArea().accessibilityHidden(true)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { canvasBounds = $0 }
                     .gesture(canvasInteraction)
-                    .overlay {
-                        if showsFestivalStrobe {
-                            Color.white
-                                .keyframeAnimator(initialValue: 0.0, trigger: lastFestivalStrobe) { light, intensity in
-                                    light.opacity(intensity)
-                                } keyframes: { _ in
-                                    LinearKeyframe(0.26, duration: 0.025)
-                                    LinearKeyframe(0, duration: 0.09)
-                                    LinearKeyframe(0, duration: 0.24)
-                                    LinearKeyframe(0.20, duration: 0.025)
-                                    LinearKeyframe(0, duration: 0.11)
-                                }
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
+            }
+            if !unavailable && showsFestivalStrobe {
+                Color.white
+                    .keyframeAnimator(initialValue: 0.0, trigger: lastFestivalStrobe) { light, intensity in
+                        light.opacity(intensity)
+                    } keyframes: { _ in
+                        LinearKeyframe(0.26, duration: 0.025)
+                        LinearKeyframe(0, duration: 0.09)
+                        LinearKeyframe(0, duration: 0.24)
+                        LinearKeyframe(0.20, duration: 0.025)
+                        LinearKeyframe(0, duration: 0.11)
                     }
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             if unavailable {
                 Text(text("ui.vibescape.unavailable"))
