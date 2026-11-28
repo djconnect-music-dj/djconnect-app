@@ -1701,7 +1701,9 @@ private struct FirstSessionPushChoicesView: View {
                 Text(text(key))
                 Text(text(key + ".detail")).font(.caption).foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .toggleStyle(SwitchToggleStyle(tint: .green))
     }
 
     var body: some View {
