@@ -50,7 +50,7 @@ struct MusicCanvasView: View {
     }
 
     private var selected: DJConnectCanvasTarget? {
-        guard loadedScope == scope, current(scope), let selectedTargetID else { return nil }
+        guard loadedScope == scope, canDisplay(scope), let selectedTargetID else { return nil }
         return snapshot?.targets.first { $0.id == selectedTargetID }
     }
 
@@ -65,15 +65,21 @@ struct MusicCanvasView: View {
     }
 
     static func scope(for model: DJConnectAppModel, scenePhase: ScenePhase) -> String {
+        // A native sheet can briefly make its scene inactive. Suspend requests
+        // and actions while inactive, preserving the current foreground card.
         [model.musicCanvasPairingScope, model.activeDJSession?.id ?? "",
-         String(describing: scenePhase)].joined(separator: "|")
+         scenePhase == .background ? "background" : "foreground"].joined(separator: "|")
     }
     private func text(_ key: String) -> String {
         DJConnectLocalization.localized(key: "ui.canvas." + key, language: model.language)
     }
-    private func current(_ captured: String) -> Bool {
-        captured == scope && scenePhase == .active && model.pairingStatus == .paired &&
+    private func canDisplay(_ captured: String) -> Bool {
+        captured == scope && scenePhase != .background && model.pairingStatus == .paired &&
             model.activeDJSession != nil && !model.isDemoMode
+    }
+
+    private func current(_ captured: String) -> Bool {
+        scenePhase == .active && canDisplay(captured)
     }
 
     var body: some View {
@@ -92,11 +98,11 @@ struct MusicCanvasView: View {
         ) {
             VStack(alignment: .leading, spacing: 16) {
                 if let selected, let snapshot {
-                    targetSettings(selected, snapshot: snapshot).disabled(busy)
+                    targetSettings(selected, snapshot: snapshot).disabled(busy || !current(loadScope))
                 } else if selectedTargetID == nil {
                     Text(text("description")).foregroundStyle(.secondary)
-                    if let screenList, current(screenList.scope) {
-                        screenChooser(screenList).disabled(busy || snapshot == nil)
+                    if let screenList, canDisplay(screenList.scope) {
+                        screenChooser(screenList).disabled(busy || snapshot == nil || !current(loadScope))
                     }
                 }
                 if loadedScope == loadScope, let snapshot, !snapshot.image_generation_available {
@@ -109,7 +115,7 @@ struct MusicCanvasView: View {
                         Task { await refresh(captured) }
                     }
                     .djConnectButtonStyle(DJConnectButtonStyle())
-                    .disabled(refreshing || busy)
+                    .disabled(refreshing || busy || !current(loadScope))
                     .accessibilityIdentifier("music-canvas-retry")
                 }
                 if (selectedTargetID == nil && busy && artworkRequestTargetID == nil) || (refreshing && snapshot == nil && notice == nil) {
@@ -144,7 +150,7 @@ struct MusicCanvasView: View {
                     }
                     .djConnectButtonStyle(DJConnectButtonStyle(expands: true))
                     .controlSize(.large)
-                    .disabled(busy || isRequestingArtwork || !snapshot.image_generation_available || selected.can_request_artwork != true)
+                    .disabled(busy || !current(loadScope) || isRequestingArtwork || !snapshot.image_generation_available || selected.can_request_artwork != true)
                     .accessibilityValue(isRequestingArtwork ? text("working") : "")
                     .accessibilityIdentifier("music-canvas-new-artwork")
                 }
@@ -540,25 +546,33 @@ struct MusicCanvasView: View {
     }
     private func perform(_ before: DJConnectCanvasSnapshot, artworkTargetID: String? = nil,
                          operation: @escaping (DJConnectClient, UUID) async throws -> DJConnectCanvasReceipt) {
-        guard !busy else { return }
+        let captured = scope, id = UUID()
+        guard current(captured), !busy else { return }
         busy = true; notice = nil
         artworkRequestTargetID = artworkTargetID
-        let captured = scope, id = UUID()
         operationID = id
         readID = UUID() // An older read cannot overwrite this pending choice.
         refreshing = false
         Task {
+            defer {
+                if operationID == id {
+                    busy = false
+                    operationID = nil
+                    artworkRequestTargetID = nil
+                }
+            }
             guard current(captured), operationID == id else { return }
             var receipt: DJConnectCanvasReceipt?
             do {
                 receipt = try await model.withHomeAssistantClient(allowsOperationReplay: false) { try await operation($0, id) }
             } catch {
-                guard current(captured), operationID == id else { return }
-                receipt = try? await model.withHomeAssistantClient {
-                    try await $0.musicCanvasOperation(binding: before.binding, operationID: id)
+                if current(captured), operationID == id {
+                    receipt = try? await model.withHomeAssistantClient {
+                        try await $0.musicCanvasOperation(binding: before.binding, operationID: id)
+                    }
                 }
             }
-            guard current(captured), operationID == id else { return }
+            guard canDisplay(captured), operationID == id else { return }
             if receipt?.state == "cleanup_failed" {
                 allowRemaining = true; notice = text("cleanup_failed")
             } else if receipt?.state == "unknown" || receipt?.state == "pending" || receipt == nil {
@@ -570,13 +584,10 @@ struct MusicCanvasView: View {
             }
             busy = false
             await refresh(captured)
-            guard current(captured), operationID == id else { return }
-            operationID = nil
-            artworkRequestTargetID = nil
         }
     }
     private func loadPreview(_ request: PreviewRequest?) async {
-        guard !Task.isCancelled, previewRequest == request else { return }
+        guard !Task.isCancelled, previewRequest == request, scenePhase == .active else { return }
         guard let request else { preview = nil; return }
         while !Task.isCancelled, previewRequest == request {
             let expectedRevision = request.artworkRevision == shownArtworkPreviewRevision ? nil : request.artworkRevision

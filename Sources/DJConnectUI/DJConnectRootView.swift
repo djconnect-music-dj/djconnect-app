@@ -245,6 +245,7 @@ private enum DJConnectRootSheet: String, Identifiable {
     case musicDNAOptIn
     case pushSetup
     case sessionHistory
+    case musicCanvas
 
     var id: String { rawValue }
 }
@@ -760,6 +761,8 @@ public struct DJConnectRootView: View {
     #endif
     @State private var moreResetID = UUID()
     @State private var showingFeedback = false
+    @State private var canvasPresented = false
+    @State private var activeCanvasScope: String?
     @State private var pushSetupSession: String?
     @State private var submittedPushChoices: FirstSessionPushChoices?
 
@@ -1049,10 +1052,17 @@ public struct DJConnectRootView: View {
             if !enabled, selectedSection == .logs { selectedSection = .settings }
         }
         .onChange(of: selectedSection) { _, section in
-            if section != .djSession { model.isShowingVibeScape = false }
+            if section != .djSession {
+                canvasPresented = false
+                model.isShowingVibeScape = false
+            }
         }
         .onChange(of: model.activeDJSession?.id) { _, sessionID in
+            canvasPresented = false
             if sessionID == nil { model.dismissSessionIntroduction() }
+        }
+        .task(id: canvasPresented ? nil : canvasToolbarScope) {
+            await monitorCanvasActivity()
         }
         .task(id: firstPushSetupSessionID) {
             if let sessionID = firstPushSetupSessionID, !model.completedFirstSessionPushSetup {
@@ -1265,9 +1275,7 @@ public struct DJConnectRootView: View {
 
     private var compactRootTabs: some View {
         TabView(selection: compactTabSelection) {
-            DJSessionView(model: model) {
-                selectedSection = .queue
-            }
+            djSessionScreen
                 .environment(\.djConnectContentSizeClass, horizontalSizeClass)
                 .safeAreaInset(edge: .bottom, spacing: 0) { nativeTabOfflineNotice }
                 .tabItem {
@@ -1327,7 +1335,7 @@ public struct DJConnectRootView: View {
         )
         return NativeBottomTabBar(
             screens: [
-                iPadTabScreen { DJSessionView(model: model) { selectedSection = .queue } },
+                iPadTabScreen { djSessionScreen },
                 iPadTabScreen { QueueView(model: model) },
                 iPadTabScreen { TrackInsightView(model: model) },
                 iPadTabScreen { MusicDiscoveryView(model: model) },
@@ -1413,6 +1421,41 @@ public struct DJConnectRootView: View {
         model.setVisiblePushChoices(askDJ: choices.askDJ, moments: choices.moments)
     }
 
+    // The iPad tab controller replaces its hosting roots during tab updates.
+    // The root dialog and its polling state live outside that controller.
+    private var djSessionScreen: some View {
+        DJSessionView(model: model, canvasPresented: $canvasPresented,
+                      isCanvasActive: activeCanvasScope != nil && activeCanvasScope == canvasToolbarScope) {
+            selectedSection = .queue
+        }
+    }
+
+    private var canvasToolbarScope: String? {
+        guard selectedSection == .djSession, model.activeDJSession != nil, scenePhase == .active, model.pairingStatus == .paired,
+              !model.isDemoMode, !model.isShowingVibeScape else { return nil }
+        return MusicCanvasView.scope(for: model, scenePhase: scenePhase)
+    }
+
+    private func updateCanvasActivity(_ snapshot: DJConnectCanvasSnapshot?, scope: String) {
+        guard scope == canvasToolbarScope else { return }
+        let enabled = snapshot.map { $0.preferences.enabled && !$0.preferences.selected_targets.isEmpty } ?? false
+        let nextScope = enabled ? scope : nil
+        if activeCanvasScope != nextScope { activeCanvasScope = nextScope }
+    }
+
+    private func monitorCanvasActivity() async {
+        // The popup supplies its own snapshots while open.
+        guard !canvasPresented, let scope = canvasToolbarScope else { return }
+        while !Task.isCancelled && scope == canvasToolbarScope && !canvasPresented {
+            let snapshot = try? await model.withHomeAssistantClient(notifiesTransportFailure: false) {
+                try await $0.musicCanvas()
+            }
+            guard !Task.isCancelled, !canvasPresented else { return }
+            updateCanvasActivity(snapshot, scope: scope)
+            try? await Task.sleep(for: .seconds(15))
+        }
+    }
+
     private var activeRootSheet: DJConnectRootSheet? {
         if model.updateRequiredMessage != nil {
             return .updateRequired
@@ -1447,6 +1490,8 @@ public struct DJConnectRootView: View {
         }
         if history.openTarget != nil { return .sessionHistory }
         if let pushSetupSession, pushSetupSession == firstPushSetupSessionID { return .pushSetup }
+        if canvasPresented, selectedSection == .djSession, model.activeDJSession != nil,
+           model.pairingStatus == .paired, !model.isDemoMode, !model.isShowingVibeScape { return .musicCanvas }
         return nil
     }
 
@@ -1518,6 +1563,8 @@ public struct DJConnectRootView: View {
                     pushSetupSession = nil
                 }
             }
+        case .musicCanvas:
+            MusicCanvasView(model: model, onSnapshot: updateCanvasActivity)
         case .sessionHistory:
             if let target = history.openTarget {
                 if history.notificationMomentTarget == target {
@@ -1612,6 +1659,8 @@ public struct DJConnectRootView: View {
             pushSetupSession = nil
         case .sessionHistory:
             closeSessionHistory()
+        case .musicCanvas:
+            canvasPresented = false
         }
     }
 
@@ -1631,7 +1680,7 @@ public struct DJConnectRootView: View {
     private var selectedView: some View {
         switch selectedSection {
         case .djSession:
-            DJSessionView(model: model) { selectedSection = .queue }
+            djSessionScreen
         case .savedSessions:
             SavedSessionsView(model: model, openedSession: $openedSavedSession)
         case .trackInsight:
@@ -9201,16 +9250,14 @@ private extension Color {
 
 private struct DJSessionView: View {
     @ObservedObject var model: DJConnectAppModel
+    @Binding var canvasPresented: Bool
+    let isCanvasActive: Bool
     var openQueueAction: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @State private var showingPartyMenu = false
     @State private var joinPartyAfterMenuDismisses = false
     #endif
-
-    init(model: DJConnectAppModel, openQueueAction: @escaping () -> Void) {
-        self.model = model; self.openQueueAction = openQueueAction
-    }
 
     var body: some View {
         #if os(iOS)
@@ -9229,7 +9276,9 @@ private struct DJSessionView: View {
                     DJConnectMainScreenBackground(mood: session.selectedMood)
                     SessionTimelineScreen(model: model, sessionID: session.id, activeSession: session,
                                           openQueueAction: openQueueAction,
-                                          refreshAction: { await refreshNowPlayingWithToast() })
+                                          refreshAction: { await refreshNowPlayingWithToast() },
+                                          canvasPresented: $canvasPresented,
+                                          isCanvasActive: isCanvasActive)
                 } else {
                     DJConnectMainScreenBackground()
                     idleSessionContent(contentTop: contentTop)
