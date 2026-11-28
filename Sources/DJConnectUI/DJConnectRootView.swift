@@ -10906,6 +10906,7 @@ struct DJConnectPlaybackSlider: View {
             tracking = editing
             onEditingChanged(editing)
         }
+        .tint(DJConnectGlassAppearance.primaryFill)
         .accessibilityValue(Text("\(Int((min(1, max(0, (value - range.lowerBound) / max(1, range.upperBound - range.lowerBound))) * 100).rounded()))%"))
         .onChange(of: enabled) { _, enabled in
             if !enabled && tracking { tracking = false; onEditingCancelled() }
@@ -10960,7 +10961,6 @@ private struct ProgressScrubberView: View {
                     }
                 }
             )
-            .tint(djConnectAccent)
             .disabled(!canSeek)
             .opacity(canSeek ? 1 : 0.55)
             .accessibilityLabel(localizedKey(model.language, "ui.playback.position"))

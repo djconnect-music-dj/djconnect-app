@@ -1180,7 +1180,7 @@ struct SessionPlaybackVolumePanel: View {
                         model.commitVolumeChange()
                     }
                 }
-                .tint(djConnectAccent).disabled(!allowed)
+                .disabled(!allowed)
                 .accessibilityLabel(DJConnectLocalization.localized(key: "watch.volume", language: model.language))
                 .accessibilityIdentifier("session-volume-slider")
                 Text("\(Int(value.rounded()))%").monospacedDigit().frame(minWidth: 44, alignment: .trailing)
