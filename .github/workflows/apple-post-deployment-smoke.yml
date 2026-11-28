@@ -69,6 +69,10 @@ jobs:
             release-apple-internal-4.1.0-40548-private-devices) manifest_file=PLATFORM_4_1_APPLE_40548_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40549-private-devices) manifest_file=PLATFORM_4_1_APPLE_40549_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40550-private-devices) manifest_file=PLATFORM_4_1_APPLE_40550_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40553-ipad-pro-mac-mini)
+              test "$TARGET_DEVICE" = macmini
+              manifest_file=PLATFORM_4_1_APPLE_40553_IPAD_PRO_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/main/docs/release/$manifest_file" --output "$manifest"
@@ -138,6 +142,8 @@ jobs:
             expected_build=40549
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40550-private-devices ]; then
             expected_build=40550
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
+            expected_build=40553
           fi
           bash Tools/release/smoke_installed_macos_app.sh "$RELEASE_VERSION" "$mini_uuid" "$expected_build"
           if [ "$TARGET_DEVICE" = macmini ]; then exit 0; fi

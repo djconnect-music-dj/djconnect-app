@@ -89,6 +89,10 @@ jobs:
             release-apple-internal-4.1.0-40548-private-devices) manifest_file=PLATFORM_4_1_APPLE_40548_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40549-private-devices) manifest_file=PLATFORM_4_1_APPLE_40549_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40550-private-devices) manifest_file=PLATFORM_4_1_APPLE_40550_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40553-ipad-pro-mac-mini)
+              test "$TARGET_DEVICE" = macmini
+              manifest_file=PLATFORM_4_1_APPLE_40553_IPAD_PRO_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           curl --fail --silent --show-error --location \
@@ -165,6 +169,8 @@ jobs:
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40549
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40550-private-devices ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40550
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40553
           fi
           bash Tools/release/sign_internal_macos_bundle.sh "$app_bundle" "$SIGNING_IDENTITY"
           signed_archive="$staging/DJConnect-signed.zip"

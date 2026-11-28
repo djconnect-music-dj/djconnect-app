@@ -56,6 +56,10 @@ jobs:
             release-apple-internal-4.1.0-40548-private-devices) manifest_file=PLATFORM_4_1_APPLE_40548_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40549-private-devices) manifest_file=PLATFORM_4_1_APPLE_40549_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40550-private-devices) manifest_file=PLATFORM_4_1_APPLE_40550_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40553-ipad-pro-mac-mini)
+              test "$TARGET_DEVICE" = ipad
+              manifest_file=PLATFORM_4_1_APPLE_40553_IPAD_PRO_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40552-ipad-mini)
               test "$TARGET_DEVICE" = ipad-mini
               manifest_file=PLATFORM_4_1_APPLE_40552_IPAD_MINI_OPERATIONAL_MANIFEST.json
