@@ -9,16 +9,15 @@ import Testing
 private final class PushReplyGate: @unchecked Sendable {
     private let lock = NSLock()
     private var reply: (() -> Void)?
-    private var waiter: CheckedContinuation<Void, Never>?
     func install(_ reply: @escaping () -> Void) {
-        let waiting = lock.withLock { self.reply = reply; let value = waiter; waiter = nil; return value }
-        waiting?.resume()
+        lock.withLock { self.reply = reply }
     }
-    func waitForRequest() async {
-        await withCheckedContinuation { continuation in
-            let ready = lock.withLock { if reply != nil { return true }; waiter = continuation; return false }
-            if ready { continuation.resume() }
+    func waitForRequest() async throws {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !lock.withLock({ reply != nil }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
         }
+        try #require(lock.withLock { reply != nil }, "Expected the HTTP request to reach the test gate")
     }
     func release() {
         let callback = lock.withLock { let value = reply; reply = nil; return value }
@@ -14106,7 +14105,7 @@ private extension String {
         }
         let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
         model.handleRemoteNotificationDeviceToken(Data([1, 2]))
-        await gate.waitForRequest()
+        try await gate.waitForRequest()
         model.homeAssistantURL = "http://different-installation.local:8123"
         gate.release()
         try await Task.sleep(for: .milliseconds(300))
@@ -14123,7 +14122,7 @@ private extension String {
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: "push-unpaired.local", session: session)
     model.handleRemoteNotificationDeviceToken(Data([1, 2]))
-    await gate.waitForRequest()
+    try await gate.waitForRequest()
     model.pairingStatus = .unpaired
     gate.release()
     try await Task.sleep(for: .milliseconds(300))
@@ -14155,7 +14154,7 @@ private extension String {
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: "push-owner-transition.local", session: session)
     model.handleRemoteNotificationDeviceToken(Data([4, 5]))
-    await gate.waitForRequest()
+    try await gate.waitForRequest()
     model.sessionHistory.reset()
     gate.release()
     for _ in 0..<100 where !defaults.bool(forKey: "DJConnectPushRegistered") {
@@ -14177,11 +14176,11 @@ private extension String {
         }
         let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
         model.handleRemoteNotificationDeviceToken(Data([6, 7]))
-        await first.waitForRequest()
+        try await first.waitForRequest()
         if background { model.markInactiveSession() } else { model.sessionHistory.reset() }
         first.release()
         if !background {
-            await second.waitForRequest()
+            try await second.waitForRequest()
             model.sessionHistory.reset()
             second.release()
         }
@@ -14865,7 +14864,7 @@ func discoveryPlayAdmitsOnlyOneRequestWhileTheOriginalReplyIsPending(_ fails: Bo
     let item = DJConnectMusicDiscoveryItem(id: "one", kind: .track, title: "One", uri: "spotify:track:one", reason: "Fixture")
     let other = DJConnectMusicDiscoveryItem(id: "two", kind: .track, title: "Two", uri: "spotify:track:two", reason: "Fixture")
     let original = Task { await model.playMusicDiscoveryItem(item, sectionID: "fresh") }
-    await gate.waitForRequest()
+    try await gate.waitForRequest()
     #expect(model.playingMusicDiscoveryItemID == item.id)
     for _ in 0..<10 {
         #expect(await model.playMusicDiscoveryItem(item, sectionID: "fresh") == false)
@@ -14919,7 +14918,7 @@ func discoveryPlayRefreshesTheQueueAfterAnyPreselectionReadFinishes(_ oldReadInF
     model.apply(commandResponse:try JSONDecoder().decode(DJConnectCommandResponse.self,from:old))
     #expect(model.queueItems.count == 12)
     let earlier = oldReadInFlight ? Task { await model.refreshQueue() } : nil
-    if oldReadInFlight { await gate.waitForRequest() }
+    if oldReadInFlight { try await gate.waitForRequest() }
     let item = DJConnectMusicDiscoveryItem(id:"new",kind:kind,title:"Selected item",uri:"spotify:\(kind.rawValue):new",reason:"Fixture")
     #expect(await model.playMusicDiscoveryItem(item,sectionID:"fresh"))
     if oldReadInFlight {
