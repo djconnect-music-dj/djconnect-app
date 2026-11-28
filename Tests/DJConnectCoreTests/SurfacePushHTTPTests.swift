@@ -391,12 +391,25 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
         if readback && scenario == "mismatch" { payload["enabled"] = false }
         return (200, try JSONSerialization.data(withJSONObject: payload))
     }
-    func client() -> DJConnectClient {
+    func client(clientType: DJConnectClientType = .ios) -> DJConnectClient {
         let configuration = URLSessionConfiguration.ephemeral; configuration.protocolClasses = [OrdinaryWidgetConsentWire.self]
         return DJConnectClient(baseURL: URL(string: "https://"+host)!,
-            identity: .init(deviceID: "djconnect-ios-ABCDEF123456", deviceName: "Synthetic fixture", clientType: .ios, firmware: "4.1.0", platform: .ios),
+            identity: .init(deviceID: "djconnect-\(clientType.rawValue)-ABCDEF123456", deviceName: "Synthetic fixture",
+                clientType: clientType, firmware: "4.1.0", platform: clientType == .macos ? .macos : .ios),
             tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-ordinary-device-token"), session: URLSession(configuration: configuration))
     }
+}
+@Test(.isolatedClientResources)
+@MainActor func macWidgetConsentUsesThePairedMacIdentity() async throws {
+    let fixture = OrdinaryWidgetConsentFixture("committed")
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+
+    let result = try await fixture.client(clientType: .macos).readWidgetPushConsent(isCurrent: { true })
+    let request = try #require(fixture.requests.first)
+    #expect(!result.enabled && result.revision == 0)
+    #expect(request.value(forHTTPHeaderField: "X-DJConnect-Client-Type") == "macos")
+    #expect(request.value(forHTTPHeaderField: "X-DJConnect-Device-ID") == "djconnect-macos-ABCDEF123456")
 }
 @Test(.isolatedClientResources, arguments: ["committed", "withdrawn", "mismatch", "conflict", "auth", "owner", "lost"])
 @MainActor func ordinaryWidgetConsentRequiresIndependentCurrentReadback(_ scenario: String) async throws {
