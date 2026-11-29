@@ -14,6 +14,26 @@ spec.loader.exec_module(parallel)
 
 
 class ParallelValidationTests(unittest.TestCase):
+    def test_unsigned_builds_release_compiler_scratch_before_next_platform(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workers, jobs = parallel.phase_jobs("builds", root)
+            self.assertEqual(workers, 1)
+            first, second = jobs
+            product = root / "derived-macos/Build/Products/DJConnect.app"
+            product.mkdir(parents=True)
+            for path in first.compiler_scratch:
+                path.mkdir(parents=True)
+            jobs = [
+                parallel.Job(first.name, (sys.executable, "-c", "print('first')"), first.compiler_scratch),
+                parallel.Job(second.name, (sys.executable, "-c",
+                    "from pathlib import Path; import sys; "
+                    "assert Path(sys.argv[1]).is_dir(); "
+                    "assert not any(Path(path).exists() for path in sys.argv[2:])",
+                    str(product), *(str(path) for path in first.compiler_scratch))),
+            ]
+            self.assertEqual([row["exit_code"] for row in parallel.run_jobs(jobs, root / "logs", workers)], [0, 0])
+
     def test_real_children_overlap_and_keep_separate_logs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -26,6 +27,7 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 class Job:
     name: str
     command: tuple[str, ...]
+    compiler_scratch: tuple[Path, ...] = ()
 
 
 class Processes:
@@ -83,6 +85,8 @@ def run_jobs(jobs, output_dir, workers, *, cwd=REPOSITORY, processes=None):
                     # No environment, credential or unbounded exception export.
                     log.write(type(error).__name__ + "\n")
                     code = 127
+            for path in job.compiler_scratch:
+                shutil.rmtree(path, ignore_errors=True)
         ended = time.monotonic()
         result.update(exit_code=code, seconds=ended - started, ended_monotonic=ended,
                       status="passed" if code == 0 else "failed")
@@ -122,11 +126,15 @@ def phase_jobs(phase, root):
     jobs = []
     for platform, scheme, destination in [("macos", "DJConnectMac", "platform=macOS"),
                                           ("ios", "DJConnectIOS", "generic/platform=iOS")]:
+        derived = root / ("derived-" + platform)
         jobs.append(Job("build-" + platform, ("xcodebuild", "-project", "DJConnectApp.xcodeproj",
             "-scheme", scheme, "-configuration", "Debug", "-destination", destination,
-            "-parallelizeTargets", "-jobs", "4", "-derivedDataPath", str(root / ("derived-" + platform)),
-            "CODE_SIGNING_ALLOWED=NO", "build")))
-    return 2, jobs
+            "-parallelizeTargets", "-jobs", "4", "-derivedDataPath", str(derived),
+            "CODE_SIGNING_ALLOWED=NO", "build"), tuple(derived / path for path in (
+                "Build/Intermediates.noindex", "SDKExplicitPrecompiledModules",
+                "Index.noindex",
+            ))))
+    return 1, jobs
 
 
 def main():
