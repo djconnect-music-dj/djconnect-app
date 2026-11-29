@@ -3398,15 +3398,6 @@ private struct WelcomeView: View {
                             .djConnectButtonStyle(DJConnectButtonStyle(emphasis: isLastStep ? .primary : .tertiary, expands: true))
                             .controlSize(.large)
                             .accessibilityIdentifier("welcome-dismiss-button")
-                            #if os(iOS)
-                            Button {
-                                model.isShowingGuestJoin = true
-                            } label: {
-                                VibeCastPartyJoinLabel(title: localizedKey(model.language, "ui.live.join"))
-                            }
-                                .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .secondary, expands: true))
-                                .accessibilityIdentifier("welcome-join-session")
-                            #endif
                         }
                         .frame(maxWidth: .infinity)
                     }
