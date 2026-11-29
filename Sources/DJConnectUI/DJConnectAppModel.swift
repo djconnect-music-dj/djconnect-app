@@ -2803,6 +2803,9 @@ public final class DJConnectAppModel: ObservableObject {
     }
     @Published public private(set) var momentNotificationsEnabled: Bool
     @Published private(set) var askDJNotificationsEnabled: Bool
+    @Published private(set) var privateAskDJNoticeText: String?
+    private var privateAskDJNoticeID: UUID?
+    private var privateAskDJNoticeExpiry: Task<Void, Never>?
     private static let askDJNotificationsKey = "DJConnectAskDJNotificationsEnabled"
     private var requestedNotificationSettings: (pairing: UUID, askDJ: Bool, moments: Bool)?
     @Published private(set) var pendingMomentOpen: DJConnectWatchMomentOpenIntent?
@@ -4427,6 +4430,7 @@ public final class DJConnectAppModel: ObservableObject {
         }
         personaReactions.cancel(.background)
         isAppInForeground = false
+        if enteringBackground { dismissPrivateAskDJNotice() }
         confirmedWidgetConsent = nil
         widgetConsentTask?.cancel()
         retireWidgetFirstKeyTask()
@@ -14864,7 +14868,8 @@ public final class DJConnectAppModel: ObservableObject {
                 appVersion: appVersion,
                 locale: locale,
                 notificationCategories: categories,
-                bootstrapProof: bootstrapProof
+                bootstrapProof: bootstrapProof,
+                privateReplyReadback: categories.contains("ask_dj") ? true : nil
             ))
         }
         logPushRegistrationResponse(response, expectedEnvironment: pushEnvironment)
@@ -15222,6 +15227,7 @@ public final class DJConnectAppModel: ObservableObject {
             appVersion,
             locale,
             visiblePushCategories.joined(separator: ","),
+            askDJNotificationsEnabled ? "ask_dj_private_reply_v1" : "",
             localHomeAssistantURL()
         ].joined(separator: "|")
     }
@@ -15723,6 +15729,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     func withdrawLiveConversationPresentations() {
+        dismissPrivateAskDJNotice()
         personaReplyScope = nil
         let ids = Set(liveConversationPresentations.keys)
         let ephemeralIDs = Set(liveConversationPresentations.filter { $0.value.isPrivateEphemeral }.keys)
@@ -15740,6 +15747,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func clearAskDJHistoryLocally() {
+        dismissPrivateAskDJNotice()
         suspendLegacyCastObservation()
         personaReplyScope = nil
         invalidateConversationResultLeases()
@@ -16226,6 +16234,7 @@ public final class DJConnectAppModel: ObservableObject {
         defaults.set(moments, forKey: Self.momentNotificationsKey)
         askDJNotificationsEnabled = askDJ
         momentNotificationsEnabled = moments
+        if !askDJ { dismissPrivateAskDJNotice() }
         if !moments {
             pendingMomentOpen = nil
             pendingMomentPairing = nil
@@ -16239,7 +16248,45 @@ public final class DJConnectAppModel: ObservableObject {
 
     public func shouldPresentRemoteNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
         // This method is used only by UNUserNotificationCenter.willPresent.
-        Self.pushEventType(in: userInfo) != "dj_moment_published" && askDJNotificationsEnabled
+        Self.pushEventType(in: userInfo) != "dj_moment_published"
+            && userInfo["open_target"] as? String != "ask_dj_private"
+            && askDJNotificationsEnabled
+    }
+
+    func dismissPrivateAskDJNotice() {
+        privateAskDJNoticeID = nil
+        privateAskDJNoticeText = nil
+        privateAskDJNoticeExpiry?.cancel()
+        privateAskDJNoticeExpiry = nil
+    }
+
+    private func openPrivateAskDJNotice(_ notice: DJConnectPrivateAskDJNotice) async {
+        guard pairingStatus == .paired, !isDemoMode, askDJNotificationsEnabled else { return }
+        dismissPrivateAskDJNotice()
+        performHomeScreenAction(.askDJ)
+        guard notice.isPending() else { return }
+        let requestID = UUID()
+        let pairing = pairingTaskGeneration
+        let ownerEpoch = sessionHistory.responseEpoch
+        privateAskDJNoticeID = requestID
+        do {
+            let response = try await withHomeAssistantClient { client in
+                try await client.privateAskDJReply(clientMessageID: notice.clientMessageID)
+            }
+            guard !Task.isCancelled, privateAskDJNoticeID == requestID, pairingTaskGeneration == pairing,
+                  sessionHistory.responseEpoch == ownerEpoch, pairingStatus == .paired, !isDemoMode,
+                  askDJNotificationsEnabled, notice.isPending(), response.isPrivateEphemeralResponse,
+                  let text = userFacingDJResponseText(response.djText ?? response.text) else { return }
+            privateAskDJNoticeText = text
+            privateAskDJNoticeExpiry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(max(0, notice.expiresAt.timeIntervalSinceNow))) }
+                catch { return }
+                guard let self, self.privateAskDJNoticeID == requestID else { return }
+                self.dismissPrivateAskDJNotice()
+            }
+        } catch {
+            if privateAskDJNoticeID == requestID { dismissPrivateAskDJNotice() }
+        }
     }
 
     public func queueMomentOpen(_ intent: DJConnectWatchMomentOpenIntent) {
@@ -16287,6 +16334,12 @@ public final class DJConnectAppModel: ObservableObject {
             return await registeredHostWakeRefresh.run(reads) > 0
         }
         let event = Self.pushEventType(in: userInfo)
+        if userInfo["open_target"] as? String == "ask_dj_private" {
+            if openedFromTap, let notice = DJConnectPrivateAskDJNotice(notification: userInfo) {
+                await openPrivateAskDJNotice(notice)
+            }
+            return true
+        }
         if event == "dj_moment_published" {
             guard let intent = try? DJConnectWatchMomentOpenIntent(notification: userInfo) else { return false }
             if openedFromTap {
@@ -18250,11 +18303,26 @@ public final class DJConnectAppModel: ObservableObject {
             if registration.paired { clearWatchProxyPairingState() }
             return DJConnectWatchProxyResponse(success: false, error: "missing_token", message: "Watch is not paired with Home Assistant.")
         }
+        let epoch = sessionHistory.responseEpoch
+        let generation = watchProxyPairingGeneration
+        let localRoute = localHomeAssistantURL()
+        let remoteRoute = haRemoteURL
+        func canReadPrivateReply() -> Bool {
+            isWatchPushRegistrationCurrent(epoch: epoch, generation: generation,
+                localRoute: localRoute, remoteRoute: remoteRoute,
+                watchID: registration.identity.deviceID, token: token)
+        }
+        guard request.operation != .askDJPrivateReply || canReadPrivateReply() else {
+            return DJConnectWatchProxyResponse(success: false, error: "watch_proxy_unavailable")
+        }
         do {
             let policy = watchProxyTransportPolicy(request)
             let encoded = try await withWatchProxyHomeAssistantClient(identity: registration.identity, token: token,
                 historyContractVersion: policy.historyContractVersion, allowsOperationReplay: policy.allowsOperationReplay) { client in
                 try await self.performWatchProxyOperation(request, client: client)
+            }
+            guard request.operation != .askDJPrivateReply || canReadPrivateReply() else {
+                return DJConnectWatchProxyResponse(success: false, error: "watch_proxy_unavailable")
             }
             let limit = request.operation == .replaySessionSpeech ? DJConnectWatchProxyRequests.maximumReplayBytes : 42_000
             guard encoded.count < limit else { throw DJConnectError.payloadTooLarge(limitBytes: limit, actualBytes: encoded.count) }
@@ -18334,7 +18402,7 @@ public final class DJConnectAppModel: ObservableObject {
             return try await performWatchSettingsOperation(request, client: client)
         case .status, .command, .trackInsight:
             return try await performWatchPlaybackOperation(request, client: client)
-        case .askDJTextOutcome, .askDJHistory, .clearAskDJHistory, .askDJMessage, .askDJIdleSuggestion, .voice:
+        case .askDJTextOutcome, .askDJHistory, .askDJPrivateReply, .clearAskDJHistory, .askDJMessage, .askDJIdleSuggestion, .voice:
             return try await performWatchConversationOperation(request, client: client)
         case .musicDNAProfile, .musicDNASettings, .clearMusicDNA, .musicDiscovery, .musicDiscoveryRefresh, .musicDiscoveryPlay:
             return try await performWatchLibraryOperation(request, client: client)
@@ -18495,6 +18563,14 @@ public final class DJConnectAppModel: ObservableObject {
         case .askDJHistory:
             let response = try await client.askDJHistory()
             return try encoder.encode(response)
+        case .askDJPrivateReply:
+            let messageID = try decoder.decode(UUID.self, from: request.payload ?? Data())
+            let response = try await client.privateAskDJReply(clientMessageID: messageID)
+            guard response.isPrivateEphemeralResponse,
+                  let reply = userFacingDJResponseText(response.djText ?? response.text) else {
+                throw DJConnectError.invalidResponse
+            }
+            return try encoder.encode(reply)
         case .clearAskDJHistory:
             let payload = try decoder.decode(DJConnectAskDJClearHistoryRequest.self, from: request.payload ?? Data())
             let response = try await client.clearAskDJHistory(musicDNAKey: payload.musicDNAKey)

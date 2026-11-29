@@ -874,6 +874,11 @@ public final class DJConnectClient: Sendable {
         return try await decodedResponse(for: request)
     }
 
+    public func privateAskDJReply(clientMessageID: UUID) async throws -> DJConnectAskDJMessageResponse {
+        let request = try privateAskDJReplyRequest(clientMessageID: clientMessageID)
+        return try await decodedResponse(for: request)
+    }
+
     public func askDJHistory(sinceRevision: Int? = nil) async throws -> DJConnectAskDJHistoryResponse {
         try await DJConnectOperationDeadline(seconds: 10).run { try await self.readAskDJHistory(sinceRevision: sinceRevision) }
     }
@@ -2350,6 +2355,22 @@ public final class DJConnectClient: Sendable {
     public func askDJMessageRequest(_ payload: DJConnectAskDJRequest) throws -> URLRequest {
         var request = try jsonRequest(path: Self.apiV1Path("ask_dj/message"), payload: payload)
         request.timeoutInterval = 300
+        return request
+    }
+
+    public func privateAskDJReplyRequest(clientMessageID: UUID) throws -> URLRequest {
+        var components = URLComponents(url: endpoint(path: Self.apiV1Path("ask_dj/private_reply")), resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "device_id", value: identity.deviceID),
+            URLQueryItem(name: "client_type", value: identity.clientType.rawValue),
+            URLQueryItem(name: "client_message_id", value: clientMessageID.uuidString.lowercased()),
+        ]
+        guard let url = components?.url else {
+            throw DJConnectError.invalidConfiguration("Invalid private Ask DJ reply endpoint")
+        }
+        var request = try authenticatedRequest(url: url)
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         return request
     }
 

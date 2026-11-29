@@ -59,27 +59,43 @@ final class DJConnectWatchApplicationDelegate: NSObject, WKApplicationDelegate, 
             guard let model else { return }
             if let pendingOpen { model.openWatchMoment(pendingOpen); self.pendingOpen = nil }
             if let pendingAskDJOpen { model.openAskDJFromPush(pendingAskDJOpen); self.pendingAskDJOpen = nil }
+            if let pendingPrivateAskDJOpen {
+                model.openPrivateAskDJFromPush(pendingPrivateAskDJOpen)
+                self.pendingPrivateAskDJOpen = nil
+            }
         }
     }
     private var pendingOpen: DJConnectWatchMomentOpenIntent?
     private var pendingAskDJOpen: DJConnectWatchAskDJNotice?
+    private var pendingPrivateAskDJOpen: DJConnectPrivateAskDJNotice?
     func applicationDidFinishLaunching() { UNUserNotificationCenter.current().delegate = self }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         let payload = response.notification.request.content.userInfo
+        if let notice = DJConnectPrivateAskDJNotice(notification: payload) {
+            await MainActor.run {
+                if let model { model.openPrivateAskDJFromPush(notice) }
+                else {
+                    pendingOpen = nil
+                    pendingAskDJOpen = nil
+                    pendingPrivateAskDJOpen = notice
+                }
+            }
+            return
+        }
         if let notice = DJConnectWatchAskDJNotice(payload) {
             await MainActor.run {
                 if let model { model.openAskDJFromPush(notice) }
-                else { pendingOpen = nil; pendingAskDJOpen = notice }
+                else { pendingOpen = nil; pendingPrivateAskDJOpen = nil; pendingAskDJOpen = notice }
             }
             return
         }
         guard let intent = try? DJConnectWatchMomentOpenIntent(notification: payload) else { return }
         await MainActor.run {
             if let model { model.openWatchMoment(intent) }
-            else { pendingAskDJOpen = nil; pendingOpen = intent }
+            else { pendingAskDJOpen = nil; pendingPrivateAskDJOpen = nil; pendingOpen = intent }
         }
     }
 

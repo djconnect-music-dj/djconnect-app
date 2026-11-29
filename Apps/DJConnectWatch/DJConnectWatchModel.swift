@@ -708,6 +708,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         isAppForeground = foreground
         if !foreground {
             settingsOperationConfirmation = nil
+            privateAskDJPushOpen = nil
             liveAnswerActions = []
         }
         foregroundSession.bind(owner: canUseBackend && !isDemoMode ? stableInstallID : nil, active: foreground)
@@ -2646,6 +2647,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     private func saveWatchVisiblePushChoices(askDJ: Bool, moments: Bool) {
         watchAskDJNotificationsEnabled = askDJ
+        if !askDJ { dismissAskDJFromPush() }
         watchMomentNotificationsEnabled = moments
         UserDefaults.standard.set(askDJ, forKey: "watch.ask_dj.notifications.v1")
         UserDefaults.standard.set(moments, forKey: "watch.moment.notifications.v1")
@@ -3328,6 +3330,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     func clearAskDJHistory() async {
+        privateAskDJPushOpen = nil
         guard !isClearingAskDJHistory else {
             return
         }
@@ -3663,13 +3666,38 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     @Published private(set) var askDJPushOpen: DJConnectWatchAskDJNotice?
+    @Published private(set) var privateAskDJPushOpen: DJConnectPrivateAskDJNotice?
 
     func openAskDJFromPush(_ notice: DJConnectWatchAskDJNotice) {
         guard watchAskDJNotificationsEnabled, paired, !isDemoMode else { return }
         askDJPushOpen = notice
+        privateAskDJPushOpen = nil
     }
 
-    func dismissAskDJFromPush() { askDJPushOpen = nil }
+    func openPrivateAskDJFromPush(_ notice: DJConnectPrivateAskDJNotice) {
+        guard watchAskDJNotificationsEnabled, paired, !isDemoMode, notice.isPending() else { return }
+        privateAskDJPushOpen = notice
+        askDJPushOpen = nil
+    }
+
+    func privateAskDJText(for notice: DJConnectPrivateAskDJNotice) async -> String? {
+        let pairing = companionPairingIntent?.identifier
+        let installation = stableInstallID
+        func isCurrent() -> Bool {
+            !Task.isCancelled && isAppForeground && watchAskDJNotificationsEnabled && canUseBackend &&
+                !isDemoMode && privateAskDJPushOpen == notice && notice.isPending() &&
+                companionPairingIntent?.identifier == pairing && stableInstallID == installation
+        }
+        guard isCurrent() else { return nil }
+        let reply: String? = try? await sendCompanionHARequest(.askDJPrivateReply,
+            payload: notice.clientMessageID, responseType: String.self)
+        return isCurrent() ? reply : nil
+    }
+
+    func dismissAskDJFromPush() {
+        askDJPushOpen = nil
+        privateAskDJPushOpen = nil
+    }
 
     @discardableResult
     func syncAskDJHistoryFromPush(_ notice: DJConnectWatchAskDJNotice) async -> Bool {
@@ -4025,6 +4053,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     private func clearAskDJHistoryLocally() {
+        privateAskDJPushOpen = nil
         askDJMessages = []
         currentTrackInsight = nil
         guard !isDemoMode else { return }
@@ -4994,7 +5023,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                         appVersion: identity.appVersion,
                         locale: locale,
                         notificationCategories: categories,
-                        bootstrapProof: bootstrapProof
+                        bootstrapProof: bootstrapProof,
+                        privateReplyReadback: categories.contains("ask_dj") ? true : nil
                     )
                 )
                 guard canUseBackend, stableInstallID == originalInstall, identity.deviceID == originalDevice,
@@ -5108,6 +5138,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             locale,
             bootstrapProof ?? "",
             watchNotificationCategories.joined(separator: ","),
+            watchAskDJNotificationsEnabled ? "ask_dj_private_reply_v1" : "",
             haBaseURL
         ].joined(separator: "|")
     }

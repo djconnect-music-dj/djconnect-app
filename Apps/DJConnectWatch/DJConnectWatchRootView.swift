@@ -132,7 +132,10 @@ struct DJConnectWatchRootView: View {
                 .navigationTitle(model.connectionState == .paired ? "" : "DJConnect")
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationDestination(isPresented: Binding(
-                    get: { model.askDJPushOpen != nil && model.connectionState == .paired },
+                    get: {
+                        (model.askDJPushOpen != nil || model.privateAskDJPushOpen != nil)
+                            && model.connectionState == .paired
+                    },
                     set: { if !$0 { model.dismissAskDJFromPush() } }
                 )) {
                     DJConnectWatchAskDJChatView()
@@ -3162,7 +3165,16 @@ private struct DJConnectWatchArtwork: View {
 
 private struct DJConnectWatchAskDJChatView: View {
     @EnvironmentObject private var model: DJConnectWatchModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var toast: String?
+    @State private var displayedPrivateReply: (notice: DJConnectPrivateAskDJNotice, text: String)?
+
+    private var privateReply: String? {
+        guard scenePhase == .active, let displayedPrivateReply,
+              displayedPrivateReply.notice == model.privateAskDJPushOpen,
+              displayedPrivateReply.notice.isPending() else { return nil }
+        return displayedPrivateReply.text
+    }
 
     private var pushedReplyID: UUID? {
         guard let target = model.askDJPushOpen?.clientMessageID,
@@ -3188,11 +3200,19 @@ private struct DJConnectWatchAskDJChatView: View {
                         .buttonStyle(DJConnectWatchFlatActionRowStyle())
                         .disabled(!model.isDemoMode && !model.canUseBackend)
 
+                        if let privateReply {
+                            Text(privateReply)
+                                .font(.footnote)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                                .id("private-ask-dj-reply")
+                        }
                         if model.isCheckingAskDJHistoryState {
                             ProgressView()
                                 .tint(.white)
                                 .padding(.vertical, 18)
-                        } else if model.askDJMessages.isEmpty {
+                        } else if model.askDJMessages.isEmpty && privateReply == nil {
                             emptyState
                         } else {
                             ForEach(Array(model.askDJMessages.reversed())) { message in
@@ -3222,6 +3242,9 @@ private struct DJConnectWatchAskDJChatView: View {
                 }
                 .onChange(of: pushedReplyID, initial: true) { _, id in
                     if let id { proxy.scrollTo(id, anchor: .top) }
+                }
+                .onChange(of: privateReply) { _, reply in
+                    if reply != nil { proxy.scrollTo("private-ask-dj-reply", anchor: .top) }
                 }
             }
             if let toast {
@@ -3277,6 +3300,17 @@ private struct DJConnectWatchAskDJChatView: View {
             await model.prepareMusicDNAConsentPromptIfNeeded()
             await model.runAskDJHistorySyncLoop()
         }
+        .task(id: scenePhase == .active ? model.privateAskDJPushOpen : nil) {
+            displayedPrivateReply = nil
+            guard scenePhase == .active, let notice = model.privateAskDJPushOpen,
+                  let reply = await model.privateAskDJText(for: notice),
+                  !Task.isCancelled else { return }
+            displayedPrivateReply = (notice, reply)
+            do { try await Task.sleep(for: .seconds(max(0, notice.expiresAt.timeIntervalSinceNow))) }
+            catch { return }
+            displayedPrivateReply = nil
+        }
+        .onDisappear { displayedPrivateReply = nil }
         .onChange(of: model.askDJToast?.id) { _, _ in
             guard let text = model.askDJToast?.text else {
                 return

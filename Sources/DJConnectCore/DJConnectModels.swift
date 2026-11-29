@@ -65,6 +65,7 @@ public enum DJConnectWatchProxyOperation: String, Codable, Sendable {
     case command
     case trackInsight = "track_insight"
     case askDJHistory = "ask_dj_history"
+    case askDJPrivateReply = "ask_dj_private_reply"
     case askDJTextOutcome = "ask_dj_text_outcome"
     case clearAskDJHistory = "clear_ask_dj_history"
     case askDJMessage = "ask_dj_message"
@@ -6983,6 +6984,24 @@ public struct DJConnectAskDJIdleSuggestionRequest: Codable, Equatable, Sendable 
     }
 }
 
+public struct DJConnectPrivateAskDJNotice: Equatable, Sendable {
+    public let clientMessageID: UUID
+    public let expiresAt: Date
+
+    public nonisolated init?(notification: [AnyHashable: Any]) {
+        guard notification["event_type"] as? String == "ask_dj_response",
+              notification["open_target"] as? String == "ask_dj_private",
+              let rawID = notification["client_message_id"] as? String,
+              let id = UUID(uuidString: rawID), id.uuidString.lowercased() == rawID,
+              let expiry = notification["private_reply_expires_at"] as? Int, expiry > 0
+        else { return nil }
+        clientMessageID = id
+        expiresAt = Date(timeIntervalSince1970: TimeInterval(expiry))
+    }
+
+    public nonisolated func isPending(at now: Date = Date()) -> Bool { expiresAt > now }
+}
+
 public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
     public static let defaultNotificationCategories = ["ask_dj"]
 
@@ -6996,6 +7015,7 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
     public var locale: String?
     public var notificationCategories: [String]
     public var bootstrapProof: String?
+    public var privateReplyReadback: Bool?
 
     public init(
         identity: DJConnectIdentity,
@@ -7005,7 +7025,8 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
         appVersion: String? = nil,
         locale: String? = nil,
         notificationCategories: [String] = Self.defaultNotificationCategories,
-        bootstrapProof: String? = nil
+        bootstrapProof: String? = nil,
+        privateReplyReadback: Bool? = nil
     ) {
         self.deviceID = identity.deviceID
         self.clientType = identity.clientType
@@ -7017,6 +7038,7 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
         self.locale = locale
         self.notificationCategories = notificationCategories
         self.bootstrapProof = bootstrapProof
+        self.privateReplyReadback = privateReplyReadback
     }
 
     enum CodingKeys: String, CodingKey {
@@ -7030,6 +7052,7 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
         case locale
         case notificationCategories = "categories"
         case bootstrapProof = "bootstrap_proof"
+        case privateReplyReadback = "private_reply_readback"
     }
 }
 
