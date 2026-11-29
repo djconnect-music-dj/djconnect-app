@@ -54,15 +54,26 @@ import Testing
     reference.scale = 1
     let canvas = NSBitmapImageRep(cgImage: try #require(reference.cgImage))
 
+    func expectCanvasPixel(x: Int, y: Int) throws {
+        let pixel = try #require(actual.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+        let expected = try #require(canvas.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+        // Independent renders of composited gradients can round color channels differently.
+        let colorDelta = max(abs(pixel.redComponent - expected.redComponent),
+                             abs(pixel.greenComponent - expected.greenComponent),
+                             abs(pixel.blueComponent - expected.blueComponent))
+        #expect(colorDelta <= 2.0 / 255.0, "Canvas pixel at (\(x), \(y)) deviates by \(colorDelta)")
+        #expect(pixel.alphaComponent == expected.alphaComponent)
+    }
+
     let inset = Int((width - DJConnectSection.askDJ.detailWidth(in: width)) / 2) + 16
     let rightEdge = Int(width) - inset
     let white = try #require(actual.colorAt(x: inset, y: 10)?.usingColorSpace(.deviceRGB))
     #expect(min(white.redComponent, white.greenComponent, white.blueComponent) > 0.99)
     #expect(actual.colorAt(x: rightEdge - 1, y: 10) == actual.colorAt(x: inset, y: 10))
-    #expect(actual.colorAt(x: inset - 1, y: 10) == canvas.colorAt(x: inset - 1, y: 10))
-    #expect(actual.colorAt(x: rightEdge, y: 10) == canvas.colorAt(x: rightEdge, y: 10))
+    try expectCanvasPixel(x: inset - 1, y: 10)
+    try expectCanvasPixel(x: rightEdge, y: 10)
     for x in [0, inset, Int(width) / 2, rightEdge - 1, Int(width) - 1] {
-        #expect(actual.colorAt(x: x, y: 70) == canvas.colorAt(x: x, y: 70))
+        try expectCanvasPixel(x: x, y: 70)
     }
 }
 
