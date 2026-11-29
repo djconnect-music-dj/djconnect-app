@@ -3006,9 +3006,13 @@ struct SessionEntryRefreshSchedule: TimelineSchedule {
 
 /// Bind confirmation to the session that was visible when the owner clicked End.
 struct SessionEndToolbarButton: View {
+    private struct Confirmation: Identifiable {
+        let id: String
+        let mood: String?
+    }
+
     @ObservedObject var model: DJConnectAppModel
-    @State private var confirming = false
-    @State private var requestedSessionID: String?
+    @State private var confirmation: Confirmation?
 
     private func text(_ key: String) -> String {
         DJConnectLocalization.localized(key: key, language: model.language)
@@ -3016,8 +3020,8 @@ struct SessionEndToolbarButton: View {
 
     var body: some View {
         Button(role: .destructive) {
-            requestedSessionID = model.activeDJSession?.id
-            confirming = requestedSessionID != nil
+            guard let session = model.activeDJSession else { return }
+            confirmation = Confirmation(id: session.id, mood: session.selectedMood)
         } label: {
             Image(systemName: "stop.fill").foregroundStyle(.red)
         }
@@ -3025,25 +3029,44 @@ struct SessionEndToolbarButton: View {
         .accessibilityLabel(text("ui.session.end"))
         .accessibilityIdentifier("session-end-button")
         .help(text("ui.session.end"))
-        .alert(text("ui.session.end.confirm"), isPresented: $confirming) {
-            Button(text("ui.cancel"), role: .cancel) { requestedSessionID = nil }
-            Button(text("ui.session.end.action"), role: .destructive) {
-                let expectedSessionID = requestedSessionID
-                requestedSessionID = nil
-                Task { @MainActor in
-                    guard let expectedSessionID, model.activeDJSession?.id == expectedSessionID else { return }
-                    await model.endDJSession()
+        .djConnectPopup(item: $confirmation) { request in
+            DJConnectGlassDialogSurface(
+                title: text("ui.session.end.confirm"),
+                icon: DJConnectHeroShine(artwork:
+                    DJPersonaAvatarView(confirmedMood: request.mood, language: model.language)
+                        .frame(width: 64, height: 64)
+                )
+                .frame(width: 72, height: 72)
+            ) {
+                VStack(spacing: 16) {
+                    Text(text("ui.session.end.saved_in_profile"))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(spacing: 12) {
+                        Button(text("ui.session.end.action"), role: .destructive) {
+                            guard confirmation?.id == request.id else { return }
+                            confirmation = nil
+                            Task { @MainActor in
+                                guard model.activeDJSession?.id == request.id else { return }
+                                await model.endDJSession()
+                            }
+                        }
+                        .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .destructive, expands: true, usesDestructiveGlass: true))
+                        .accessibilityIdentifier("session-end-confirm")
+
+                        Button(text("ui.cancel"), role: .cancel) { confirmation = nil }
+                            .djConnectButtonStyle(DJConnectButtonStyle(expands: true))
+                            .accessibilityIdentifier("session-end-cancel")
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    .controlSize(.large)
                 }
             }
-            .accessibilityIdentifier("session-end-confirm")
-        } message: {
-            Text(text("ui.session.end.saved_in_profile"))
         }
         .tint(.white)
-        .onChange(of: model.activeDJSession?.id) { _, _ in
-            confirming = false
-            requestedSessionID = nil
-        }
+        .onChange(of: model.activeDJSession?.id) { _, _ in confirmation = nil }
     }
 }
 

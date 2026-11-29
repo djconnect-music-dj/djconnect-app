@@ -416,6 +416,9 @@ final class DJConnectMacUITests: XCTestCase {
         app.buttons["DJ-sessie"].firstMatch.tap()
         let end = app.buttons["session-end-button"]
         XCTAssertTrue(end.isHittable); end.tap()
+        let confirmEnd = app.buttons["session-end-confirm"].firstMatch
+        XCTAssertTrue(confirmEnd.waitForExistence(timeout: 5))
+        confirmEnd.tap()
         XCTAssertTrue(app.buttons["Start DJ-sessie"].waitForExistence(timeout: 15))
         try await control("restart")
         app.buttons["Eerdere sessies"].firstMatch.tap()
