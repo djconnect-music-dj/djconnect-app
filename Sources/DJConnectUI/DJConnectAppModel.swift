@@ -4139,6 +4139,19 @@ public final class DJConnectAppModel: ObservableObject {
         }
     }
 
+    func applyWatchPairingCompletionPresentation(showConfirmation: Bool) {
+        // A restored Watch setup still delivers its result to the Watch.
+        // Only an active pairing flow on this iPhone presents the confirmation.
+        guard showConfirmation else { return }
+        watchPairingMessage = localized(key: "appModel.apple.watch.paired.with.home.assistant")
+        // The iPhone retains its own pairing identity.
+        pairingStatus = (try? tokenStore.loadToken())?.isEmpty == false ? .paired : .unpaired
+        pairingFlowTarget = .appleWatch
+        isShowingPairingSuccess = true
+        isPairingScreenDismissed = false
+        pairingMessage = watchPairingMessage
+    }
+
     public func dismissAppleWatchPairingForNow() {
         guard isAppleWatchPairingPending else {
             return
@@ -18095,15 +18108,10 @@ public final class DJConnectAppModel: ObservableObject {
         updated.homeAssistantPairCode = pairCode
         watchProxyRegistration = updated
         persistWatchProxyRegistration()
+        let showConfirmation = watchPairingAttemptActive
+            && pairingFlowTarget == .appleWatch && !isPairingScreenDismissed
         watchPairingAttemptActive = false
-        watchPairingMessage = localized(key: "appModel.apple.watch.paired.with.home.assistant")
-        // Completing the Watch registration cannot pair the iPhone's
-        // independent identity, or send its status with the Watch bearer.
-        pairingStatus = (try? tokenStore.loadToken())?.isEmpty == false ? .paired : .unpaired
-        pairingFlowTarget = .appleWatch
-        isShowingPairingSuccess = true
-        isPairingScreenDismissed = false
-        pairingMessage = watchPairingMessage
+        applyWatchPairingCompletionPresentation(showConfirmation: showConfirmation)
         sendWatchProxyMessage([
             "type": "watch_proxy_pair_result",
             "device_id": registration.identity.deviceID,

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import DJConnectCore
+@testable import DJConnectUI
 
 @Test func watchQRSetupKeepsReceiverCorrelationSeparateFromHomeAssistantCode() throws {
     let receiver = try #require(DJConnectWatchPairingIntent(deviceID: "djconnect-watchos-qr-regression",
@@ -139,4 +140,39 @@ private let watchPairIntentB = "22222222-2222-4222-8222-222222222222"
     #expect(try !intent.receive(deviceID: intent.deviceID, identifier: watchPairIntentB, pairCode: intent.pairCode,
         token: "synthetic-stale-token", existingToken: stored, save: { stored = $0 }))
     #expect(stored == "synthetic-current-token")
+}
+
+
+@Test(.isolatedClientResources) @MainActor
+func restoredWatchPairingCompletionKeepsThePhoneScreenUnchanged() throws {
+    let suite = "watch-pairing-presentation-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: "DJConnectWelcomeSeen")
+    let tokenStore = DJConnectInMemoryTokenStore(token: "synthetic-iphone-pairing")
+    let model = DJConnectAppModel(defaults: defaults, tokenStore: tokenStore, startBackgroundTasks: false)
+    defer { model.markInactiveSession() }
+    #expect(model.pairingStatus == .paired)
+    #expect(!model.shouldShowPairingScreen)
+    let initialMessage = model.pairingMessage
+
+    model.applyWatchPairingCompletionPresentation(showConfirmation: false)
+
+    #expect(model.pairingStatus == .paired)
+    #expect(model.pairingMessage == initialMessage)
+    #expect(model.pairingFlowTarget == .iPhone)
+    #expect(!model.isShowingPairingSuccess)
+    #expect(!model.shouldShowPairingScreen)
+
+    model.applyWatchPairingCompletionPresentation(showConfirmation: true)
+
+    #expect(model.pairingStatus == .paired)
+    #expect(model.pairingFlowTarget == .appleWatch)
+    #expect(model.isShowingPairingSuccess)
+    #expect(model.shouldShowPairingScreen)
+
+    model.completePairingScreen()
+    model.applyWatchPairingCompletionPresentation(showConfirmation: false)
+
+    #expect(!model.shouldShowPairingScreen)
 }
