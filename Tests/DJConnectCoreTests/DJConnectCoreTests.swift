@@ -11247,7 +11247,8 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
     }
 
     model.checkForUpdates()
-    for _ in 0..<20 where !model.isShowingUpdateNotes {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while (!model.isShowingUpdateNotes || model.isCheckingForUpdates), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(50))
     }
 
