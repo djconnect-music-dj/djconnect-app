@@ -1964,10 +1964,10 @@ private struct PairingSheetView: View {
                 if model.isShowingPairingSuccess {
                     pairingSuccess
                 } else {
+                    pairingPending
                     if model.pairingFlowTarget != .appleWatch {
                         unpairedSessionOptions
                     }
-                    pairingPending
                 }
             }
             .padding(28)
@@ -2104,6 +2104,11 @@ private struct PairingSheetView: View {
             .controlSize(.large)
             .accessibilityIdentifier("pairing-start-demo-button")
         }
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .djSessionFrostedSurface()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pairing-session-options")
     }
 
     private var pairingPending: some View {
