@@ -69,6 +69,7 @@ jobs:
               manifest_file=PLATFORM_4_1_APPLE_40552_IPAD_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40555-iphone-ipads) manifest_file=PLATFORM_4_1_APPLE_40555_IPHONE_IPADS_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40556-private-devices) manifest_file=PLATFORM_4_1_APPLE_40556_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/main/docs/release/$manifest_file" --output "$manifest"

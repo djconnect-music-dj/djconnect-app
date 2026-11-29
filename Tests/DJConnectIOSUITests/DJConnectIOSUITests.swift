@@ -796,26 +796,15 @@ final class DJConnectIOSUITests: XCTestCase {
 
         XCTAssertTrue(app.descendants(matching: .any)["screen-welcome"].waitForExistence(timeout: 8))
 
+        XCTAssertFalse(app.buttons["welcome-join-session"].exists)
+
         let dismissButton = app.buttons["welcome-dismiss-button"]
         XCTAssertTrue(dismissButton.waitForExistence(timeout: 3))
         dismissButton.tap()
 
         XCTAssertTrue(app.descendants(matching: .any)["screen-pairing"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["pairing-start-demo-button"].exists)
-    }
-
-    func testFirstRunWelcomeCanOpenGuestJoinAndReturnToWelcome() {
-        let app = launchFirstRunApp()
-        let join = app.buttons["welcome-join-session"]
-        XCTAssertTrue(join.waitForExistence(timeout: 8))
-        join.tap()
-
-        let guestSheet = app.descendants(matching: .any)["live-guest-join"]
-        XCTAssertTrue(guestSheet.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["live-guest-scan"].exists)
-        app.buttons["live-guest-leave"].tap()
-        XCTAssertTrue(guestSheet.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(join.isHittable)
+        XCTAssertTrue(app.buttons["pairing-join-session"].exists)
     }
 
     func testGuestJoinIsAvailableWithoutPairingAndRequiresExplicitConfirmation() throws {
