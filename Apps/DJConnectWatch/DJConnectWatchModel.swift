@@ -3662,11 +3662,28 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         }
     }
 
-    func syncAskDJHistoryFromPush() async {
-        guard canUseBackend else {
-            return
-        }
-        await syncAskDJHistory(showErrors: false)
+    @Published private(set) var askDJPushOpen: DJConnectWatchAskDJNotice?
+
+    func openAskDJFromPush(_ notice: DJConnectWatchAskDJNotice) {
+        guard watchAskDJNotificationsEnabled, paired, !isDemoMode else { return }
+        askDJPushOpen = notice
+    }
+
+    func dismissAskDJFromPush() { askDJPushOpen = nil }
+
+    @discardableResult
+    func syncAskDJHistoryFromPush(_ notice: DJConnectWatchAskDJNotice) async -> Bool {
+        guard watchAskDJNotificationsEnabled, canUseBackend, !isDemoMode else { return false }
+        let pairing = companionPairingIntent?.identifier
+        do {
+            let response: DJConnectAskDJHistoryResponse = try await sendCompanionHARequest(.askDJHistory)
+            guard watchAskDJNotificationsEnabled, canUseBackend, !isDemoMode,
+                  companionPairingIntent?.identifier == pairing,
+                  response.historyRevision >= notice.revision,
+                  response.historyRevision >= askDJHistoryRevision else { return false }
+            applyAskDJHistory(response)
+            return true
+        } catch { return false }
     }
 
     func playAskDJRecommendation(_ action: DJConnectAskDJPlaybackAction) async {

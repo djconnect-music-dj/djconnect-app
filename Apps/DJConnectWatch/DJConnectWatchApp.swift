@@ -37,28 +37,61 @@ struct DJConnectWatchApp: App {
     }
 }
 
+struct DJConnectWatchAskDJNotice: Equatable, Sendable {
+    let revision: Int
+    let clientMessageID: UUID?
+
+    nonisolated init?(_ payload: [AnyHashable: Any]) {
+        guard let event = payload["event_type"] as? String,
+              event == "ask_dj_response" || event == "ask_dj_confirm",
+              payload["open_target"] as? String == "ask_dj",
+              let rawRevision = payload["history_revision"] as? String,
+              let revision = Int(rawRevision), revision > 0,
+              rawRevision == String(revision) else { return nil }
+        self.revision = revision
+        clientMessageID = (payload["client_message_id"] as? String).flatMap(UUID.init(uuidString:))
+    }
+}
+
 final class DJConnectWatchApplicationDelegate: NSObject, WKApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var model: DJConnectWatchModel? {
-        didSet { if let pendingOpen { model?.openWatchMoment(pendingOpen); self.pendingOpen = nil } }
+        didSet {
+            guard let model else { return }
+            if let pendingOpen { model.openWatchMoment(pendingOpen); self.pendingOpen = nil }
+            if let pendingAskDJOpen { model.openAskDJFromPush(pendingAskDJOpen); self.pendingAskDJOpen = nil }
+        }
     }
     private var pendingOpen: DJConnectWatchMomentOpenIntent?
+    private var pendingAskDJOpen: DJConnectWatchAskDJNotice?
     func applicationDidFinishLaunching() { UNUserNotificationCenter.current().delegate = self }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse) async {
-        // Only a notification tap on the admitted Moment family opens a card.
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let intent = try? DJConnectWatchMomentOpenIntent(notification: response.notification.request.content.userInfo)
-        else { return }
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let payload = response.notification.request.content.userInfo
+        if let notice = DJConnectWatchAskDJNotice(payload) {
+            await MainActor.run {
+                if let model { model.openAskDJFromPush(notice) }
+                else { pendingOpen = nil; pendingAskDJOpen = notice }
+            }
+            return
+        }
+        guard let intent = try? DJConnectWatchMomentOpenIntent(notification: payload) else { return }
         await MainActor.run {
             if let model { model.openWatchMoment(intent) }
-            else { pendingOpen = intent }
+            else { pendingAskDJOpen = nil; pendingOpen = intent }
         }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        guard let intent = try? DJConnectWatchMomentOpenIntent(notification: notification.request.content.userInfo)
+        let payload = notification.request.content.userInfo
+        if let notice = DJConnectWatchAskDJNotice(payload) {
+            let currentModel = await MainActor.run { model }
+            await currentModel?.syncAskDJHistoryFromPush(notice)
+            return []
+        }
+        guard let intent = try? DJConnectWatchMomentOpenIntent(notification: payload)
         else { return [] }
         let currentModel = await MainActor.run {
             model?.shouldRefreshForForegroundWatchMoment(intent) == true ? model : nil
@@ -79,9 +112,10 @@ final class DJConnectWatchApplicationDelegate: NSObject, WKApplicationDelegate, 
         _ userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (WKBackgroundFetchResult) -> Void
     ) {
+        guard let notice = DJConnectWatchAskDJNotice(userInfo) else { completionHandler(.noData); return }
         Task { @MainActor in
-            await model?.syncAskDJHistoryFromPush()
-            completionHandler(.newData)
+            let synced = await model?.syncAskDJHistoryFromPush(notice) ?? false
+            completionHandler(synced ? .newData : .noData)
         }
     }
 }
