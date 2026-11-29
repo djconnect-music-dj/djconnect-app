@@ -11931,11 +11931,21 @@ private struct AskDJView: View {
                                     #if !os(macOS)
                                     Color.clear.frame(height: 1).id("ask-dj-top")
                                     #endif
+                                    if let reply = model.privateAskDJNoticeText {
+                                        Text(reply)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(14)
+                                            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                                            .id("private-ask-dj-reply")
+                                    }
                                     if model.isCheckingAskDJHistoryState {
                                         ProgressView()
                                             .tint(.white)
                                             .padding(.top, 56)
-                                    } else if model.askDJMessages.isEmpty && model.transientAskDJListeningMessage == nil && model.transientAskDJMoodMessage == nil {
+                                    } else if model.privateAskDJNoticeText == nil,
+                                              model.askDJMessages.isEmpty,
+                                              model.transientAskDJListeningMessage == nil,
+                                              model.transientAskDJMoodMessage == nil {
                                         AskDJEmptyState(
                                             model: model,
                                             reading: isInputFocused,
@@ -12156,7 +12166,11 @@ private struct AskDJView: View {
                             }
                             scrollAskDJToInitialTopIfNeeded(proxy: proxy)
                         }
+                        .onChange(of: model.privateAskDJNoticeText) { _, reply in
+                            if reply != nil { proxy.scrollTo("private-ask-dj-reply", anchor: .top) }
+                        }
                         .onDisappear {
+                            model.dismissPrivateAskDJNotice()
                             orderedPersistentMessages = []; askDJTimelineMessages = []
                             searchResultIDs = []; searchResultIDSet = []
                             didScrollAskDJToInitialTop = false

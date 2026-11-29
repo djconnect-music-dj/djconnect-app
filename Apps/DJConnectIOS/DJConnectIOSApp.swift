@@ -233,7 +233,8 @@ final class DJConnectIOSAppDelegate: NSObject, UIApplicationDelegate, @preconcur
         Task { @MainActor in
             let payload = notification.request.content.userInfo
             let shouldPresent = model?.shouldPresentRemoteNotification(payload)
-                ?? ((payload["event_type"] as? String) != "dj_moment_published")
+                ?? ((payload["event_type"] as? String) != "dj_moment_published"
+                    && payload["open_target"] as? String != "ask_dj_private")
             // Tell the system whether to show the alert before refreshing history.
             completionHandler(shouldPresent ? [.banner, .list, .sound] : [])
             if let model { _ = await model.handleRemoteNotificationPayload(payload) }

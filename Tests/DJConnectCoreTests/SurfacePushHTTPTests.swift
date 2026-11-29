@@ -54,6 +54,53 @@ private func pushHTTPConfig() -> URLSessionConfiguration {
                 platform: clientType == .macos ? .macos : .ios),
             tokenStore:DJConnectInMemoryTokenStore(token:"paired-fixture-token"),session:s)
     }
+    @Test(.isolatedClientResources) func privateAskDJReadUsesPairedDeviceAndNoCache() async throws {
+        let messageID = try #require(UUID(uuidString: "ed73b23a-caa5-4790-8b45-8343b17df853"))
+        let origin = client()
+        let built = try origin.privateAskDJReplyRequest(clientMessageID: messageID)
+        #expect(built.cachePolicy == .reloadIgnoringLocalCacheData)
+        SurfacePushHTTPWire.setup(Data("""
+            {"success":true,"history_persisted":false,"text":"Private reply","conversation":{"schema_version":1,"history_scope":"private_ephemeral"}}
+            """.utf8))
+
+        let reply = try await origin.privateAskDJReply(clientMessageID: messageID)
+        #expect(reply.isPrivateEphemeralResponse)
+        #expect(reply.text == "Private reply")
+
+        let sent = try #require(SurfacePushHTTPWire.captured.first)
+        let url = try #require(sent.url)
+        #expect(sent.httpMethod == "GET")
+        #expect(sent.httpBody == nil)
+        #expect(sent.value(forHTTPHeaderField: "Authorization") == "Bearer paired-fixture-token")
+        #expect(url.path == "/api/djconnect/v1/ask_dj/private_reply")
+        let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(items == [
+            URLQueryItem(name: "device_id", value: "djconnect-ios-ABCDEF123456"),
+            URLQueryItem(name: "client_type", value: "ios"),
+            URLQueryItem(name: "client_message_id", value: "ed73b23a-caa5-4790-8b45-8343b17df853"),
+        ])
+    }
+
+    @Test func privateAskDJNoticeRequiresExactLocatorAndOriginalExpiry() throws {
+        let rawID = "ed73b23a-caa5-4790-8b45-8343b17df853"
+        let deadline = Date(timeIntervalSince1970: 2_000_000_000)
+        var payload: [AnyHashable: Any] = [
+            "event_type": "ask_dj_response",
+            "open_target": "ask_dj_private",
+            "client_message_id": rawID,
+            "private_reply_expires_at": 2_000_000_000,
+        ]
+        let notice = try #require(DJConnectPrivateAskDJNotice(notification: payload))
+        #expect(notice.clientMessageID.uuidString.lowercased() == rawID)
+        #expect(notice.isPending(at: deadline.addingTimeInterval(-1)))
+        #expect(!notice.isPending(at: deadline))
+        payload["client_message_id"] = rawID.uppercased()
+        #expect(DJConnectPrivateAskDJNotice(notification: payload) == nil)
+        payload["client_message_id"] = rawID
+        payload.removeValue(forKey: "private_reply_expires_at")
+        #expect(DJConnectPrivateAskDJNotice(notification: payload) == nil)
+    }
+
     @Test(.isolatedClientResources) func retainedWidgetHTTPSeparatesPairedAndBackgroundAuthority() async throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Fixtures/retained-widget-background-core-wire.json")
