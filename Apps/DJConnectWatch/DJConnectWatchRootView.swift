@@ -131,6 +131,12 @@ struct DJConnectWatchRootView: View {
             content
                 .navigationTitle(model.connectionState == .paired ? "" : "DJConnect")
                 .navigationBarTitleDisplayMode(.inline)
+                .navigationDestination(isPresented: Binding(
+                    get: { model.askDJPushOpen != nil && model.connectionState == .paired },
+                    set: { if !$0 { model.dismissAskDJFromPush() } }
+                )) {
+                    DJConnectWatchAskDJChatView()
+                }
         }
         .id(model.watchHomeOpenSequence)
         .overlay {
@@ -3158,52 +3164,65 @@ private struct DJConnectWatchAskDJChatView: View {
     @EnvironmentObject private var model: DJConnectWatchModel
     @State private var toast: String?
 
+    private var pushedReplyID: UUID? {
+        guard let target = model.askDJPushOpen?.clientMessageID,
+              !model.isCheckingAskDJHistoryState else { return nil }
+        return model.askDJMessages.last {
+            $0.role == .dj && $0.clientMessageID.flatMap(UUID.init(uuidString:)) == target
+        }?.id
+    }
+
     var body: some View {
         ZStack {
             DJConnectWatchCanvas()
-            ScrollView {
-                LazyVStack(spacing: 8) {
-                    Button {
-                        model.toggleRecording()
-                    } label: {
-                        Label(voiceButtonTitle, systemImage: voiceButtonIcon)
-                            .font(.footnote.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 34)
-                    }
-                    .buttonStyle(DJConnectWatchFlatActionRowStyle())
-                    .disabled(!model.isDemoMode && !model.canUseBackend)
-
-                    if model.isCheckingAskDJHistoryState {
-                        ProgressView()
-                            .tint(.white)
-                            .padding(.vertical, 18)
-                    } else if model.askDJMessages.isEmpty {
-                        emptyState
-                    } else {
-                        ForEach(Array(model.askDJMessages.reversed())) { message in
-                            DJConnectWatchAskDJBubble(message: message)
-                                .id(message.id)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        Button {
+                            model.toggleRecording()
+                        } label: {
+                            Label(voiceButtonTitle, systemImage: voiceButtonIcon)
+                                .font(.footnote.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 34)
                         }
-                    }
+                        .buttonStyle(DJConnectWatchFlatActionRowStyle())
+                        .disabled(!model.isDemoMode && !model.canUseBackend)
 
-                    Button(role: .destructive) {
-                        Task { await model.clearAskDJHistory() }
-                    } label: {
-                        Label(
-                            model.isClearingAskDJHistory
-                                ? watchLocalizedKey(model.language, "watch.clearing")
-                                : watchLocalizedKey(model.language, "watch.clear.chat"),
-                            systemImage: "trash"
-                        )
-                        .font(.footnote.weight(.semibold))
-                        .symbolRenderingMode(.monochrome)
-                        .frame(maxWidth: .infinity, minHeight: 34)
+                        if model.isCheckingAskDJHistoryState {
+                            ProgressView()
+                                .tint(.white)
+                                .padding(.vertical, 18)
+                        } else if model.askDJMessages.isEmpty {
+                            emptyState
+                        } else {
+                            ForEach(Array(model.askDJMessages.reversed())) { message in
+                                DJConnectWatchAskDJBubble(message: message)
+                                    .id(message.id)
+                            }
+                        }
+
+                        Button(role: .destructive) {
+                            Task { await model.clearAskDJHistory() }
+                        } label: {
+                            Label(
+                                model.isClearingAskDJHistory
+                                    ? watchLocalizedKey(model.language, "watch.clearing")
+                                    : watchLocalizedKey(model.language, "watch.clear.chat"),
+                                systemImage: "trash"
+                            )
+                            .font(.footnote.weight(.semibold))
+                            .symbolRenderingMode(.monochrome)
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                        }
+                        .buttonStyle(DJConnectWatchFlatActionRowStyle())
+                        .disabled(model.askDJMessages.isEmpty || model.isClearingAskDJHistory)
                     }
-                    .buttonStyle(DJConnectWatchFlatActionRowStyle())
-                    .disabled(model.askDJMessages.isEmpty || model.isClearingAskDJHistory)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, watchRowInset)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, watchRowInset)
+                .onChange(of: pushedReplyID, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .top) }
+                }
             }
             if let toast {
                 VStack {
