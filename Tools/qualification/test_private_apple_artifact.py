@@ -60,21 +60,25 @@ class PrivateAppleArtifactTests(unittest.TestCase):
                 verified_asset(**(fixture | {"device": wrong_target}))
 
     def test_standalone_iphone_requires_exact_manifest_and_watch_scope(self):
-        fixture = self.fixture("iphone")
-        manifest = fixture["manifest"]
-        binding = manifest["artifact_bindings"][0]
-        binding["paired_watch_validation"] = "disabled"
-        with self.assertRaisesRegex(ValueError, "Watch validation"):
-            verified_asset(**fixture)
-        manifest_id = "release-apple-internal-4.1.0-40546-iphone-only"
-        manifest["manifest_id"] = fixture["manifest_id"] = manifest_id
-        with self.assertRaisesRegex(ValueError, "Standalone iPhone"):
-            verified_asset(**fixture)
-        manifest["deployment_constraints"] = {"iphone_only_route": "APPROVED"}
-        self.assertEqual(verified_asset(**fixture), 456)
-        binding["paired_watch_validation"] = "required"
-        with self.assertRaisesRegex(ValueError, "Watch validation"):
-            verified_asset(**fixture)
+        for manifest_id in (
+            "release-apple-internal-4.1.0-40546-iphone-only",
+            "release-apple-internal-4.1.0-40555-iphone-ipads",
+        ):
+            with self.subTest(manifest_id=manifest_id):
+                fixture = self.fixture("iphone")
+                manifest = fixture["manifest"]
+                binding = manifest["artifact_bindings"][0]
+                binding["paired_watch_validation"] = "disabled"
+                with self.assertRaisesRegex(ValueError, "Watch validation"):
+                    verified_asset(**fixture)
+                manifest["manifest_id"] = fixture["manifest_id"] = manifest_id
+                with self.assertRaisesRegex(ValueError, "Standalone iPhone"):
+                    verified_asset(**fixture)
+                manifest["deployment_constraints"] = {"iphone_only_route": "APPROVED"}
+                self.assertEqual(verified_asset(**fixture), 456)
+                binding["paired_watch_validation"] = "required"
+                with self.assertRaisesRegex(ValueError, "Watch validation"):
+                    verified_asset(**fixture)
 
     def test_40547_iphone_requires_paired_watch(self):
         fixture = self.fixture("iphone")
