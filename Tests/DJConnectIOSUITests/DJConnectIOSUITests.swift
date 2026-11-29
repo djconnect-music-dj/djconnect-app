@@ -1638,7 +1638,7 @@ extension DJConnectIOSUITests {
         tab.tap()
         let end = app.buttons["session-end-button"]
         XCTAssertTrue(end.isHittable); end.tap()
-        app.alerts.buttons["session-end-confirm"].firstMatch.tap()
+        app.buttons["session-end-confirm"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Start DJ-sessie"].waitForExistence(timeout: 15))
         try await control("restart")
         more.tap(); app.buttons["Eerdere sessies"].firstMatch.tap()
@@ -2086,7 +2086,7 @@ extension DJConnectIOSUITests {
     func testIdleSessionCardStartsBehindConnectionToolbar() {
         let app = launchSessionUIDemo()
         app.buttons["session-end-button"].tap()
-        let confirm = app.alerts.buttons["session-end-confirm"].firstMatch
+        let confirm = app.buttons["session-end-confirm"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
 
@@ -2111,7 +2111,7 @@ extension DJConnectIOSUITests {
         let app = launchSessionUIDemo()
         XCTAssertTrue(app.buttons["session-end-button"].waitForExistence(timeout: 10))
         app.buttons["session-end-button"].tap()
-        let confirm = app.alerts.buttons["session-end-confirm"].firstMatch
+        let confirm = app.buttons["session-end-confirm"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
         let moods = ["Rustig", "Energie", "Groove", "Feest"]
         XCTAssertTrue(app.buttons["Rustig"].waitForExistence(timeout: 10))
@@ -3026,12 +3026,18 @@ extension DJConnectIOSUITests {
         let dj = app.tabBars.buttons["DJ-sessie"].exists ? app.tabBars.buttons["DJ-sessie"] : app.buttons["DJ-sessie"].firstMatch
         dj.tap()
         app.buttons["session-end-button"].tap()
-        XCTAssertTrue(app.alerts.buttons["session-end-confirm"].firstMatch.waitForExistence(timeout: 5))
-        app.buttons["Annuleren"].tap()
+        let confirmEnd = app.buttons["session-end-confirm"].firstMatch
+        let cancelEnd = app.buttons["session-end-cancel"].firstMatch
+        XCTAssertTrue(confirmEnd.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Wil je deze DJ-sessie beëindigen?"].exists)
+        XCTAssertTrue(cancelEnd.isHittable)
+        cancelEnd.tap()
+        XCTAssertTrue(confirmEnd.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["session-end-button"].exists)
         XCTAssertFalse(app.buttons["Start DJ-sessie"].firstMatch.exists)
         app.buttons["session-end-button"].tap()
-        app.alerts.buttons["session-end-confirm"].firstMatch.tap()
+        XCTAssertTrue(confirmEnd.waitForExistence(timeout: 5))
+        confirmEnd.tap()
         let restart = app.buttons["Start DJ-sessie"].firstMatch
         XCTAssertTrue(restart.waitForExistence(timeout: 5) && restart.isEnabled)
         XCTAssertTrue(app.staticTexts["Jouw muziek.\nJouw moment."].firstMatch.exists)
