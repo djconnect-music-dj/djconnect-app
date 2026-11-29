@@ -533,6 +533,13 @@ final class DJConnectIOSUITests: XCTestCase {
         return app
     }
 
+    private func revealPairingOption(_ button: XCUIElement, in app: XCUIApplication) {
+        let pairing = app.scrollViews["screen-pairing"]
+        for _ in 0..<3 where pairing.exists && !button.isHittable {
+            pairing.swipeUp()
+        }
+    }
+
     private func enterDemoModeIfNeeded(_ app: XCUIApplication) {
         for dismissTitle in ["Niet nu", "Not now"] {
             let dismissButton = app.buttons[dismissTitle]
@@ -544,6 +551,7 @@ final class DJConnectIOSUITests: XCTestCase {
 
         let demoButton = app.buttons["pairing-start-demo-button"]
         if demoButton.waitForExistence(timeout: 1) {
+            revealPairingOption(demoButton, in: app)
             demoButton.tap()
             XCTAssertTrue(waitForAnyScreen(in: app, titles: ["DJ-sessie", "DJ Session"], timeout: 8))
             return
@@ -812,11 +820,17 @@ final class DJConnectIOSUITests: XCTestCase {
 
     func testGuestJoinIsAvailableWithoutPairingAndRequiresExplicitConfirmation() throws {
         let app = launchApp()
-        let join = app.buttons["pairing-join-session"]
-        let demo = app.buttons["pairing-start-demo-button"]
-        XCTAssertTrue(join.waitForExistence(timeout: 8))
-        XCTAssertTrue(demo.isHittable)
+        let pairing = app.scrollViews["screen-pairing"]
+        let qr = app.buttons["pairing-qr-button"]
+        let options = app.descendants(matching: .any)["pairing-session-options"].firstMatch
+        let join = options.buttons["pairing-join-session"]
+        let demo = options.buttons["pairing-start-demo-button"]
+        XCTAssertTrue(qr.waitForExistence(timeout: 8))
+        XCTAssertTrue(join.exists)
+        XCTAssertTrue(demo.exists)
+        XCTAssertLessThan(qr.frame.midY, join.frame.midY)
         XCTAssertLessThan(join.frame.midY, demo.frame.midY)
+        revealPairingOption(join, in: app)
         join.tap()
         XCTAssertTrue(app.descendants(matching: .any)["live-guest-join"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["live-guest-scan"].exists)
@@ -830,7 +844,8 @@ final class DJConnectIOSUITests: XCTestCase {
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "VibeCast-Live-join-confirmation"; screenshot.lifetime = .keepAlways; add(screenshot)
         app.buttons["live-guest-leave"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["screen-pairing"].waitForExistence(timeout: 5))
+        XCTAssertTrue(pairing.waitForExistence(timeout: 5))
+        revealPairingOption(demo, in: app)
         XCTAssertTrue(demo.isHittable)
     }
 
@@ -887,7 +902,9 @@ final class DJConnectIOSUITests: XCTestCase {
         app.buttons["Niet nu"].firstMatch.tap()
         XCTAssertTrue(allow.waitForNonExistence(timeout: 5))
         XCTAssertTrue(qr.isHittable, "Dismissing camera consent returns to the same pairing dialog")
-        app.buttons["pairing-start-demo-button"].tap()
+        let demo = app.buttons["pairing-start-demo-button"]
+        revealPairingOption(demo, in: app)
+        demo.tap()
         if app.staticTexts["App-toestemmingen"].waitForExistence(timeout: 3) {
             app.buttons["Niet nu"].firstMatch.tap()
         }
@@ -3045,6 +3062,7 @@ extension DJConnectIOSUITests {
         else { app.swipeDown() }
         XCTAssertTrue(pairing.exists, "Required pairing must not dismiss interactively")
         let blocked = XCTAttachment(screenshot: app.screenshot()); blocked.name = "review-demo-exit-blocking-pairing"; blocked.lifetime = .keepAlways; add(blocked)
+        revealPairingOption(demo, in: app)
         demo.tap()
         let tab = app.tabBars.buttons["DJ-sessie"].exists ? app.tabBars.buttons["DJ-sessie"] : app.buttons["DJ-sessie"].firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 5)); tab.tap()
