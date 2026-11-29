@@ -531,8 +531,42 @@ public final class DJConnectClient: Sendable {
         }
     }
 
-    public func prepareWidgetFirstKey(isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
-        let body = try widgetFirstKeyIdentity()
+    @MainActor
+    public func prepareWidgetFirstKey(
+        installationProof: (@MainActor @Sendable () async throws -> String)? = nil,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws {
+        do {
+            try await readWidgetInstallationReadiness(isCurrent: isCurrent)
+            return
+        } catch DJConnectError.server(statusCode: 428, message: _) {
+            guard let installationProof, isCurrent() else { throw DJConnectError.invalidResponse }
+            let proof = try await installationProof()
+            guard isCurrent() else { throw CancellationError() }
+            do {
+                try await readWidgetInstallationReadiness(proof: proof, isCurrent: isCurrent)
+                return
+            } catch DJConnectError.server(statusCode: 409, message: _) {
+                // Core accepted the proof and must read back the saved credential.
+            }
+        }
+        for delay in [200, 400, 800, 1_600, 3_200] {
+            try await Task.sleep(for: .milliseconds(delay))
+            guard isCurrent() else { throw CancellationError() }
+            do {
+                try await readWidgetInstallationReadiness(isCurrent: isCurrent)
+                return
+            } catch DJConnectError.server(statusCode: 503, message: _) {
+                continue
+            }
+        }
+        throw DJConnectError.server(statusCode: 503, message: nil)
+    }
+
+    private func readWidgetInstallationReadiness(
+        proof: String? = nil, isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws {
+        let body = try widgetFirstKeyIdentity(installationProof: proof)
         let data = try await widgetPairExchange(route: "pair-witness/bootstrap", body: body, isCurrent: isCurrent)
         let fields = try RendezvousFlatJSON.parse(data, maximumBytes: 1024)
         guard fields == ["contract_version": .integer(1), "ready": .bool(true)] else {
@@ -578,7 +612,9 @@ public final class DJConnectClient: Sendable {
     /// supplies neither a new SDK original nor a surface/clock admission.
     @MainActor
     public func enrollWidgetFirstKey(
-        sourceReference: String? = nil, isCurrent: @escaping @MainActor @Sendable () -> Bool
+        sourceReference: String? = nil,
+        installationProof: (@MainActor @Sendable () async throws -> String)? = nil,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws {
         #if canImport(DeviceCheck) && (os(macOS) || (os(iOS) && !targetEnvironment(simulator)))
         #if os(macOS)
@@ -626,7 +662,7 @@ public final class DJConnectClient: Sendable {
             guard bytes.count <= 65_536 else { throw DJConnectError.invalidResponse }
             try bytes.write(to: journal, options: [.atomic, .completeFileProtection])
         }, challenge: {
-            try await self.prepareWidgetFirstKey(isCurrent: isCurrent)
+            try await self.prepareWidgetFirstKey(installationProof: installationProof, isCurrent: isCurrent)
             return try await self.requestWidgetFirstKeyChallenge(isCurrent: isCurrent)
         }, ownerCurrent: ownerCurrent, current: { challenge in
             ownerCurrent() && challenge.isCurrent() && challenge.pairingBinding == binding
@@ -731,9 +767,11 @@ public final class DJConnectClient: Sendable {
         return data
     }
 
-    private func widgetFirstKeyIdentity() throws -> Data {
-        try JSONSerialization.data(withJSONObject: ["contract_version": 1, "device_id": identity.deviceID,
-                                                    "client_type": identity.clientType.rawValue])
+    private func widgetFirstKeyIdentity(installationProof: String? = nil) throws -> Data {
+        var payload: [String: Any] = ["contract_version": 1, "device_id": identity.deviceID,
+                                      "client_type": identity.clientType.rawValue]
+        payload["bootstrap_proof"] = installationProof
+        return try JSONSerialization.data(withJSONObject: payload)
     }
 
     private func widgetPairingBinding(token: String) -> Data {
