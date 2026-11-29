@@ -74,7 +74,10 @@ jobs:
       - name: Swift suites (parallel cases and independent package workers)
         run: /usr/bin/python3 Tools/qualification/run_parallel_validation.py --phase swift --output-root "$DJC_CI_SCRATCH"
 
-      - name: macOS and iOS unsigned builds (isolated parallel workers)
+      - name: Release completed Swift test build scratch
+        run: rm -rf -- "${DJC_CI_SCRATCH:?}/swift-main" "${DJC_CI_SCRATCH:?}/swift-vibecast"
+
+      - name: macOS and iOS unsigned builds (separate build roots)
         run: /usr/bin/python3 Tools/qualification/run_parallel_validation.py --phase builds --output-root "$DJC_CI_SCRATCH"
 
       - name: Upload all parallel validation results and original logs

@@ -380,6 +380,12 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             request.httpBody = bytes
         }
         let count = lock.withLock { calls.append(request); return calls.count }
+        if scenario == "ordinaryInstall" {
+            if count == 1 { return (428, Data()) }
+            if count == 2 { return (409, Data()) }
+            if count == 3 { return (503, Data()) }
+            return (200, Data(#"{"contract_version":1,"ready":true}"#.utf8))
+        }
         if scenario == "owner", request.httpMethod == "POST" { lock.withLock { live = false } }
         if scenario == "lost", count == 2 { throw URLError(.networkConnectionLost) }
         if scenario == "auth", request.httpMethod == "POST" { return (401, Data()) }
@@ -411,6 +417,30 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
     #expect(!result.enabled && result.revision == 0)
     #expect(request.value(forHTTPHeaderField: "X-DJConnect-Client-Type") == "macos")
     #expect(request.value(forHTTPHeaderField: "X-DJConnect-Device-ID") == "djconnect-macos-ABCDEF123456")
+}
+
+@Test(.isolatedClientResources)
+@MainActor func macWidgetBootstrapsTheOrdinaryInstallationWithoutNotificationRegistration() async throws {
+    let fixture = OrdinaryWidgetConsentFixture("ordinaryInstall")
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let proof = "djcboot_" + String(repeating: "A", count: 43)
+
+    try await fixture.client(clientType: .macos).prepareWidgetFirstKey(
+        installationProof: { proof }, isCurrent: { true })
+
+    let requests = fixture.requests
+    #expect(requests.count == 4)
+    #expect(requests.allSatisfy {
+        $0.url?.path == "/api/djconnect/v1/push/native/pair-witness/bootstrap"
+            && $0.value(forHTTPHeaderField: "X-DJConnect-Client-Type") == "macos"
+    })
+    let proofs = try requests.map { request in
+        let data = try #require(request.httpBody)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return body["bootstrap_proof"] as? String
+    }
+    #expect(proofs == [nil, proof, nil, nil])
 }
 @Test(.isolatedClientResources, arguments: ["committed", "withdrawn", "mismatch", "conflict", "auth", "owner", "lost"])
 @MainActor func ordinaryWidgetConsentRequiresIndependentCurrentReadback(_ scenario: String) async throws {

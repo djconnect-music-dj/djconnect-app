@@ -13495,7 +13495,24 @@ public final class DJConnectAppModel: ObservableObject {
                 }
             }
             do {
-                try await client.enrollWidgetFirstKey(sourceReference:sourceReference,isCurrent:isCurrent)
+                try await client.enrollWidgetFirstKey(sourceReference: sourceReference, installationProof: {
+                    guard isCurrent(),
+                          let issuer = self.trustedPairingIssuerBaseURL,
+                          let installID = self.defaults.string(forKey: self.haInstallIDKey), !installID.isEmpty,
+                          let pairingSession = self.defaults.string(forKey: self.pairingSessionIDKey),
+                          !pairingSession.isEmpty else { throw DJConnectError.invalidResponse }
+                    let response = try await self.requestTrustedIssuerBootstrapProof(baseURL: issuer, payload: .init(
+                        haInstallID: installID,
+                        integrationVersion: self.defaults.string(forKey: self.integrationVersionKey),
+                        identity: client.identity,
+                        pairingSessionID: pairingSession,
+                        appBundleID: Bundle.main.bundleIdentifier ?? "dev.djconnect.\(client.identity.clientType.rawValue)",
+                        pushEnvironment: Self.pushEnvironment
+                    ))
+                    guard isCurrent() else { throw CancellationError() }
+                    guard response.success else { throw DJConnectError.invalidResponse }
+                    return try Self.validatedIssuerBootstrapProof(response)
+                }, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 let observed = try await client.readWidgetPushConsent(isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
