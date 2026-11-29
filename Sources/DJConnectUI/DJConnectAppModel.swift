@@ -2997,9 +2997,6 @@ public final class DJConnectAppModel: ObservableObject {
     private var directSessionSelected: [String: DJConnectDirectSessionRuntime] = [:]
     private let registeredHostWakeRefresh = RegisteredHostWakeRefreshOwner()
     private var directStatusOrigins: [String: DJConnectDirectStatusObservationOrigin] = [:]
-    #if os(iOS) && canImport(ActivityKit)
-    private var directStatusActivityCarry: DJConnectSessionSurfaceActivityController.StatusCarry?
-    #endif
     private final class DirectSessionOwnerGeneration {}
     private var directSessionOwnerGeneration = DirectSessionOwnerGeneration()
     private var directSessionOwnerScope: DirectSessionScope?
@@ -13161,47 +13158,19 @@ public final class DJConnectAppModel: ObservableObject {
             await adoptDirectStatusObservation(surface: surface, runtime: runtime)
         }
     }
-    /// Only the actual original enrollment flow reaches this foreground
-    /// adoption. A wake/read response cannot select a native OS target.
+    /// The status observation format is only used by the configured Widget
+    /// path. Live Activity uses the existing rich presentation.
     private func adoptDirectStatusObservation(surface: DJConnectPassiveSurface, runtime: DJConnectDirectSessionRuntime) async {
-        guard startBackgroundTasks, !monkeyTestingMode, !DJConnectLocalization.isQualificationProcess,
+        guard surface == .widget, startBackgroundTasks, !monkeyTestingMode, !DJConnectLocalization.isQualificationProcess,
               isAppInForeground, let origin = runtime.captureStatusObservationOrigin(), origin.isCurrent,
               directSessionSelected[surface.rawValue] === runtime else { return }
         directStatusOrigins[surface.rawValue] = origin
         do {
-            if surface == .widget {
-                _ = try await origin.adoptConfiguredWidgetObservation()
-                if let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
-                   DJConnectSessionSurfaceSnapshot.privateCacheFallbackSuppressed(in: shared) {
-                    await joinSuppressedPrivateSurfaceWork()
-                }
-            }
-            #if os(iOS) && canImport(ActivityKit)
-            if surface == .liveActivity, let sessionID = activeDJSession?.id,
-               origin.matchesSessionData(sessionID), ActivityAuthorizationInfo().areActivitiesEnabled {
-                // This is attenuation only. It creates neither original source
-                // ownership nor the actual Activity object returned by the SDK.
-                if let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) {
-                    DJConnectSessionSurfaceSnapshot.suppressPrivateCacheFallback(in: shared)
-                    try DJConnectPassiveSurfaceCache.replace(nil, surface: .widget, in: shared)
-                    try DJConnectPassiveSurfaceCache.replace(nil, surface: .liveActivity, in: shared)
-                    shared.removeObject(forKey: DJConnectWidgetPaletteSnapshot.storageKey)
-                }
+            _ = try await origin.adoptConfiguredWidgetObservation()
+            if let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
+               DJConnectSessionSurfaceSnapshot.privateCacheFallbackSuppressed(in: shared) {
                 await joinSuppressedPrivateSurfaceWork()
-                guard origin.isCurrent, isAppInForeground, directSessionSelected[surface.rawValue] === runtime else { return }
-                if sessionSurfaceIdentity == nil {
-                    sessionSurfaceIdentity = DJConnectSessionSurfacePresentation.identity(for: sessionID, in: defaults)
-                }
-                guard let identity = sessionSurfaceIdentity else { return }
-                let publication = prepareSessionSurfacePublication(confirmed: true, sessionID: sessionID,
-                    identity: identity, snapshot: nil, foreground: true, observedSession: true)
-                let carry = try await DJConnectSessionSurfaceActivityController.adoptStatus(origin: origin,
-                    presentationID: identity, publication: publication)
-                guard origin.isCurrent, directSessionSelected[surface.rawValue] === runtime else { carry?.retire(); return }
-                directStatusActivityCarry = carry
-                _ = try await carry?.publish()
             }
-            #endif
         } catch { log(.debug, "Native status observation adoption was not completed") }
     }
     private func joinSuppressedPrivateSurfaceWork() async {
@@ -13217,15 +13186,6 @@ public final class DJConnectAppModel: ObservableObject {
         #if os(iOS) && canImport(ActivityKit)
         await DJConnectSessionSurfaceActivityController.retirePrivateContentForStatusMode()
         #endif
-    }
-    private func publishRetainedDirectStatus(surface: DJConnectPassiveSurface, runtime: DJConnectDirectSessionRuntime) async throws -> Bool {
-        guard let origin = directStatusOrigins[surface.rawValue], runtime.retainsStatusObservationOrigin(origin),
-              directSessionSelected[surface.rawValue] === runtime else { return false }
-        if surface == .widget { return try await origin.publishConfiguredWidgetObservation() }
-        #if os(iOS) && canImport(ActivityKit)
-        if surface == .liveActivity, let carry = directStatusActivityCarry { return try await carry.publish() }
-        #endif
-        return false
     }
     func readDirectSessionSurface(surface: DJConnectPassiveSurface) async throws {
         try Task.checkCancellation()
@@ -14071,11 +14031,6 @@ public final class DJConnectAppModel: ObservableObject {
            DJConnectSessionSurfaceSnapshot.privateCacheFallbackSuppressed(in: shared) {
             sessionSurfaceNativeCustody.suppressPrivateFields()
             sessionSurfaceSnapshot = nil; lastActivitySurfaceSnapshot = nil; lastPublishedWidgetRich = nil
-            #if os(iOS) && canImport(ActivityKit)
-            if let carry = directStatusActivityCarry, !carry.isCurrent {
-                carry.retire(); directStatusActivityCarry = nil
-            }
-            #endif
             return true // Suppression never restores a cold/legacy positive owner.
         }
         return false
@@ -16333,18 +16288,17 @@ public final class DJConnectAppModel: ObservableObject {
     public func handleRemoteNotificationPayload(_ userInfo: [AnyHashable: Any], openedFromTap: Bool = false) async -> Bool {
         if !openedFromTap, RegisteredHostWakeRefreshOwner.isContentFreeHint(userInfo) {
             reconcileDirectSessionRuntimes()
-            let reads: [@MainActor @Sendable () async -> Bool] = [DJConnectPassiveSurface.widget, .liveActivity].compactMap { surface in
-                guard let runtime = directSessionSelected[surface.rawValue], runtime.hasRegisteredHostWakeRead else { return nil }
-                return { [weak self] in
-                    do {
-                        try await runtime.readRegisteredHostWake()
-                        guard let self, self.directSessionSelected[surface.rawValue] === runtime,
-                              runtime.hasRegisteredHostWakeRead else { return false }
-                        return try await self.publishRetainedDirectStatus(surface: surface, runtime: runtime)
-                    } catch { return false }
-                }
-            }
-            return await registeredHostWakeRefresh.run(reads) > 0
+            let widget = DJConnectPassiveSurface.widget.rawValue
+            guard let runtime = directSessionSelected[widget], runtime.hasRegisteredHostWakeRead,
+                  let origin = directStatusOrigins[widget], runtime.retainsStatusObservationOrigin(origin) else { return false }
+            return await registeredHostWakeRefresh.run([{ [weak self] in
+                do {
+                    try await runtime.readRegisteredHostWake()
+                    guard let self, self.directSessionSelected[widget] === runtime,
+                          runtime.retainsStatusObservationOrigin(origin) else { return false }
+                    return try await origin.publishConfiguredWidgetObservation()
+                } catch { return false }
+            }]) > 0
         }
         let event = Self.pushEventType(in: userInfo)
         if userInfo["open_target"] as? String == "ask_dj_private" {
