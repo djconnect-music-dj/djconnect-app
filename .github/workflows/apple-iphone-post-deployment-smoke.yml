@@ -42,7 +42,7 @@ jobs:
           test "$(jq -r '.artifact_sha256' "$evidence")" = "$ARTIFACT_SHA256"
           watch_validation=required
           watch_installation=completed
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546-iphone-only ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads ]]; then
             watch_validation=disabled
             watch_installation=skipped
           fi
@@ -60,6 +60,7 @@ jobs:
             release-apple-internal-4.1.0-40548-private-devices) manifest_file=PLATFORM_4_1_APPLE_40548_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40549-private-devices) manifest_file=PLATFORM_4_1_APPLE_40549_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40550-private-devices) manifest_file=PLATFORM_4_1_APPLE_40550_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40555-iphone-ipads) manifest_file=PLATFORM_4_1_APPLE_40555_IPHONE_IPADS_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/main/docs/release/$manifest_file" --output "$manifest"
@@ -77,6 +78,7 @@ jobs:
           if [ "$watch_validation" = disabled ]; then
             test "$(jq -r '.deployment_constraints.iphone_only_route' "$manifest")" = APPROVED
             expected_build=40546
+            if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads ]; then expected_build=40555; fi
             jq -e --arg build "$expected_build" '[.result.apps[] | select(.bundleIdentifier == "dev.djconnect.ios" and (.bundleVersion | tostring) == $build)] | length == 1' iphone-apps.json >/dev/null
             echo 'paired_watch_result=NOT_APPLICABLE' >> "$GITHUB_OUTPUT"
             exit 0
