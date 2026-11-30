@@ -387,18 +387,23 @@ import DJConnectUI
     typealias Choice = DJConnectWatchWidgetConsent.PushChoice
     let old = String(repeating: "a", count: 64), successor = String(repeating: "b", count: 64)
     var legacy = Choice(pairing: "watch-pairing", enabled: false, expectedRevision: 1)
-    #expect(!legacy.pinActiveConsentEpoch(successor, revision: 1))
+    let legacyAcceptedSuccessor = legacy.pinActiveConsentEpoch(successor, revision: 1)
+    #expect(!legacyAcceptedSuccessor)
     var off = Choice(pairing: "watch-pairing", enabled: false, canBindConsentEpoch: true)
-    #expect(off.pinActiveConsentEpoch(old, revision: 1))
+    let withdrawalAcceptedOriginal = off.pinActiveConsentEpoch(old, revision: 1)
+    #expect(withdrawalAcceptedOriginal)
     var restored = try JSONDecoder().decode(Choice.self, from: JSONEncoder().encode(off))
-    #expect(!restored.pinActiveConsentEpoch(successor, revision: 1))
-    #expect(restored.pinActiveConsentEpoch(old, revision: 2))
+    let restoredAcceptedSuccessor = restored.pinActiveConsentEpoch(successor, revision: 1)
+    #expect(!restoredAcceptedSuccessor)
+    let restoredAcceptedOriginal = restored.pinActiveConsentEpoch(old, revision: 2)
+    #expect(restoredAcceptedOriginal)
     #expect(restored.operationID == off.operationID && restored.expectedRevision == 1)
     let explicit = Choice(pairing: off.pairing, enabled: true, followsWithdrawal: off.operationID, canBindConsentEpoch: true)
     let renewal = try #require(explicit.renewal(afterRevokedWithdrawal: off, displayEnabled: true, retiredEpoch: old))
     #expect(renewal.expectedConsentEpoch == old && renewal.firstKeyRenewalOperationID == explicit.operationID)
     restored.consentEpochSuperseded = true
-    #expect(!restored.pinActiveConsentEpoch(old, revision: 1))
+    let supersededAcceptedOriginal = restored.pinActiveConsentEpoch(old, revision: 1)
+    #expect(!supersededAcceptedOriginal)
 }
 
 @Test func watchWidgetOnlyRenewsTheExactExplicitChoiceAfterWithdrawalIsRevoked() throws {
