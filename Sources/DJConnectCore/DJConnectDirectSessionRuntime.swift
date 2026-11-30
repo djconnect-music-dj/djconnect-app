@@ -30,7 +30,8 @@ import UIKit
         firstKeyOwnerContinuity = .init(owner: sourceOwner, generation: sourceGeneration)
         self.captureHostWakeAttempt = captureHostWakeAttempt
         custody = try DirectRichReadCustody(client: client, sessionID: sessionID, surface: surface,
-            lockedDisplay: lockedDisplay, pairedIsCurrent: pairedIsCurrent,
+            lockedDisplay: lockedDisplay, profile: surface == .liveActivity ? .activity : .original,
+            pairedIsCurrent: pairedIsCurrent,
             ownerIsCurrent: ownerIsCurrent, captureAttempt: captureAttempt)
     }
 
