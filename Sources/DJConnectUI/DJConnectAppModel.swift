@@ -1756,6 +1756,7 @@ public final class DJConnectAppModel: ObservableObject {
     private var widgetConsentRetryAfter: Date?
     private var confirmedWidgetConsent: UUID?
     private var completedWidgetFirstKeyOperation: String? // Actual current-process ACK only; never an admission.
+    private var widgetPreparation: (source: String, operation: String)?
     private var widgetLastAcceptedServerSessionScope: String?
     private var queuedWidgetEnableIntent: WidgetConsentIntent?
     private static let widgetReenableIntentKey = "DJConnectWidgetConsentReenable.v1"
@@ -3030,6 +3031,7 @@ public final class DJConnectAppModel: ObservableObject {
         let moodRevision: Int?
         let mood: String
         let widgetUpdatesEnabled: Bool
+        let activityUpdatesEnabled: Bool
     }
     private var automaticPassiveContext: AutomaticPassiveContext?
     private var lastAutomaticPassiveQueryAt: Date?
@@ -13094,6 +13096,8 @@ public final class DJConnectAppModel: ObservableObject {
         let originalOwnerGeneration = directSessionOwnerGeneration
         let originalHostWakeToken = hostWakeOriginalAPNSToken
         let originalHostWakeTokenEpoch = hostWakeAPNSTokenEpoch
+        let pushRole: DJConnectSurfacePushTaskOwner.Role = surface == .widget ? .widget : .liveActivityUpdate
+        let originalHostWakeConsent = nativePushConsentGeneration(pushRole)
         let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
         let runtime = try DJConnectDirectSessionRuntime(client: client, sessionID: scope.session, surface: surface,
             lockedDisplay: lockedDisplay, sourceOwner: self, sourceGeneration: originalOwnerGeneration, pairedIsCurrent: { [weak self] in
@@ -13114,10 +13118,11 @@ public final class DJConnectAppModel: ObservableObject {
                         self.profileDJSettingsBoundOwner == profileOwner
                 }
             }, captureHostWakeAttempt: { [weak self] in
-                guard let token = originalHostWakeToken else { return { false } }
+                guard let token = originalHostWakeToken, let consent = originalHostWakeConsent else { return { false } }
                 return { [weak self] in
                     guard let self else { return false }
                     return self.hostWakeAPNSTokenEpoch == originalHostWakeTokenEpoch && self.hostWakeOriginalAPNSToken == token &&
+                        self.retainsHostWakeConsent(pushRole, generation: consent) &&
                         // UI suspension is not Profile withdrawal. The already
                         // acknowledged registered continuation owns this read;
                         // retained binding/source/token facts only attenuate it.
@@ -13140,8 +13145,10 @@ public final class DJConnectAppModel: ObservableObject {
         guard host.showsOperatorAction else { return }
         guard isAppInForeground, !isDemoMode, pairingStatus == .paired else { host.closeOriginalOperation(); return }
         do {
-            let runtimes = try host.originalSurfacesData.map {
-                try prepareDirectSessionRuntime(surface: $0, lockedDisplay: $0 == .liveActivity)
+            let runtimes = try host.originalSurfacesData.map { surface in
+                let role: DJConnectSurfacePushTaskOwner.Role = surface == .widget ? .widget : .liveActivityUpdate
+                guard nativePushConsentGeneration(role) != nil else { throw CancellationError() }
+                return try prepareDirectSessionRuntime(surface: surface, lockedDisplay: surface == .liveActivity)
             }
             host.operatorRequestsFirstKey(runtimes: runtimes)
         } catch { host.closeOriginalOperation() }
@@ -13157,8 +13164,10 @@ public final class DJConnectAppModel: ObservableObject {
         // original. API alone then chooses attestation/assertion for that child;
         // no previously prepared kind is flipped and no proof is reused.
         for surface in host.originalSurfacesData {
+            let role: DJConnectSurfacePushTaskOwner.Role = surface == .widget ? .widget : .liveActivityUpdate
             guard isAppInForeground, hostWakeAPNSTokenEpoch == tokenEpoch,
-                  hostWakeOriginalAPNSToken == token else { throw CancellationError() }
+                  hostWakeOriginalAPNSToken == token,
+                  let consent = nativePushConsentGeneration(role) else { throw CancellationError() }
             guard let runtime = host.retainedOriginalRuntime(for: surface),
                   directSessionSelected[surface.rawValue] === runtime else { throw CancellationError() }
             try Task.checkCancellation()
@@ -13167,6 +13176,7 @@ public final class DJConnectAppModel: ObservableObject {
             try await host.prepareOriginalHostWake(runtime: runtime, token: token, tokenIsCurrent: { [weak self] in
                 guard let self else { return false }
                 return self.isAppInForeground && self.pairingStatus == .paired &&
+                    self.nativePushConsentGeneration(role) == consent &&
                     self.hostWakeAPNSTokenEpoch == tokenEpoch && self.hostWakeOriginalAPNSToken == token
             })
             await adoptDirectStatusObservation(surface: surface, runtime: runtime)
@@ -13265,6 +13275,18 @@ public final class DJConnectAppModel: ObservableObject {
         return choice.generation
     }
 
+    private func retainsHostWakeConsent(_ role: DJConnectSurfacePushTaskOwner.Role, generation: UUID) -> Bool {
+        if role == .widget {
+            // The foreground observation is invalidated on suspension. A
+            // previously acknowledged choice can only retain, never start,
+            // the same already registered read. A pending withdrawal fails.
+            guard let intent = widgetConsentIntent, intent.enabled, intent.confirmed,
+                  intent.pairing == nativePushConsentPairing else { return false }
+            return intent.operationID == generation
+        }
+        return nativePushConsentGeneration(role) == generation
+    }
+
     func setNativePushAllowed(_ enabled: Bool, for role: DJConnectSurfacePushTaskOwner.Role) {
         if role == .widget {
             guard let pairing = nativePushConsentPairing else { return }
@@ -13294,7 +13316,12 @@ public final class DJConnectAppModel: ObservableObject {
                   nativePushConsent[role.rawValue]?.pairing != pairing else { return }
             nativePushConsent[role.rawValue] = NativePushChoice(pairing: pairing, generation: UUID())
         } else {
-            nativePushConsent.removeValue(forKey: role.rawValue)
+            guard nativePushConsent.removeValue(forKey: role.rawValue) != nil else { return }
+            let removed = retireRemovedDirectSessionSurfaces(
+                configured: Set(DJConnectPassiveSurface.allCases.filter { $0 != .liveActivity }))
+            if !removed.isEmpty {
+                Task { [weak self] in await self?.finishDirectSessionWithdrawals(removed) }
+            }
         }
         // Fence in-flight work before persistence or the next inventory refresh.
         bindNativePushOwners()
@@ -13303,6 +13330,9 @@ public final class DJConnectAppModel: ObservableObject {
         } else {
             defaults.removeObject(forKey: Self.nativePushConsentKey)
         }
+        hasSyncedSessionSurfaceActivity = false
+        syncSessionSurfaces()
+        objectWillChange.send()
     }
 
     private func clearNativePushConsent() {
@@ -13313,6 +13343,7 @@ public final class DJConnectAppModel: ObservableObject {
         nativeWidgetPushOwner.bind(nil)
         nativeActivityPushOwner.bind(nil)
         nativePushConsent.removeAll()
+        widgetPreparation = nil
         defaults.removeObject(forKey: Self.nativePushConsentKey)
     }
 
@@ -13469,11 +13500,17 @@ public final class DJConnectAppModel: ObservableObject {
         isCurrent: @escaping @MainActor @Sendable () -> Bool) {
         let sourceReference = widgetTrustSourceReference(intent)
         guard !isDemoMode, !isPresentingLiveGuest, completedWidgetFirstKeyOperation != sourceReference,
-              widgetFirstKeyTaskOperation != sourceReference, isCurrent() else { return }
-        let originalCurrent = isCurrent, session = activeDJSession?.id
+              widgetFirstKeyTaskOperation != sourceReference, isCurrent(),
+              let active = activeDJSession, active.runtimeState == "active",
+              let profile = sessionHistory.authorizedProfileID, active.ownerProfileID == profile,
+              observedWidgetPlacement?.pairing == intent.pairing, observedWidgetPlacement?.placed == true else { return }
+        let originalCurrent = isCurrent, session = active.id
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
-            return originalCurrent() && !self.isDemoMode && !self.isPresentingLiveGuest && self.activeDJSession?.id == session && self.widgetTrustSourceReference(intent) == sourceReference
+            return originalCurrent() && !self.isDemoMode && !self.isPresentingLiveGuest &&
+                self.activeDJSession?.id == session && self.activeDJSession?.runtimeState == "active" &&
+                self.observedWidgetPlacement?.pairing == intent.pairing && self.observedWidgetPlacement?.placed == true &&
+                self.widgetTrustSourceReference(intent) == sourceReference
         }
         retireWidgetFirstKeyTask()
         let generation = widgetFirstKeyTaskGeneration
@@ -13512,6 +13549,15 @@ public final class DJConnectAppModel: ObservableObject {
                     self.nativeWidgetPushOwner.bind(nil); self.saveWidgetConsentIntent(nil)
                     return
                 }
+                if self.widgetPreparation?.source != sourceReference {
+                    self.widgetPreparation = (sourceReference,
+                        DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)))
+                }
+                guard let operation = self.widgetPreparation?.operation else { return }
+                // Core owns the original prepared scope. Reuse its operation
+                // after a lost reply instead of opening a second purpose.
+                try await client.prepareNativeWidgetSurface(sessionID: session, operationID: operation, isCurrent: isCurrent)
+                guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 self.completedWidgetFirstKeyOperation = sourceReference
             } catch {
                 // SDK completion must never hold the pure opt-out writer. Its
@@ -13760,7 +13806,8 @@ public final class DJConnectAppModel: ObservableObject {
             settingsRevision: settings.snapshot.session?.revision ?? settings.snapshot.defaults_revision,
             settingsGeneration: settings.snapshot.session?.generation,
             moodRevision: activeDJSession?.moodRevision, mood: activeDJSession?.selectedMood ?? "",
-            widgetUpdatesEnabled: completedFirstSessionPushSetup && updatesPlacedWidgets)
+            widgetUpdatesEnabled: completedFirstSessionPushSetup && updatesPlacedWidgets,
+            activityUpdatesEnabled: nativePushAllowed(.liveActivityUpdate))
         if automaticPassiveContext != context {
             automaticPassiveTask?.cancel(); automaticPassiveTask = nil
             automaticPassiveTaskID = UUID(); lastAutomaticPassiveQueryAt = nil
@@ -13776,9 +13823,19 @@ public final class DJConnectAppModel: ObservableObject {
         automaticPassiveTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { if automaticPassiveTaskID == request { automaticPassiveTask = nil } }
-            guard isCurrentNativePushInventory(inventoryAttempt, role: .widget),
-                  isCurrentNativePushInventory(inventoryAttempt, role: .liveActivityUpdate) else { return }
+            guard !Task.isCancelled, automaticPassiveTaskID == request else { return }
             var surfaces: Set<DJConnectPassiveSurface> = []
+            #if os(iOS) && canImport(ActivityKit)
+            if isCurrentNativePushInventory(inventoryAttempt, role: .liveActivityUpdate),
+               context.activityUpdatesEnabled, ActivityAuthorizationInfo().areActivitiesEnabled {
+                surfaces.insert(.liveActivity)
+                if let native = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: sessionSurfaceIdentity) {
+                    observeActivityPushToken(native, binding: settings.binding, session: sessionID)
+                } else {
+                    observeNativePushToken(nil, role: .liveActivityUpdate, target: [:], binding: settings.binding, session: sessionID)
+                }
+            }
+            #endif
             #if canImport(WidgetKit)
             if !context.widgetUpdatesEnabled {
                 await passiveSurfaces.withdrawAutomaticSurface(.widget, services: passiveSurfaceServices)
@@ -13839,19 +13896,7 @@ public final class DJConnectAppModel: ObservableObject {
                 guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
                 nativeWidgetPushOwner.withdrawLocally() // Unknown OS state closes local custody, never a remote grant.
                 directSessionSelected[DJConnectPassiveSurface.widget.rawValue]?.suspend()
-                return
-            }
-            #endif
-            #if os(iOS) && canImport(ActivityKit)
-            guard isCurrentNativePushInventory(inventoryAttempt, role: .liveActivityUpdate) else { return }
-            if ActivityAuthorizationInfo().areActivitiesEnabled { surfaces.insert(.liveActivity) }
-            if let native = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: sessionSurfaceIdentity) {
-                observeNativePushToken(native.token, role: .liveActivityUpdate, target: [
-                    "instance_id": native.presentationID, "app_bundle_id": "dev.djconnect.ios",
-                    "activity_id": native.activityID, "attributes_type": "DJConnectSessionLiveActivityAttributes"],
-                    binding: settings.binding, session: sessionID)
-            } else {
-                observeNativePushToken(nil, role: .liveActivityUpdate, target: [:], binding: settings.binding, session: sessionID)
+                if context.widgetUpdatesEnabled, passiveSurfaces.enabled(.widget) { surfaces.insert(.widget) }
             }
             #endif
             guard !Task.isCancelled, isAppInForeground, !isDemoMode, pairingStatus == .paired,
@@ -14187,9 +14232,11 @@ public final class DJConnectAppModel: ObservableObject {
             scheduleSessionSurfaceActivity(publication: publication, identity: sessionSurfaceIdentity,
                 canStart: isAppInForeground) { [weak self] snapshot, identity, canStart, publication in
                 guard let self else { return }
-                if let status = await DJConnectSessionSurfaceActivityController.sync(snapshot: snapshot, presentationID: identity,
-                    canStart: canStart, publication: publication,
-                    endReason: changedSubject ? "subject_changed" : (!confirmed ? "session_inactive" : "snapshot_expired"),
+                let enabled = self.nativePushAllowed(.liveActivityUpdate)
+                if let status = await DJConnectSessionSurfaceActivityController.sync(
+                    snapshot: enabled ? snapshot : nil, presentationID: identity,
+                    canStart: enabled && canStart, publication: publication,
+                    endReason: !enabled ? "disabled" : (changedSubject ? "subject_changed" : (!confirmed ? "session_inactive" : "snapshot_expired")),
                     nativePushChanged: { [weak self] token, activityID in
                         self?.acceptSessionSurfaceNativePush(token, activityID: activityID, publication: publication)
                     }) {
@@ -14206,10 +14253,20 @@ public final class DJConnectAppModel: ObservableObject {
         guard sessionSurfaceIdentity == token.presentationID,
               let session = activeDJSession?.id,
               let binding = profileDJSettings.response?.binding else { return }
+        observeActivityPushToken(token, binding: binding, session: session)
+    }
+
+    private func observeActivityPushToken(_ token: DJConnectActivityPushToken, binding: String, session: String) {
+        let environment: DJConnectPushEnvironment
+        switch Self.apsEnvironmentEntitlement?.lowercased() {
+        case "production": environment = .production
+        case "development", "sandbox": environment = .sandbox
+        default: return
+        }
         observeNativePushToken(token.token, role: .liveActivityUpdate, target: [
             "instance_id": token.presentationID, "app_bundle_id": "dev.djconnect.ios",
             "activity_id": token.activityID, "attributes_type": "DJConnectSessionLiveActivityAttributes"],
-            binding: binding, session: session)
+            binding: binding, session: session, signedEnvironment: environment)
     }
     #endif
 

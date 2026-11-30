@@ -992,6 +992,13 @@ private final class HistoryReplySequence: @unchecked Sendable {
     #expect(model.nativePushConsentGeneration(.widget) == nil)
     #expect(nextWidget != firstWidget)
 
+    model.setNativePushAllowed(false, for: .liveActivityUpdate)
+    #expect(model.nativePushConsentGeneration(.liveActivityUpdate) == nil)
+    #expect(model.nativePushAllowed(.widget))
+    model.setNativePushAllowed(true, for: .liveActivityUpdate)
+    let nextActivity = try #require(model.nativePushConsentGeneration(.liveActivityUpdate))
+    #expect(nextActivity != activity)
+
     defaults.set("another-ha-install", forKey: "DJConnectHAInstallID")
     #expect(!model.nativePushAllowed(.widget))
     #expect(!model.nativePushAllowed(.liveActivityUpdate))
