@@ -7017,6 +7017,7 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
     public var notificationCategories: [String]
     public var bootstrapProof: String?
     public var privateReplyReadback: Bool?
+    public var replacesRevokedRegistrationID: String?
 
     public init(
         identity: DJConnectIdentity,
@@ -7027,7 +7028,8 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
         locale: String? = nil,
         notificationCategories: [String] = Self.defaultNotificationCategories,
         bootstrapProof: String? = nil,
-        privateReplyReadback: Bool? = nil
+        privateReplyReadback: Bool? = nil,
+        replacesRevokedRegistrationID: String? = nil
     ) {
         self.deviceID = identity.deviceID
         self.clientType = identity.clientType
@@ -7040,6 +7042,7 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
         self.notificationCategories = notificationCategories
         self.bootstrapProof = bootstrapProof
         self.privateReplyReadback = privateReplyReadback
+        self.replacesRevokedRegistrationID = replacesRevokedRegistrationID
     }
 
     enum CodingKeys: String, CodingKey {
@@ -7054,6 +7057,7 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
         case notificationCategories = "categories"
         case bootstrapProof = "bootstrap_proof"
         case privateReplyReadback = "private_reply_readback"
+        case replacesRevokedRegistrationID = "replaces_revoked_registration_id"
     }
 }
 
@@ -8069,6 +8073,9 @@ public struct DJConnectEnvelope<T: Codable & Sendable>: Codable, Sendable {
     public var data: T?
     public var pushSupported: Bool?
     public var pushRegistered: Bool?
+    public var pushRegistrationID: String?
+    public var pushRevokedRegistrationID: String?
+    public var pushRevokedCategories: [String]?
     public var pushEnvironment: DJConnectPushEnvironment?
     public var lastPushError: String?
     public var bootstrapProof: String?
@@ -8104,6 +8111,9 @@ public struct DJConnectEnvelope<T: Codable & Sendable>: Codable, Sendable {
         case data
         case pushSupported = "push_supported"
         case pushRegistered = "push_registered"
+        case pushRegistrationID = "push_registration_id"
+        case pushRevokedRegistrationID = "push_revoked_registration_id"
+        case pushRevokedCategories = "push_revoked_categories"
         case pushEnvironment = "push_environment"
         case lastPushError = "last_push_error"
         case bootstrapProof = "bootstrap_proof"
@@ -8144,6 +8154,9 @@ public extension DJConnectEnvelope {
         data = try values.decodeIfPresent(T.self, forKey: .data)
         pushSupported = try values.decodeIfPresent(Bool.self, forKey: .pushSupported)
         pushRegistered = try values.decodeIfPresent(Bool.self, forKey: .pushRegistered)
+        pushRegistrationID = try? values.decodeIfPresent(String.self, forKey: .pushRegistrationID)
+        pushRevokedRegistrationID = try? values.decodeIfPresent(String.self, forKey: .pushRevokedRegistrationID)
+        pushRevokedCategories = try? values.decodeIfPresent([String].self, forKey: .pushRevokedCategories)
         pushEnvironment = try values.decodeIfPresent(DJConnectPushEnvironment.self, forKey: .pushEnvironment)
         lastPushError = try values.decodeIfPresent(String.self, forKey: .lastPushError)
         bootstrapProof = try values.decodeIfPresent(String.self, forKey: .bootstrapProof)
@@ -9008,6 +9021,7 @@ public struct DJConnectCommandResponse: Codable, Equatable, Sendable {
     public var askDJClearRequired: Bool?
     public var pushSupported: Bool?
     public var pushRegistered: Bool?
+    public var pushRegistrationID: String?
     public var pushEnvironment: DJConnectPushEnvironment?
     public var lastPushError: String?
     public var bootstrapProof: String?
@@ -9064,6 +9078,7 @@ public struct DJConnectCommandResponse: Codable, Equatable, Sendable {
         askDJClearRequired: Bool? = nil,
         pushSupported: Bool? = nil,
         pushRegistered: Bool? = nil,
+        pushRegistrationID: String? = nil,
         pushEnvironment: DJConnectPushEnvironment? = nil,
         lastPushError: String? = nil,
         bootstrapProof: String? = nil,
@@ -9108,6 +9123,7 @@ public struct DJConnectCommandResponse: Codable, Equatable, Sendable {
         self.askDJClearRequired = askDJClearRequired
         self.pushSupported = pushSupported
         self.pushRegistered = pushRegistered
+        self.pushRegistrationID = pushRegistrationID
         self.pushEnvironment = pushEnvironment
         self.lastPushError = lastPushError
         self.bootstrapProof = bootstrapProof
@@ -9147,6 +9163,7 @@ public struct DJConnectCommandResponse: Codable, Equatable, Sendable {
         askDJClearRequired = fields.preferred { $0.decodeBoolAliasIfPresent(.askDJClearRequired, .clearRequired) }
         pushSupported = fields.preferred { $0.decodeBoolAliasIfPresent(.pushSupported) }
         pushRegistered = fields.preferred { $0.decodeBoolAliasIfPresent(.pushRegistered) }
+        pushRegistrationID = fields.preferred { try? $0.decodeIfPresent(String.self, forKey: .pushRegistrationID) }
         pushEnvironment = try fields.decodeIfPresent(DJConnectPushEnvironment.self, forKey: .pushEnvironment)
         lastPushError = fields.preferred { $0.decodeStringAliasIfPresent(.lastPushError) }
         bootstrapProof = fields.preferred { $0.decodeStringAliasIfPresent(.bootstrapProof) }
@@ -9225,6 +9242,7 @@ public struct DJConnectCommandResponse: Codable, Equatable, Sendable {
         try container.encodeIfPresent(askDJClearRequired, forKey: .askDJClearRequired)
         try container.encodeIfPresent(pushSupported, forKey: .pushSupported)
         try container.encodeIfPresent(pushRegistered, forKey: .pushRegistered)
+        try container.encodeIfPresent(pushRegistrationID, forKey: .pushRegistrationID)
         try container.encodeIfPresent(pushEnvironment, forKey: .pushEnvironment)
         try container.encodeIfPresent(lastPushError, forKey: .lastPushError)
         try container.encodeIfPresent(bootstrapProof, forKey: .bootstrapProof)
@@ -9380,6 +9398,7 @@ public struct DJConnectCommandResponse: Codable, Equatable, Sendable {
         case clearRequired = "clear_required"
         case pushSupported = "push_supported"
         case pushRegistered = "push_registered"
+        case pushRegistrationID = "push_registration_id"
         case pushEnvironment = "push_environment"
         case lastPushError = "last_push_error"
         case bootstrapProof = "bootstrap_proof"

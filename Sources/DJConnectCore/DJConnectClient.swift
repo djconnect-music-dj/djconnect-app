@@ -420,6 +420,7 @@ public final class DJConnectClient: Sendable {
     /// A committed write receipt is not the current consent decision. The
     /// independent read keeps a later withdrawal from authorizing first trust.
     public struct WidgetPushConsentSuperseded: Error, Sendable {}
+    public struct WidgetPushRegistrationRevoked: Error, Sendable {}
     public func confirmWidgetPushConsent(enabled: Bool, operationID: UUID, expectedRevision: Int64,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> WidgetPushConsent {
         do {
@@ -613,6 +614,7 @@ public final class DJConnectClient: Sendable {
     @MainActor
     public func enrollWidgetFirstKey(
         sourceReference: String? = nil,
+        renewedRegistration: UUID? = nil,
         installationProof: (@MainActor @Sendable () async throws -> String)? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws {
@@ -638,8 +640,9 @@ public final class DJConnectClient: Sendable {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try excludedDirectory.setResourceValues(values)
-        let scope = [identity.deviceID, identity.clientType.rawValue, token]
-            .map { "\($0.utf8.count):\($0)" }.joined()
+        var fields = [identity.deviceID, identity.clientType.rawValue, token]
+        if let renewedRegistration { fields.append(renewedRegistration.uuidString.lowercased()) }
+        let scope = fields.map { "\($0.utf8.count):\($0)" }.joined()
         let name = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
         let journal = directory.appendingPathComponent(name)
         let ownerCurrent: @MainActor () -> Bool = {
@@ -817,7 +820,7 @@ public final class DJConnectClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
-        let data = try await sessionArtworkTransport.prepare(request, isCurrent: {
+        let data = try await sessionArtworkTransport.prepare(request, recognizesWidgetRevocation: route == "consent/widgetkit", isCurrent: {
             isCurrent() && (try? self.tokenStore.loadToken()) == originalToken
         })
         try Task.checkCancellation()

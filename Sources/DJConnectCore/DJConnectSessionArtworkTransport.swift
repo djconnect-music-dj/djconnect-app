@@ -82,7 +82,7 @@ final class DJConnectSessionArtworkTransport: Sendable {
     }
 
     func prepare(_ request: URLRequest, allowsVisualContextReadiness: Bool = false,
-                 forCastLaunch: Bool = false, isCurrent: (@MainActor @Sendable () -> Bool)? = nil) async throws -> Data {
+                 forCastLaunch: Bool = false, recognizesWidgetRevocation: Bool = false, isCurrent: (@MainActor @Sendable () -> Bool)? = nil) async throws -> Data {
         try await budget.acquire()
         let transport: URLSession
         if forCastLaunch {
@@ -98,6 +98,7 @@ final class DJConnectSessionArtworkTransport: Sendable {
             let (data, _) = try await responseData(request, using: transport,
                 maximumBytes: 64 * 1024, allowedMIMEs: ["application/json"],
                 allowsVisualContextReadiness: allowsVisualContextReadiness,
+                recognizesWidgetRevocation: recognizesWidgetRevocation,
                 isCurrent:isCurrent,taskCreated:preparationTaskCreated,taskResumed:preparationTaskResumed)
             await budget.release()
             return data
@@ -133,6 +134,7 @@ final class DJConnectSessionArtworkTransport: Sendable {
     private func responseData(_ request: URLRequest, using transport: URLSession,
                               maximumBytes: Int, allowedMIMEs: [String],
                               allowsVisualContextReadiness: Bool = false,
+                              recognizesWidgetRevocation: Bool = false,
                               isCurrent:(@MainActor @Sendable ()->Bool)? = nil,
                               taskCreated:(@MainActor @Sendable (URLSessionDataTask)->Void)? = nil,
                               taskResumed:(@MainActor @Sendable (URLSessionDataTask)->Void)? = nil) async throws -> (Data, String) {
@@ -145,14 +147,23 @@ final class DJConnectSessionArtworkTransport: Sendable {
                 switch response.statusCode {
                 case 200: break
                 case 503 where allowsVisualContextReadiness: break
+                case 409 where recognizesWidgetRevocation: break
                 case 401: throw DJConnectError.authStale(statusCode:401,message:nil)
                 case 403: throw DJConnectError.profile(code:.profileAccessDenied,statusCode:403,message:nil)
                 case 404,410: throw DJConnectError.routeMissing(message:nil)
                 default: throw DJConnectError.server(statusCode:response.statusCode,message:nil)
                 }
                 guard let mime = response.mimeType?.lowercased(),allowedMIMEs.contains(mime) else { throw DJConnectError.invalidResponse }
-                return response.statusCode == 503 ? "visual-context-readiness-503" : mime
+                if response.statusCode == 503 { return "visual-context-readiness-503" }
+                if response.statusCode == 409 { return "widget-consent-409" }
+                return mime
             })
+        if response.mime == "widget-consent-409" {
+            if Self.hasConfirmedWidgetRevocation(response.data) {
+                throw DJConnectClient.WidgetPushRegistrationRevoked()
+            }
+            throw DJConnectError.server(statusCode: 409, message: nil)
+        }
         if response.mime == "visual-context-readiness-503" {
             struct Failure: Decodable { let success: Bool; let schema_version: Int; let error: String }
             if let keys = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any],
@@ -164,6 +175,11 @@ final class DJConnectSessionArtworkTransport: Sendable {
             throw DJConnectError.server(statusCode: 503, message: nil)
         }
         return (response.data,response.mime)
+    }
+
+    static func hasConfirmedWidgetRevocation(_ data: Data) -> Bool {
+        guard let fields = try? RendezvousFlatJSON.parse(data, maximumBytes: 1024) else { return false }
+        return fields["success"] == .bool(false) && fields["error"] == .string("native_widget_registration_revoked")
     }
 
     static func decode(_ data: Data, mime: String, width: Int, height: Int, maximumPixelSize: Int = 512) throws -> DJConnectSessionArtworkImage {

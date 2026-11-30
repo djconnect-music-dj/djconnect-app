@@ -1746,8 +1746,10 @@ public final class DJConnectAppModel: ObservableObject {
         var operationID = UUID()
         var expectedRevision: Int64?
         var confirmed = false
+        var renewsRevokedRegistration: Bool?
     }
     private static let widgetConsentIntentKey = "DJConnectWidgetConsent.v1"
+    private static let widgetRevokedPairingKey = "DJConnectWidgetRevokedPairing.v1"
     @Published private var widgetConsentIntent: WidgetConsentIntent?
     private var widgetConsentTask: Task<Void, Never>?
     private var widgetFirstKeyTask: Task<Void, Never>?
@@ -2813,6 +2815,10 @@ public final class DJConnectAppModel: ObservableObject {
                 if pairingStatus == .paired, !isDemoMode, requested.pairing == pairingTaskGeneration {
                     saveVisiblePushChoices(askDJ: requested.askDJ, moments: requested.moments)
                 }
+            } else if notificationPermissionStatus == .denied || notificationPermissionStatus == .restricted {
+                if pairingStatus == .paired, !isDemoMode, !visiblePushCategories.isEmpty {
+                    saveVisiblePushChoices(askDJ: false, moments: false)
+                }
             }
         }
     }
@@ -3254,6 +3260,26 @@ public final class DJConnectAppModel: ObservableObject {
     private let registeredPushEnvironmentKey = "DJConnectRegisteredPushEnvironment"
     private let registeredPushSignatureKey = "DJConnectRegisteredPushSignature"
     private let pushSupportedKey = "DJConnectPushSupported"
+    private struct VisiblePushRegistration: Codable {
+        let pairing: String
+        var activeID: String?
+        var revokedID: String?
+        var revokedCategories: [String]?
+        var canReplace = false
+    }
+
+    private static let visiblePushRegistrationKey = "DJConnectVisiblePushRegistration.v1"
+    private var visiblePushRegistration: VisiblePushRegistration? {
+        guard let pairing = nativePushConsentPairing else { return nil }
+        let saved = defaults.data(forKey: Self.visiblePushRegistrationKey)
+            .flatMap { try? JSONDecoder().decode(VisiblePushRegistration.self, from: $0) }
+        return saved?.pairing == pairing ? saved : .init(pairing: pairing)
+    }
+
+    private func saveVisiblePushRegistration(_ registration: VisiblePushRegistration) {
+        defaults.set(try? JSONEncoder().encode(registration), forKey: Self.visiblePushRegistrationKey)
+    }
+
     private let pushRegisteredKey = "DJConnectPushRegistered"
     private let pushEnvironmentStatusKey = "DJConnectPushEnvironmentStatus"
     private let lastPushErrorKey = "DJConnectLastPushError"
@@ -10663,6 +10689,7 @@ public final class DJConnectAppModel: ObservableObject {
         } else {
             log(.debug, "Status response did not include a playback snapshot")
         }
+        applyConfirmedVisiblePushStatus(response)
         if !Self.isRunningUnderSwiftPMTests, !defaults.bool(forKey: pushRegisteredKey) {
             requestRemoteNotificationRegistration()
         }
@@ -13248,8 +13275,18 @@ public final class DJConnectAppModel: ObservableObject {
     var updatesPlacedWidgets: Bool { !defaults.bool(forKey: Self.suppressPlacedWidgetPushKey) }
 
     func setUpdatesPlacedWidgets(_ enabled: Bool) {
+        let wasEnabled = updatesPlacedWidgets
         defaults.set(!enabled, forKey: Self.suppressPlacedWidgetPushKey)
-        if !enabled { setNativePushAllowed(false, for: .widget) }
+        if !enabled {
+            setNativePushAllowed(false, for: .widget)
+        } else if !wasEnabled, let pairing = nativePushConsentPairing,
+                  defaults.string(forKey: Self.widgetRevokedPairingKey) == pairing {
+            saveQueuedWidgetEnableIntent(nil)
+            saveWidgetConsentIntent(.init(pairing: pairing, enabled: true, expectedRevision: 0,
+                                           renewsRevokedRegistration: true))
+            widgetConsentRetryAfter = nil
+            refreshWidgetConsent(force: true)
+        }
         observedWidgetPlacement = nil
         lastAutomaticPassiveQueryAt = nil
         if enabled {
@@ -13351,6 +13388,25 @@ public final class DJConnectAppModel: ObservableObject {
         nativePushConsent.removeAll()
         widgetPreparation = nil
         defaults.removeObject(forKey: Self.nativePushConsentKey)
+        defaults.removeObject(forKey: Self.widgetRevokedPairingKey)
+    }
+
+    private func deactivateWidgetToggle(pairing: String, revoked: Bool) {
+        defaults.set(true, forKey: Self.suppressPlacedWidgetPushKey)
+        if revoked { defaults.set(pairing, forKey: Self.widgetRevokedPairingKey) }
+        retireWidgetFirstKeyTask()
+        confirmedWidgetConsent = nil
+        completedWidgetFirstKeyOperation = nil
+        widgetPreparation = nil
+        widgetConsentRetryAfter = nil
+        saveQueuedWidgetEnableIntent(nil)
+        saveWidgetConsentIntent(nil)
+        observedWidgetPlacement = nil
+        lastAutomaticPassiveQueryAt = nil
+        lastPublishedPassiveRevision = nil
+        nativeWidgetPushOwner.bind(nil)
+        syncSessionSurfaces()
+        objectWillChange.send()
     }
 
     private func saveWidgetConsentIntent(_ intent: WidgetConsentIntent?) {
@@ -13420,15 +13476,30 @@ public final class DJConnectAppModel: ObservableObject {
             let client = try await withHomeAssistantClient(allowsOperationReplay: false, notifiesTransportFailure: false) { $0 }
             guard current() else { return }
             var pending = intent
-            let initial = try await client.readWidgetPushConsent(isCurrent: current)
+            let renewing = pending.renewsRevokedRegistration == true && !pending.confirmed
+                && pending.expectedRevision == 0 && pending.enabled
+                && defaults.string(forKey: Self.widgetRevokedPairingKey) == pending.pairing
+            let initial: DJConnectClient.WidgetPushConsent?
+            do {
+                initial = try await client.readWidgetPushConsent(isCurrent: current)
+            } catch is DJConnectClient.WidgetPushRegistrationRevoked {
+                guard current() else { return }
+                guard renewing else {
+                    deactivateWidgetToggle(pairing: pending.pairing, revoked: true)
+                    return
+                }
+                initial = nil
+            }
             guard current() else { return }
             if !pending.confirmed, pending.expectedRevision == nil {
+                guard let initial else { return }
                 pending.expectedRevision = initial.revision
                 saveWidgetConsentIntent(pending)
             }
             guard let expected = pending.expectedRevision else { return }
             let latest: DJConnectClient.WidgetPushConsent
             if pending.confirmed {
+                guard let initial else { return }
                 latest = initial
             } else {
                 do {
@@ -13446,7 +13517,9 @@ public final class DJConnectAppModel: ObservableObject {
             guard latest.revision == expected + 1, latest.enabled == pending.enabled else {
                 confirmedWidgetConsent = nil
                 nativeWidgetPushOwner.bind(nil)
-                if latest.revision > expected {
+                if pending.enabled, pending.confirmed, !latest.enabled, latest.revision > expected {
+                    deactivateWidgetToggle(pairing: pending.pairing, revoked: false)
+                } else if latest.revision > expected {
                     saveWidgetConsentIntent(pending.enabled ? nil : .init(pairing: pending.pairing, enabled: false))
                 }
                 return
@@ -13454,6 +13527,7 @@ public final class DJConnectAppModel: ObservableObject {
             if pending.enabled {
                 pending.confirmed = true
                 saveWidgetConsentIntent(pending)
+                if renewing { defaults.removeObject(forKey: Self.widgetRevokedPairingKey) }
                 // This is only the independently read consent fact. It grants
                 // no SDK/key restoration, issuer role or native clock rights.
                 confirmedWidgetConsent = pending.operationID
@@ -13529,7 +13603,9 @@ public final class DJConnectAppModel: ObservableObject {
                 }
             }
             do {
-                try await client.enrollWidgetFirstKey(sourceReference: sourceReference, installationProof: {
+                try await client.enrollWidgetFirstKey(sourceReference: sourceReference,
+                    renewedRegistration: intent.renewsRevokedRegistration == true ? intent.operationID : nil,
+                    installationProof: {
                     guard isCurrent(),
                           let issuer = self.trustedPairingIssuerBaseURL,
                           let installID = self.defaults.string(forKey: self.haInstallIDKey), !installID.isEmpty,
@@ -14812,6 +14888,7 @@ public final class DJConnectAppModel: ObservableObject {
     private func registerStoredPushTokenIfPossible(recoveringOwnerTransition: Bool = false) {
         guard !isDemoMode,
               pairingStatus == .paired,
+              visiblePushRegistration.map({ $0.revokedID == nil || $0.canReplace }) ?? true,
               let token = currentAPNsPushToken ?? defaults.string(forKey: legacyPushTokenKey),
               !token.isEmpty else {
             return
@@ -14941,7 +15018,8 @@ public final class DJConnectAppModel: ObservableObject {
                 locale: locale,
                 notificationCategories: categories,
                 bootstrapProof: bootstrapProof,
-                privateReplyReadback: categories.contains("ask_dj") ? true : nil
+                privateReplyReadback: categories.contains("ask_dj") ? true : nil,
+                replacesRevokedRegistrationID: visiblePushRegistration.flatMap { $0.canReplace ? $0.revokedID : nil }
             ))
         }
         logPushRegistrationResponse(response, expectedEnvironment: pushEnvironment)
@@ -14958,11 +15036,12 @@ public final class DJConnectAppModel: ObservableObject {
         categories: [String],
         registrationSignature: String
     ) async throws {
+        let confirmsRegistration = confirmsVisiblePushRegistration(response)
         applyPushRegistrationStatus(from: response)
         let responseEnvironment = response.pushEnvironment
         let canonicalEnvironment = responseEnvironment ?? pushEnvironment
         let environmentMatches = pushEnvironment.isCompatible(with: responseEnvironment)
-        guard response.success, response.pushRegistered == true, response.pushSupported != false, environmentMatches else {
+        guard response.success, confirmsRegistration, response.pushSupported != false, environmentMatches else {
             let reason = response.error ?? response.lastPushError ?? (response.pushRegistered == nil ? "push_registration_unconfirmed" : response.message ?? "unknown")
             if Self.isMissingBootstrapProof(reason) {
                 try await retryPushRegistrationAfterBootstrap(
@@ -15103,7 +15182,6 @@ public final class DJConnectAppModel: ObservableObject {
             bootstrapProof: bootstrapProof
         )
         guard isCurrentPushRegistration(registrationSignature) else { throw CancellationError() }
-        applyPushRegistrationStatus(from: retryResponse)
         let retryReason = retryResponse.error ?? retryResponse.lastPushError ?? retryResponse.message ?? ""
         if Self.isBootstrapProofUnavailable(retryReason) {
             markPushRegistrationBootstrapUnavailable()
@@ -15127,10 +15205,12 @@ public final class DJConnectAppModel: ObservableObject {
         pushEnvironment: DJConnectPushEnvironment,
         registrationSignature: String
     ) async throws {
+        let confirmsRegistration = confirmsVisiblePushRegistration(response)
+        applyPushRegistrationStatus(from: response)
         let responseEnvironment = response.pushEnvironment
         let canonicalEnvironment = responseEnvironment ?? pushEnvironment
         let environmentMatches = pushEnvironment.isCompatible(with: responseEnvironment)
-        guard response.success, response.pushRegistered == true, response.pushSupported != false, environmentMatches else {
+        guard response.success, confirmsRegistration, response.pushSupported != false, environmentMatches else {
             let retryReason = response.error ?? response.lastPushError ?? (response.pushRegistered == nil ? "push_registration_unconfirmed" : response.message ?? "unknown")
             if Self.isBootstrapProofUnavailable(retryReason) {
                 markPushRegistrationBootstrapUnavailable()
@@ -15310,7 +15390,62 @@ public final class DJConnectAppModel: ObservableObject {
             .joined()
     }
 
+    private static func isVisiblePushRegistrationID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 160 && id.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
+    private func observeActiveVisiblePushRegistration(_ id: String) {
+        guard Self.isVisiblePushRegistrationID(id), var state = visiblePushRegistration,
+              state.revokedID != id, state.revokedID == nil || state.canReplace else { return }
+        state.activeID = id
+        state.revokedID = nil
+        state.revokedCategories = nil
+        state.canReplace = false
+        saveVisiblePushRegistration(state)
+    }
+
+    private func applyConfirmedVisiblePushStatus(_ response: DJConnectEnvelope<DJConnectPlayback>) {
+        if response.pushRegistered == true, let id = response.pushRegistrationID {
+            observeActiveVisiblePushRegistration(id)
+        }
+        if response.pushRegistered == false, response.lastPushError == "missing_install_token" {
+            recordPushRegistrationFailure("missing_install_token")
+        }
+        guard let revokedID = response.pushRevokedRegistrationID, Self.isVisiblePushRegistrationID(revokedID),
+              let categories = response.pushRevokedCategories,
+              !categories.isEmpty, Set(categories).count == categories.count,
+              Set(categories).isSubset(of: ["ask_dj", "dj_moments_v1"]),
+              var state = visiblePushRegistration, state.revokedID != revokedID,
+              state.activeID == nil || state.activeID == revokedID else { return }
+        state.revokedID = revokedID
+        state.revokedCategories = categories
+        state.canReplace = false
+        saveVisiblePushRegistration(state)
+        requestedNotificationSettings = nil
+        if case .functionalNotifications? = pendingPermissionRequest {
+            pendingPermissionRequest = nil
+            isShowingPermissionExplanation = false
+        }
+        saveVisiblePushChoices(askDJ: askDJNotificationsEnabled && !categories.contains("ask_dj"),
+                               moments: momentNotificationsEnabled && !categories.contains("dj_moments_v1"),
+                               updatesRegistration: false)
+        recordPushRegistrationFailure("registration_revoked")
+    }
+
+    private func confirmsVisiblePushRegistration(_ response: DJConnectCommandResponse) -> Bool {
+        guard response.pushRegistered == true else { return false }
+        guard let state = visiblePushRegistration, let revokedID = state.revokedID else { return true }
+        guard state.canReplace, let id = response.pushRegistrationID else { return false }
+        return Self.isVisiblePushRegistrationID(id) && id != revokedID
+    }
+
     private func applyPushRegistrationStatus(from response: DJConnectCommandResponse) {
+        if response.pushRegistered == true {
+            guard confirmsVisiblePushRegistration(response) else { return }
+            if let id = response.pushRegistrationID { observeActiveVisiblePushRegistration(id) }
+        }
         if let pushSupported = response.pushSupported {
             defaults.set(pushSupported, forKey: pushSupportedKey)
         }
@@ -16301,7 +16436,14 @@ public final class DJConnectAppModel: ObservableObject {
         }
     }
 
-    private func saveVisiblePushChoices(askDJ: Bool, moments: Bool) {
+    private func saveVisiblePushChoices(askDJ: Bool, moments: Bool, updatesRegistration: Bool = true) {
+        if updatesRegistration, var state = visiblePushRegistration, let revokedCategories = state.revokedCategories {
+            let givesAskDJConsent = askDJ && revokedCategories.contains("ask_dj")
+            let givesMomentsConsent = moments && revokedCategories.contains("dj_moments_v1")
+            state.canReplace = (givesAskDJConsent && (!askDJNotificationsEnabled || state.canReplace))
+                || (givesMomentsConsent && (!momentNotificationsEnabled || state.canReplace))
+            saveVisiblePushRegistration(state)
+        }
         defaults.set(askDJ, forKey: Self.askDJNotificationsKey)
         defaults.set(moments, forKey: Self.momentNotificationsKey)
         askDJNotificationsEnabled = askDJ
@@ -16311,6 +16453,7 @@ public final class DJConnectAppModel: ObservableObject {
             pendingMomentOpen = nil
             pendingMomentPairing = nil
         }
+        guard updatesRegistration else { return }
         if visiblePushCategories.isEmpty {
             unregisterPushNotifications(retireHostWake: false)
         } else {

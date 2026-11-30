@@ -237,3 +237,15 @@ private func surfaceActualGolden() throws -> [[String: Any]] {
         #expect(try !decode(frame).isCurrent(at: observed.addingTimeInterval(2), originalGrantExpiry: grant))
     }
 }
+
+@Test func widgetConsentOnlyRecognizesAnAuthoritativeRevocationCode() {
+    let terminal = #"{"success":false,"error":"native_widget_registration_revoked"}"#
+    let transient = #"{"success":false,"error":"rich_unavailable"}"#
+    let ordinaryConflict = #"{"success":false,"error":"consent_revision_conflict"}"#
+    let ambiguous = #"{"success":false,"error":"rich_unavailable","error":"native_widget_registration_revoked"}"#
+    let contradictory = #"{"success":true,"error":"native_widget_registration_revoked"}"#
+    #expect(DJConnectSessionArtworkTransport.hasConfirmedWidgetRevocation(Data(terminal.utf8)))
+    for body in [transient, ordinaryConflict, ambiguous, contradictory, terminal + String(repeating: " ", count: 1_025)] {
+        #expect(!DJConnectSessionArtworkTransport.hasConfirmedWidgetRevocation(Data(body.utf8)))
+    }
+}
