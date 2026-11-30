@@ -140,7 +140,7 @@ import DeviceCheck
             let operation = Task { @MainActor [weak self] in
                 guard let self, self.state == .preparing, reference.attempt.referenceIsCurrent,
                       reference.parents.isCurrent, reference.host.isStillCurrent, tokenIsCurrent(), parent.isActive else { throw CancellationError() }
-                _ = try await child.prepare(intent)
+                _ = try await child.prepare(intent, whileIntentCurrent: tokenIsCurrent)
                 try Task.checkCancellation()
                 guard self.state == .preparing, reference.attempt.referenceIsCurrent,
                       reference.host.isStillCurrent, tokenIsCurrent(), parent.isActive else { throw CancellationError() }
