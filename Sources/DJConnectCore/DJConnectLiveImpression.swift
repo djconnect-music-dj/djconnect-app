@@ -32,11 +32,11 @@ public struct DJConnectLiveImpression: Codable, Equatable, Sendable {
         public let altText: [String: String]
         public let width: Int
         public let height: Int
-        public let sourceURL: String
-        public let author: String
-        public let credit: String
-        public let license: String
-        public let licenseURL: String
+        public let sourceURL: String?
+        public let author: String?
+        public let credit: String?
+        public let license: String?
+        public let licenseURL: String?
         public var id: String { photoID }
         enum CodingKeys: String, CodingKey {
             case revision, caption, width, height, author, credit, license
@@ -44,10 +44,9 @@ public struct DJConnectLiveImpression: Codable, Equatable, Sendable {
         }
         public func accessibilityText(language: String) -> String { altText[language] ?? altText["en"] ?? caption }
         var isValid: Bool {
-            [photoID, revision, caption, author, credit, license].allSatisfy { DJConnectLiveImpression.validText($0) }
+            [photoID, revision, caption].allSatisfy { DJConnectLiveImpression.validText($0) }
                 && width > 0 && height > 0 && width <= 4096 && height <= 4096 && width * height <= 16_000_000
                 && revision.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
-                && DJConnectLiveImpression.sourceURL(sourceURL) != nil && DJConnectLiveImpression.sourceURL(licenseURL) != nil
                 && ["nl", "en", "de", "fr", "es"].allSatisfy { DJConnectLiveImpression.validText(altText[$0] ?? "") }
         }
     }

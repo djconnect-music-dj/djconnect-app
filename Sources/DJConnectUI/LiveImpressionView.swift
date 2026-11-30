@@ -311,11 +311,19 @@ struct LiveImpressionPhotoCredit: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(photo.caption).font(.caption).fixedSize(horizontal: false, vertical: true)
-            if let source = DJConnectLiveImpression.sourceURL(photo.sourceURL) {
-                Link(photo.credit + " · " + photo.author, destination: source).font(.caption).buttonStyle(.plain).foregroundStyle(.white)
+            let credit = [photo.credit, photo.author].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            if let source = photo.sourceURL.flatMap(DJConnectLiveImpression.sourceURL) {
+                Link(credit.isEmpty ? (source.host ?? source.absoluteString) : credit, destination: source)
+                    .font(.caption).buttonStyle(.plain).foregroundStyle(.white)
+            } else if !credit.isEmpty {
+                Text(credit).font(.caption)
             }
-            if let license = DJConnectLiveImpression.sourceURL(photo.licenseURL) {
-                Link(photo.license, destination: license).font(.caption).buttonStyle(.plain).foregroundStyle(.white)
+            if let license = photo.license, !license.isEmpty {
+                if let destination = photo.licenseURL.flatMap(DJConnectLiveImpression.sourceURL) {
+                    Link(license, destination: destination).font(.caption).buttonStyle(.plain).foregroundStyle(.white)
+                } else {
+                    Text(license).font(.caption)
+                }
             }
         }
     }
