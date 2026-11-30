@@ -82,7 +82,8 @@ final class DJConnectSessionArtworkTransport: Sendable {
     }
 
     func prepare(_ request: URLRequest, allowsVisualContextReadiness: Bool = false,
-                 forCastLaunch: Bool = false, recognizesWidgetRevocation: Bool = false, isCurrent: (@MainActor @Sendable () -> Bool)? = nil) async throws -> Data {
+                 forCastLaunch: Bool = false, recognizesWidgetRevocation: Bool = false,
+                 recognizesWidgetConsentEpoch: Bool = false, isCurrent: (@MainActor @Sendable () -> Bool)? = nil) async throws -> Data {
         try await budget.acquire()
         let transport: URLSession
         if forCastLaunch {
@@ -99,6 +100,7 @@ final class DJConnectSessionArtworkTransport: Sendable {
                 maximumBytes: 64 * 1024, allowedMIMEs: ["application/json"],
                 allowsVisualContextReadiness: allowsVisualContextReadiness,
                 recognizesWidgetRevocation: recognizesWidgetRevocation,
+                recognizesWidgetConsentEpoch: recognizesWidgetConsentEpoch,
                 isCurrent:isCurrent,taskCreated:preparationTaskCreated,taskResumed:preparationTaskResumed)
             await budget.release()
             return data
@@ -135,6 +137,7 @@ final class DJConnectSessionArtworkTransport: Sendable {
                               maximumBytes: Int, allowedMIMEs: [String],
                               allowsVisualContextReadiness: Bool = false,
                               recognizesWidgetRevocation: Bool = false,
+                              recognizesWidgetConsentEpoch: Bool = false,
                               isCurrent:(@MainActor @Sendable ()->Bool)? = nil,
                               taskCreated:(@MainActor @Sendable (URLSessionDataTask)->Void)? = nil,
                               taskResumed:(@MainActor @Sendable (URLSessionDataTask)->Void)? = nil) async throws -> (Data, String) {
@@ -159,8 +162,21 @@ final class DJConnectSessionArtworkTransport: Sendable {
                 return mime
             })
         if response.mime == "widget-consent-409" {
+            if recognizesWidgetConsentEpoch,
+               let fields = try? RendezvousFlatJSON.parse(response.data, maximumBytes: 1024) {
+                if Set(fields.keys) == ["error", "contract_version", "consent_epoch"],
+                   fields["error"] == .string("native_widget_registration_revoked"),
+                   fields["contract_version"] == .integer(2),
+                   case let .string(epoch)? = fields["consent_epoch"],
+                   DJConnectClient.isWidgetConsentEpoch(epoch) {
+                    throw DJConnectClient.WidgetPushRegistrationRevoked(epoch: epoch)
+                }
+                if fields == ["error": .string("native_widget_consent_epoch_changed")] {
+                    throw DJConnectClient.WidgetPushConsentEpochChanged()
+                }
+            }
             if Self.hasConfirmedWidgetRevocation(response.data) {
-                throw DJConnectClient.WidgetPushRegistrationRevoked()
+                throw DJConnectClient.WidgetPushRegistrationRevoked(epoch: nil)
             }
             throw DJConnectError.server(statusCode: 409, message: nil)
         }
