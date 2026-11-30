@@ -377,6 +377,36 @@ public final class DJConnectClient: Sendable {
         return claim
     }
 
+    func confirmWidgetPairRecoveryCommit(
+        stage: DJConnectPairRecoveryCredentialStage,
+        scope: DJConnectPairRecoveryCredentialStage.Scope,
+        expectedPairedOrigin: URL,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> DJConnectPairRecoveryCredentialStage.Status {
+        guard identity.clientType == .ios, baseURL == expectedPairedOrigin,
+              DJConnectHybridTransport.trustedOrigin(baseURL), await isCurrent()
+        else { throw DJConnectError.invalidResponse }
+        let originalToken = try loadedToken()
+        let pairIsCurrent: @MainActor @Sendable () -> Bool = {
+            isCurrent() && (try? self.tokenStore.loadToken()) == originalToken
+        }
+        let confirmed = try await stage.confirmPersistedCommit(for: scope) { requestedScope, stagedCredential in
+            _ = try self.makeDJConnectIdentity()
+            var request = self.makeAuthenticatedRequest(
+                url: self.endpoint(path: "/api/djconnect/v1/push/native/pair-recovery/widgetkit/status"),
+                token: stagedCredential
+            )
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(DJConnectPairRecoveryCredentialStage.StatusRequest(scope: requestedScope))
+            let data = try await self.sessionArtworkTransport.prepare(request, isCurrent: pairIsCurrent)
+            guard await pairIsCurrent() else { throw CancellationError() }
+            return try DJConnectPairRecoveryCredentialStage.decodeCommittedStatus(data, for: requestedScope)
+        }
+        guard await pairIsCurrent() else { throw CancellationError() }
+        return confirmed
+    }
+
     public struct WidgetPushConsent: Sendable, Decodable {
         public let enabled: Bool
         public let revision: Int64

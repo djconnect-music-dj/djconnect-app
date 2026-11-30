@@ -73,7 +73,7 @@ import Testing
         let stage = Stage(storage: storage)
         #expect(try await stage.stage(Self.staged, for: Self.scope) == .staged)
         await #expect(throws: Stage.Failure.unavailable) {
-            _ = try await stage.confirmPersistedCommit(for: Self.scope) { _ in
+            _ = try await stage.confirmPersistedCommit(for: Self.scope) { _, _ in
                 throw Stage.Failure.unavailable
             }
         }
@@ -84,16 +84,93 @@ import Testing
             Self.receipt(credential: "synthetic-wrong-credential")
         ] {
             await #expect(throws: Stage.Failure.unavailable) {
-                _ = try await reopened.confirmPersistedCommit(for: Self.scope) { _ in invalid }
+                _ = try await reopened.confirmPersistedCommit(for: Self.scope) { _, _ in invalid }
             }
         }
         #expect(try await reopened.status(for: Self.scope) == .staged)
 
         storage.loseNextReply()
         await #expect(throws: Storage.Failure.lostWriteReply) {
-            _ = try await reopened.confirmPersistedCommit(for: Self.scope) { _ in Self.receipt() }
+            _ = try await reopened.confirmPersistedCommit(for: Self.scope) { _, _ in Self.receipt() }
         }
         let reconciled = Stage(storage: storage)
         #expect(try await reconciled.status(for: Self.scope) == .confirmed(replacementGeneration: Self.replacement))
     }
+
+    @Test func activationRequiresCommitAndReconcilesAnUncertainCompletion() async throws {
+        let storage = Storage()
+        let stage = Stage(storage: storage)
+        let active = DJConnectInMemoryTokenStore(token: "synthetic-original-pair")
+
+        #expect(try await stage.stage(Self.staged, for: Self.scope) == .staged)
+        await #expect(throws: Stage.Failure.unavailable) {
+            _ = try await stage.activate(for: Self.scope) { _, _, _ in
+                Issue.record("An unconfirmed value must never reach the active store")
+            }
+        }
+        _ = try await stage.confirmPersistedCommit(for: Self.scope) { _, _ in Self.receipt() }
+
+        await #expect(throws: Stage.Failure.differentOperation) {
+            _ = try await stage.activate(for: Self.other) { _, _, _ in
+                Issue.record("A different operation must never reach the active store")
+            }
+        }
+        await #expect(throws: Storage.Failure.lostWriteReply) {
+            _ = try await stage.activate(for: Self.scope) { _, _, _ in
+                throw Storage.Failure.lostWriteReply
+            }
+        }
+        #expect(try await stage.status(for: Self.scope) == .confirmed(replacementGeneration: Self.replacement))
+        #expect(try active.loadToken() == "synthetic-original-pair")
+
+        storage.loseNextReply()
+        await #expect(throws: Storage.Failure.lostWriteReply) {
+            _ = try await stage.activate(for: Self.scope) { scope, generation, credential in
+                #expect(scope == Self.scope)
+                #expect(generation == Self.replacement)
+                #expect(credential == Self.staged)
+                try active.saveToken(credential)
+                #expect(try active.loadToken() == credential)
+            }
+        }
+
+        let reopened = Stage(storage: storage)
+        let activated = Stage.Status.activated(replacementGeneration: Self.replacement)
+        #expect(try await reopened.activate(for: Self.scope) { _, _, _ in
+            Issue.record("A completed activation must not write again")
+        } == activated)
+        #expect(try await reopened.stage(Self.staged, for: Self.scope) == activated)
+        #expect(try active.loadToken() == Self.staged)
+        let storedData = try #require(try storage.read())
+        #expect(!String(decoding: storedData, as: UTF8.self).contains(Self.staged))
+    }
+
+    @Test func onlyAnExactCommittedStatusCanSupplyActivationEvidence() throws {
+        let request = Stage.StatusRequest(scope: Self.scope)
+        let encoded = try JSONEncoder().encode(request)
+        var receipt = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(Set(receipt.keys) == ["contract_version", "operation_id", "original_generation", "binding_digest"])
+
+        receipt["state"] = "committed"
+        receipt["replacement_generation"] = Self.replacement.uuidString.lowercased()
+        receipt["credential_sha256"] = Self.receipt().credentialSHA256
+        let committed = try Stage.decodeCommittedStatus(JSONSerialization.data(withJSONObject: receipt), for: Self.scope)
+        #expect(committed.scope == Self.scope)
+        #expect(committed.replacementGeneration == Self.replacement)
+        #expect(committed.credentialSHA256 == Self.receipt().credentialSHA256)
+
+        #expect(throws: Stage.Failure.unavailable) {
+            _ = try Stage.decodeCommittedStatus(JSONSerialization.data(withJSONObject: receipt), for: Self.other)
+        }
+        receipt["state"] = "pending"
+        #expect(throws: Stage.Failure.unavailable) {
+            _ = try Stage.decodeCommittedStatus(JSONSerialization.data(withJSONObject: receipt), for: Self.scope)
+        }
+        receipt["state"] = "committed"
+        receipt["unexpected"] = true
+        #expect(throws: Stage.Failure.unavailable) {
+            _ = try Stage.decodeCommittedStatus(JSONSerialization.data(withJSONObject: receipt), for: Self.scope)
+        }
+    }
+
 }
