@@ -19,6 +19,7 @@ struct MusicCanvasView: View {
     @State private var shownArtworkPreviewRevision: String?
     @State private var notice: String?
     @State private var selectedTargetID: String?
+    @State private var presentationSettingsExpanded = false
     @State private var openSetting: String?
     @State private var cleanupRemote = false
     @State private var confirmingForget = false
@@ -173,7 +174,13 @@ struct MusicCanvasView: View {
             }
         }
         .onChange(of: loadScope) { _, value in updateScope(value) }
-        .onChange(of: selectedTargetID) { _, _ in openSetting = nil }
+        .onChange(of: selectedTargetID) { _, _ in
+            presentationSettingsExpanded = false
+            openSetting = nil
+        }
+        .onChange(of: presentationSettingsExpanded) { _, expanded in
+            if !expanded { openSetting = nil }
+        }
     }
 
     private func updateScope(_ captured: String) {
@@ -380,38 +387,14 @@ struct MusicCanvasView: View {
             .accessibilityElement(children: .combine)
             screenPreview(target, finish: snapshot.preferences.presentation(for: target).frame_finish)
             if snapshot.preferences.presentation_overrides != nil {
-                let style = snapshot.preferences.presentation(for: target)
-                if snapshot.per_screen_composition_and_cadence == true {
-                    let composition = style.composition ?? snapshot.preferences.composition
-                    settingChoice("composition", selection: composition, choices: DJConnectCanvasPreferences.compositions) { value in
-                        change { $0.updatePresentation(for: target) { $0.composition = value } }
-                    }
-                    let cadence = style.cadence ?? snapshot.preferences.cadence_overrides[target.id] ?? snapshot.preferences.cadence
-                    settingChoice("cadence", selection: cadence, choices: DJConnectCanvasPreferences.cadences,
-                                  labelPrefix: "cadence.") { value in
-                        change { $0.updatePresentation(for: target) { $0.cadence = value } }
-                    }
+                DisclosureGroup(isExpanded: $presentationSettingsExpanded) {
+                    presentationSettings(target, snapshot: snapshot)
+                        .padding(.top, 12)
+                } label: {
+                    Text(DJConnectLocalization.localized(key: "ui.settings", language: model.language))
+                        .font(.headline)
                 }
-                matteSetting(style.matteChoice, supportsFrameMatching: snapshot.frame_matching_matte == true) { value in
-                    change { $0.updatePresentation(for: target) { $0.selectMatte(value) } }
-                }
-                if snapshot.frame_matching_matte == true, style.match_frame == true {
-                    settingChoice("frame_finish", selection: style.frame_finish ?? DJConnectCanvasPresentation.defaultFrameFinish,
-                                  choices: DJConnectCanvasPresentation.frameFinishes, labelPrefix: "frame_finish.",
-                                  identifier: "music-canvas-frame-finish-" + target.id) { value in
-                        change { $0.updatePresentation(for: target) { $0.frame_finish = value } }
-                    }
-                }
-                if snapshot.per_screen_matte_size == true, style.matte != "off" {
-                    settingChoice("matte_size", selection: style.matte_size ?? "medium",
-                                  choices: DJConnectCanvasPresentation.matteSizes, labelPrefix: "matte_size.",
-                                  identifier: "music-canvas-matte-size-" + target.id) { value in
-                        change { $0.updatePresentation(for: target) { $0.matte_size = value } }
-                    }
-                }
-                trackTitleSetting(style.show_track_title, identifier: "music-canvas-show-track-title-" + target.id) { enabled in
-                    change { $0.updatePresentation(for: target) { $0.show_track_title = enabled } }
-                }
+                .accessibilityIdentifier("music-canvas-presentation-settings")
             }
             if snapshot.can_manage_devices,
                target.state == "canvas_manual_takeover" || target.state == "discovered" || needsScreenGeometry(target) {
@@ -463,6 +446,43 @@ struct MusicCanvasView: View {
             Button(text(allowRemaining || target.forgetting == true ? "forget_anyway" : "forget"), role: .destructive) { forget(target) }
             Button(text("cancel"), role: .cancel) {}
         } message: { Text(text("forget_detail")) }
+    }
+
+    private func presentationSettings(_ target: DJConnectCanvasTarget, snapshot: DJConnectCanvasSnapshot) -> some View {
+        let style = snapshot.preferences.presentation(for: target)
+        return VStack(alignment: .leading, spacing: 12) {
+            if snapshot.per_screen_composition_and_cadence == true {
+                let composition = style.composition ?? snapshot.preferences.composition
+                settingChoice("composition", selection: composition, choices: DJConnectCanvasPreferences.compositions) { value in
+                    change { $0.updatePresentation(for: target) { $0.composition = value } }
+                }
+                let cadence = style.cadence ?? snapshot.preferences.cadence_overrides[target.id] ?? snapshot.preferences.cadence
+                settingChoice("cadence", selection: cadence, choices: DJConnectCanvasPreferences.cadences,
+                              labelPrefix: "cadence.") { value in
+                    change { $0.updatePresentation(for: target) { $0.cadence = value } }
+                }
+            }
+            matteSetting(style.matteChoice, supportsFrameMatching: snapshot.frame_matching_matte == true) { value in
+                change { $0.updatePresentation(for: target) { $0.selectMatte(value) } }
+            }
+            if snapshot.frame_matching_matte == true, style.match_frame == true {
+                settingChoice("frame_finish", selection: style.frame_finish ?? DJConnectCanvasPresentation.defaultFrameFinish,
+                              choices: DJConnectCanvasPresentation.frameFinishes, labelPrefix: "frame_finish.",
+                              identifier: "music-canvas-frame-finish-" + target.id) { value in
+                    change { $0.updatePresentation(for: target) { $0.frame_finish = value } }
+                }
+            }
+            if snapshot.per_screen_matte_size == true, style.matte != "off" {
+                settingChoice("matte_size", selection: style.matte_size ?? "medium",
+                              choices: DJConnectCanvasPresentation.matteSizes, labelPrefix: "matte_size.",
+                              identifier: "music-canvas-matte-size-" + target.id) { value in
+                    change { $0.updatePresentation(for: target) { $0.matte_size = value } }
+                }
+            }
+            trackTitleSetting(style.show_track_title, identifier: "music-canvas-show-track-title-" + target.id) { enabled in
+                change { $0.updatePresentation(for: target) { $0.show_track_title = enabled } }
+            }
+        }
     }
 
     private func status(_ state: String) -> String {
