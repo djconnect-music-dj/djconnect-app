@@ -477,6 +477,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         var operationID = UUID()
         var expectedRevision: Int64?
         var confirmed: Bool?
+        var superseded: Bool?
     }
     @AppStorage("DJConnectWatchWidgetPushChoice.v1") private var watchWidgetPushChoiceData: Data?
     @AppStorage("DJConnectWatchWidgetPushWithdrawal.v1") private var watchWidgetPushWithdrawalData: Data?
@@ -1281,7 +1282,15 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             guard let self else { return }
             defer { self.watchWidgetEnrollmentTask = nil }
             do {
-                guard let choice = self.watchWidgetPushChoice, choice.enabled, choice.pairing == pairing,
+                guard current() else { return }
+                if self.watchWidgetPushChoice == nil, self.watchWidgetPushWithdrawal == nil {
+                    // An already selected local Watch preference can initialize
+                    // an untouched Core choice only. Revision zero is a CAS
+                    // precondition, even if Core changed while the app was out.
+                    self.watchWidgetPushChoice = .init(pairing: pairing, enabled: true, expectedRevision: 0)
+                }
+                guard let choice = self.watchWidgetPushChoice, choice.enabled,
+                      choice.pairing == pairing, choice.superseded != true,
                       let consent = try await self.synchronizeWatchWidgetPushChoice(choice, authorizeEnable: current)
                 else { return }
                 guard current(), consent.enabled else { return }
@@ -1306,7 +1315,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     private func synchronizeWatchWidgetPushChoice(_ original: WatchWidgetPushChoice,
         authorizeEnable: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectClient.WidgetPushConsent? {
-        guard !watchWidgetConsentWriting, let baseURL = URL(string: nativePushOrigin),
+        guard original.superseded != true, !watchWidgetConsentWriting, let baseURL = URL(string: nativePushOrigin),
               DJConnectHybridTransport.trustedOrigin(baseURL) else { return nil }
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self, !Task.isCancelled, self.isAppForeground, self.canUseBackend, !self.isDemoMode,
@@ -1334,7 +1343,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         guard let expected = pending.expectedRevision else { return nil }
         if pending.confirmed == true {
             guard before.enabled, before.revision == expected + 1 else {
-                watchWidgetPushChoice = nil
+                pending.superseded = true
+                watchWidgetPushChoice = pending
                 return nil
             }
             return before
@@ -1352,7 +1362,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             guard current() else { return nil }
             // Never reinterpret an old enable after another decision. An
             // outstanding withdrawal must still fence the newly read revision.
-            if pending.enabled { watchWidgetPushChoice = nil }
+            if pending.enabled {
+                pending.superseded = true
+                watchWidgetPushChoice = pending
+            }
             else { watchWidgetPushWithdrawal = .init(pairing: pending.pairing, enabled: false) }
             return nil
         }
