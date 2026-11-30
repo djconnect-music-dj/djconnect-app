@@ -81,6 +81,10 @@ jobs:
               test "$TARGET_DEVICE" = macmini
               manifest_file=PLATFORM_4_1_APPLE_40557_IPAD_PRO_MAC_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40561-mac-mini)
+              test "$TARGET_DEVICE" = macmini
+              manifest_file=PLATFORM_4_1_APPLE_40561_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40556-private-devices) manifest_file=PLATFORM_4_1_APPLE_40556_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
@@ -155,6 +159,8 @@ jobs:
             expected_build=40556
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40557-ipad-pro-mac-mini ]; then
             expected_build=40557
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40561-mac-mini ]; then
+            expected_build=40561
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
             expected_build=40553
           fi
