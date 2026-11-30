@@ -741,7 +741,14 @@ public struct DJConnectPushStartupBuffer {
         public let eventType: String
         public var openedFromTap: Bool
         public var moment: DJConnectWatchMomentOpenIntent? = nil
-        public var userInfo: [AnyHashable: Any] { ["event_type": eventType] }
+        public var privateReply: DJConnectPrivateAskDJNotice? = nil
+        public var userInfo: [AnyHashable: Any] {
+            guard let privateReply else { return ["event_type": eventType] }
+            var locator: [AnyHashable: Any] = ["event_type": eventType, "open_target": "ask_dj_private",
+                "client_message_id": privateReply.clientMessageID.uuidString.lowercased()]
+            locator["private_reply_expires_at"] = Int(exactly: privateReply.expiresAt.timeIntervalSince1970)
+            return locator
+        }
     }
     public struct Batch {
         public let token: Data?
@@ -763,6 +770,13 @@ public struct DJConnectPushStartupBuffer {
         let kind = userInfo["event_type"] as? String ?? userInfo["eventType"] as? String
             ?? nested?["event_type"] as? String ?? nested?["eventType"] as? String
             ?? (openedFromTap ? "ask_dj_response" : "")
+        if userInfo["open_target"] as? String == "ask_dj_private" {
+            if openedFromTap, let notice = DJConnectPrivateAskDJNotice(notification: userInfo), notice.isPending() {
+                deliveries.removeAll { $0.privateReply != nil }
+                deliveries.append(Delivery(eventType: kind, openedFromTap: true, privateReply: notice))
+            }
+            return true
+        }
         if kind == "dj_moment_published" {
             if openedFromTap, let moment = try? DJConnectWatchMomentOpenIntent(notification: userInfo) {
                 deliveries.removeAll { $0.eventType == kind }
@@ -771,7 +785,7 @@ public struct DJConnectPushStartupBuffer {
             return true
         }
         guard ["ask_dj_response", "ask_dj_confirm", "music_discovery_ready"].contains(kind) else { return false }
-        let old = deliveries.firstIndex { $0.eventType == kind }
+        let old = deliveries.firstIndex { $0.eventType == kind && $0.privateReply == nil }
         let tapped = openedFromTap || old.map { deliveries[$0].openedFromTap } == true
         if let old { deliveries.remove(at: old) }
         deliveries.append(Delivery(eventType: kind, openedFromTap: tapped))
@@ -16229,10 +16243,9 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func openPrivateAskDJNotice(_ notice: DJConnectPrivateAskDJNotice) async {
-        guard pairingStatus == .paired, !isDemoMode, askDJNotificationsEnabled else { return }
+        guard pairingStatus == .paired, !isDemoMode, askDJNotificationsEnabled, notice.isPending() else { return }
         dismissPrivateAskDJNotice()
         performHomeScreenAction(.askDJ)
-        guard notice.isPending() else { return }
         let requestID = UUID()
         let pairing = pairingTaskGeneration
         let ownerEpoch = sessionHistory.responseEpoch

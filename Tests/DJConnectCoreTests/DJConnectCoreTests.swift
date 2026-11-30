@@ -14061,6 +14061,34 @@ private extension String {
     #expect(legacy.deliveries.first?.eventType == "ask_dj_response")
 }
 
+@MainActor @Test(.isolatedClientResources) func pushStartupPreservesPrivateAskDJReplyWithoutRetainingText() throws {
+    let id = UUID()
+    let expiry = Int(Date().addingTimeInterval(60).timeIntervalSince1970)
+    var payload: [AnyHashable: Any] = [
+        "event_type": "ask_dj_response", "open_target": "ask_dj_private",
+        "client_message_id": id.uuidString.lowercased(), "private_reply_expires_at": expiry,
+        "aps": ["alert": "private text"]
+    ]
+    var buffer = DJConnectPushStartupBuffer()
+    let delivered = buffer.enqueue(payload)
+    let deliveryBatch = buffer.drain()
+    let tapped = buffer.enqueue(payload, openedFromTap: true)
+    let regular = buffer.enqueue(["event_type": "ask_dj_response"])
+    payload["private_reply_expires_at"] = 1
+    let expired = buffer.enqueue(payload, openedFromTap: true)
+    let deliveries = buffer.drain().deliveries
+    #expect(delivered && tapped && regular && expired)
+    #expect(deliveryBatch.deliveries.isEmpty)
+    #expect(deliveries.count == 2)
+    let notice = try #require(deliveries.first)
+    #expect(notice.openedFromTap == true)
+    #expect(notice.privateReply?.clientMessageID == id)
+    #expect(notice.privateReply?.expiresAt.timeIntervalSince1970 == Double(expiry))
+    #expect(notice.userInfo["aps"] == nil)
+    #expect(DJConnectPrivateAskDJNotice(notification: notice.userInfo) == notice.privateReply)
+    #expect(deliveries.last?.privateReply == nil)
+}
+
 @MainActor @Test(.isolatedClientResources) func pushStartupPreservesOnlyTheLatestValidTappedMomentLocator() {
     let deadline = Int64(Date().addingTimeInterval(60).timeIntervalSince1970 * 1_000)
     var payload: [AnyHashable: Any] = [
