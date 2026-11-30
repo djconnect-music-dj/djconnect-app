@@ -348,10 +348,18 @@ struct DJConnectSessionActivityWidget: Widget {
 /// Reuse only the exact live-activity observation and its own admitted pixels.
 private func currentActivityCache(_ snapshot: DJConnectSessionSurfaceSnapshot, at now: Date) -> DJConnectPassiveSurfaceCache? {
     guard !privateSurfaceFieldsSuppressed, snapshot.isCurrent(at: now), let rich = snapshot.rich,
-          rich.isCurrent(at: now) else { return nil }
+          rich.directFrameID == nil, rich.isCurrent(at: now) else { return nil }
     return UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier)
         .flatMap { DJConnectPassiveSurfaceCache.load(surface: .liveActivity, from: $0, at: now) }
         .flatMap { cache in activityCacheMatches(cache, observation: rich) ? cache : nil }
+}
+private func currentDirectActivityArtwork(_ snapshot: DJConnectSessionSurfaceSnapshot, at now: Date)
+    -> (DJConnectDirectActivityArtworkCache, DJConnectPassiveActivityContent)? {
+    guard !privateSurfaceFieldsSuppressed, snapshot.isCurrent(at: now), let rich = snapshot.rich,
+          rich.directFrameID != nil, rich.isCurrent(at: now),
+          let defaults = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
+          let cache = DJConnectDirectActivityArtworkCache.load(for: rich, from: defaults) else { return nil }
+    return (cache, rich)
 }
 private func activityCacheMatches(_ cache: DJConnectPassiveSurfaceCache, observation rich: DJConnectPassiveActivityContent) -> Bool {
     cache.projection.binding_id == rich.bindingID && cache.projection.generation == rich.generation &&
@@ -367,7 +375,13 @@ private struct ActivityArtworkIdentity: View {
     let side: CGFloat
     var body: some View {
         let now = Date()
-        if !stale, let cache = currentActivityCache(snapshot, at: now),
+        if !stale, let (cache, content) = currentDirectActivityArtwork(snapshot, at: now),
+           let pixels = cache.cover(slot: "now_playing", for: content,
+                                   language: DJConnectLocalization.defaultDisplayLanguageCode(), at: now),
+           let image = decodeSurfaceCover(pixels.bytes, side: side) {
+            Image(decorative: image, scale: 1).resizable().scaledToFit()
+                .frame(width: side, height: side).accessibilityLabel(Text(pixels.label))
+        } else if !stale, let cache = currentActivityCache(snapshot, at: now),
            let playback = cache.projection.currentPlayback(at: now),
            cache.projection.currentArtwork(slot: "now_playing", at: now) != nil,
            cache.pixels["now_playing"] != nil {
@@ -504,6 +518,7 @@ private struct PassiveSessionContentView: View {
     var showsWidgetBrandFallback = false
     var theme: DJConnectSessionMoodTheme = .brand
     var researchAttribution: DJConnectDirectResearchAttribution? = nil
+    var directArtwork: (DJConnectDirectActivityArtworkCache, DJConnectPassiveActivityContent)? = nil
     var watchActivity = false
     let date: Date
     private var hasResearchCredit: Bool {
@@ -822,18 +837,28 @@ private struct PassiveSessionContentView: View {
         }
     }
     private func decodedCover(slot: String, side: CGFloat) -> (image: CGImage, label: String)? {
+        if let (cache, content) = directArtwork {
+            guard let cover = cache.cover(slot: slot, for: content,
+                language: DJConnectLocalization.defaultDisplayLanguageCode(), at: date),
+                let image = decodeSurfaceCover(cover.bytes, side: side) else { return nil }
+            return (image, cover.label)
+        }
         guard let cache, cache.isCurrent(at: date),
               let artwork = cache.projection.currentArtwork(slot: slot, at: date), let data = cache.pixels[slot],
-              data.count <= DJConnectPassiveSurfaceCache.maximumImageBytes,
-              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetCount(source) == 1,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: Int(side * 3)
-              ] as CFDictionary) else { return nil }
+              let image = decodeSurfaceCover(data, side: side) else { return nil }
         return (image, artwork.alt_text[DJConnectLocalization.defaultDisplayLanguageCode()] ?? artwork.alt_text["en"] ?? "")
     }
+}
+
+private func decodeSurfaceCover(_ data: Data, side: CGFloat) -> CGImage? {
+    guard data.count <= DJConnectPassiveSurfaceCache.maximumImageBytes,
+          let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+          CGImageSourceGetCount(source) == 1 else { return nil }
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: Int(side * 3)
+    ] as CFDictionary)
 }
 
 #if os(iOS) && canImport(ActivityKit)
@@ -855,7 +880,8 @@ private struct PassiveActivityBody: View {
             PassiveSessionContentView(contribution: contribution, playback: playback, cache: cache,
                                       activity: true, playbackState: playback == nil ? nil : rich.playbackState,
                                       showsSpotifyCredit: showsSpotifyCredit, showsHeader: showsHeader && playback == nil,
-                                      theme: snapshot.renderingTheme(at: now), researchAttribution: rich.currentResearchAttribution(at: now), date: now)
+                                      theme: snapshot.renderingTheme(at: now), researchAttribution: rich.currentResearchAttribution(at: now),
+                                      directArtwork: currentDirectActivityArtwork(snapshot, at: now), date: now)
         } else if !showsHeader {
             // The expanded Island already supplies its small leading header.
             // Keep the fallback within its bottom region instead of inserting

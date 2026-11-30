@@ -37,10 +37,22 @@ enum DJConnectSessionSurfaceActivityController {
             let inventory = Activity<DJConnectSessionLiveActivityAttributes>.activities.filter { $0.id == activity.id }
             return inventory.count == 1 && inventory[0].attributes.presentationID == presentationID
         }
+        var hasCurrentRegisteredPublication: Bool {
+            let snapshot = activity.content.state
+            return isCurrent && snapshot.rich?.directFrameID != nil && snapshot.isCurrent(at: Date())
+        }
         func update(_ content: ActivityContent<DJConnectSessionSurfaceSnapshot>,
                     publication: SessionSurfaceNativeCustody.Ticket) async {
             guard isCurrent, publication.canPublish() else { return }
             await activity.update(content)
+        }
+        func updateRegistered(_ publication: DJConnectDirectActivityPublication) async throws -> Bool {
+            guard isCurrent, publication.isCurrent else { return false }
+            try publication.stageArtwork()
+            guard isCurrent, publication.isCurrent else { return false }
+            // Existing SDK result only; no request, migration or adoption.
+            await activity.update(ActivityContent(state: publication.snapshot, staleDate: publication.snapshot.expiresAt))
+            return isCurrent && publication.isCurrent
         }
         func retire() { isRetired = true }
     }
@@ -70,6 +82,10 @@ enum DJConnectSessionSurfaceActivityController {
     }
     private static func withdrawPush(_ activity: Activity<DJConnectSessionLiveActivityAttributes>, target: NativeTarget?) {
         if let target { nativeTargets.retire(target, id: activity.id) }
+        if let content = activity.content.state.rich,
+           let defaults = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) {
+            DJConnectDirectActivityArtworkCache.withdraw(for: content, from: defaults)
+        }
         nativePushChanged?(nil, activity.id) // The model fences removal by exact native activity ID.
         tokenObservers.removeValue(forKey: activity.id)?.cancel()
         DJConnectActivityPushToken.withdraw(activityID: activity.id, in: .standard)

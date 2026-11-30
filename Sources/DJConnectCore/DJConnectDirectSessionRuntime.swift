@@ -107,6 +107,48 @@ import UIKit
         candidate = received
     }
 
+    /// Prepare every entitled field of the same source frame for the retained
+    /// Activity. No network, storage or native effect is selected by a hint.
+    public func prepareRegisteredLiveActivity(attributes: Data) async throws -> DJConnectDirectActivityPublication? {
+        guard hasRegisteredHostWakeRead, let candidate, let input = candidate.nativeQualificationInputs,
+              input.surface == DJConnectPassiveSurface.liveActivity.rawValue, let frame = input.frame,
+              frame.state == "active", let clock = input.activityClock,
+              let rate = DirectRichActivityClockQualification.production(for: input),
+              let deadlines = DJConnectDirectActivityRenderDeadlines(clock: clock, anchor: input.originalCapture,
+                  qualifiedRateNumerator: rate.numerator, denominator: rate.denominator),
+              deadlines.isCurrent(.frame), let sequence = Int(exactly: frame.delivery_sequence) else { return nil }
+        let images = await custody.artwork(for: candidate)
+        try Task.checkCancellation()
+        guard hasRegisteredHostWakeRead, self.candidate === candidate, input.isCurrent,
+              deadlines.isCurrent(.frame) else { return nil }
+
+        let contribution: DJConnectPassiveSession.Contribution?
+        let research: DJConnectDirectResearchAttribution?
+        if let story = frame.contribution, deadlines.isCurrent(.contribution) {
+            contribution = .init(moment_id: story.moment_id, published_at: story.published_at, text: story.text,
+                persona: story.persona, source_attribution: story.source_attribution, usage_basis: story.usage_basis,
+                expires_at: story.expires_at)
+            if let sources = story.sources, let license = story.expression_license {
+                research = .init(momentID: story.moment_id, sources: sources, expressionLicense: license)
+            } else { research = nil }
+        } else { contribution = nil; research = nil }
+        let track = deadlines.isCurrent(.nowPlaying) ? frame.now_playing : nil
+        let observedAt = Date(timeIntervalSince1970: Double(frame.observed_at_ms) / 1000)
+        let content = DJConnectPassiveActivityContent(directLocalBinding: frame.binding_id,
+            generation: frame.generation, sequence: sequence, receivedAt: observedAt,
+            receivedUptime: input.originalCapture.uptime, expiresAt: Date(timeIntervalSince1970: Double(frame.expires_at_ms) / 1000),
+            contribution: contribution, nowPlaying: track, playbackState: track == nil ? nil : frame.playback_state,
+            researchAttribution: research, directFrameID: frame.frame_id, directRenderDeadlines: deadlines)
+        let snapshot = DJConnectSessionSurfaceSnapshot(observedAt: observedAt,
+            theme: frame.mood.value.map { DJConnectSessionMoodTheme(sessionMood: $0) }, rich: content)
+        let accepted = try DJConnectDirectLocalPresentationV2.prepare(attributes: attributes, snapshot: snapshot).snapshot
+        guard let exact = accepted.rich else { return nil }
+        let pixels = DJConnectDirectActivityArtworkCache(frame: frame, verifiedPixels: images, content: exact)
+        return DJConnectDirectActivityPublication(snapshot: accepted, images: pixels, ownerIsCurrent: { [weak self] in
+            self?.hasRegisteredHostWakeRead == true && self?.candidate === candidate && input.isCurrent
+        })
+    }
+
     /// Genuine source side only. The native side still requires its actual OS
     /// widget configuration/cache choice or warm Activity request result.
     public func captureStatusObservationOrigin() -> DJConnectDirectStatusObservationOrigin? {
