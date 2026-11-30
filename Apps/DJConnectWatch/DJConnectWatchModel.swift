@@ -1257,7 +1257,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
               let baseURL = URL(string: nativePushOrigin),
               DJConnectHybridTransport.trustedOrigin(baseURL),
               let token = DJConnectWatchWidgetPushToken.load(from: defaults),
-              token.signedEnvironment != nil else { return }
+              let environment = token.signedEnvironment else { return }
         let epoch = watchWidgetEpoch
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self, !Task.isCancelled, self.canChooseWatchWidgetDisplay,
@@ -1299,7 +1299,14 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 let reference = SHA256.hash(data: Data(source.utf8))
                     .map { String(format: "%02x", $0) }.joined()
                 guard self.preparedWatchWidgetSource != reference else { return }
-                try await client.enrollWidgetFirstKey(sourceReference: reference, isCurrent: current)
+                try await client.enrollWidgetFirstKey(sourceReference: reference, installationProof: { [weak self] in
+                    guard let self, current() else { throw CancellationError() }
+                    let proof: String = try await self.sendCompanionHARequest(.watchWidgetBootstrap,
+                        payload: DJConnectWatchWidgetBootstrap(sessionID: scope.session, binding: scope.binding,
+                            grantID: grant, environment: environment))
+                    guard current() else { throw CancellationError() }
+                    return proof
+                }, isCurrent: current)
                 let confirmed = try await client.readWidgetPushConsent(isCurrent: current)
                 guard current(), confirmed.enabled, confirmed.revision == consent.revision else { return }
                 let operation = DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000))

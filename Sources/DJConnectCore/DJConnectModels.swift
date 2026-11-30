@@ -52,6 +52,7 @@ public enum DJConnectWatchProxyOperation: String, Codable, Sendable {
     case sessionFlowArtwork = "session_flow_artwork"
     case foregroundSession = "foreground_session"
     case watchWidgetAvailable = "watch_widget_available"
+    case watchWidgetBootstrap = "watch_widget_bootstrap"
     case watchWidgetAuthorize = "watch_widget_authorize"
     case watchWidgetRead = "watch_widget_read"
     case watchWidgetImage = "watch_widget_image"

@@ -18321,7 +18321,7 @@ public final class DJConnectAppModel: ObservableObject {
         -> (historyContractVersion: Int, allowsOperationReplay: Bool) {
         let historyContractVersion = [.sessionFlow, .sessionFlowArtwork, .askDJMessage, .askDJTextOutcome, .replaySessionSpeech].contains(request.operation) ? sessionHistory.historyContractVersion : 1
         let nonReplayOperations: [DJConnectWatchProxyOperation] = [
-            .watchWidgetAuthorize, .updateProfileDJSettings, .prepareSessionSpeech, .replaySessionSpeech,
+            .watchWidgetAuthorize, .watchWidgetBootstrap, .updateProfileDJSettings, .prepareSessionSpeech, .replaySessionSpeech,
             .startSession, .endSession, .updateSessionOnlyMood, .sessionFlowArtwork, .voice
         ]
         let allowsOperationReplay = !request.isAskDJTextSubmission && !nonReplayOperations.contains(request.operation)
@@ -18377,6 +18377,8 @@ public final class DJConnectAppModel: ObservableObject {
             return try await performWatchSessionHistoryOperation(request, client: client)
         case .watchWidgetAvailable, .watchWidgetAuthorize, .watchWidgetRead, .watchWidgetImage:
             return try await performWatchWidgetOperation(request, client: client)
+        case .watchWidgetBootstrap:
+            return try await performWatchWidgetBootstrap(request, client: client)
         case .foregroundSession, .updateSessionOnlyMood, .startSession, .endSession:
             return try await performWatchSessionLifecycleOperation(request, client: client)
         case .profileDJSettings, .updateProfileDJSettings, .profileDJSettingsOperation:
@@ -18448,6 +18450,44 @@ public final class DJConnectAppModel: ObservableObject {
         default:
             throw DJConnectError.invalidResponse
         }
+    }
+
+    private func performWatchWidgetBootstrap(_ request: DJConnectWatchProxyRequest, client: DJConnectClient) async throws -> Data {
+        let intent = try JSONDecoder().decode(DJConnectWatchWidgetBootstrap.self, from: request.payload ?? Data())
+        let epoch = sessionHistory.responseEpoch
+        let generation = watchProxyPairingGeneration, watchID = client.identity.deviceID
+        let localRoute = localHomeAssistantURL(), remoteRoute = haRemoteURL
+        guard client.identity.clientType == .watchos,
+              let token = try client.tokenStore.loadToken(),
+              let issuer = trustedPairingIssuerBaseURL,
+              let installation = defaults.string(forKey: watchProxyBootstrapInstallIDKey), !installation.isEmpty,
+              let pairingSession = defaults.string(forKey: watchProxyBootstrapPairingSessionKey),
+              !pairingSession.isEmpty else { throw DJConnectError.invalidResponse }
+        func current() -> Bool {
+            isWatchPushRegistrationCurrent(epoch: epoch, generation: generation,
+                localRoute: localRoute, remoteRoute: remoteRoute, watchID: watchID, token: token)
+                && defaults.string(forKey: watchProxyBootstrapInstallIDKey) == installation
+                && defaults.string(forKey: watchProxyBootstrapPairingSessionKey) == pairingSession
+                && trustedPairingIssuerBaseURL == issuer
+        }
+        func requireOriginalGrant() async throws {
+            guard current() else { throw CancellationError() }
+            let profile = try await client.profileDJSettings()
+            guard current(), profile.binding == intent.binding, !profile.requiresSelection,
+                  profile.snapshot.session?.session_id == intent.sessionID else { throw DJConnectError.invalidResponse }
+            let grant = try await client.readWatchWidget(sessionID: intent.sessionID, grantID: intent.grantID)
+            guard current(), grant.validates(sessionID: intent.sessionID), grant.grant_id == intent.grantID,
+                  grant.passive_session.isCurrent(at: Date()) else { throw DJConnectError.invalidResponse }
+        }
+        let status = try await client.postPairingCompletionStatus(.init(identity: client.identity))
+        guard current(), status.haInstallID == installation else { throw DJConnectError.invalidResponse }
+        try await requireOriginalGrant()
+        let response = try await requestTrustedIssuerBootstrapProof(baseURL: issuer, payload: .init(
+            haInstallID: installation, integrationVersion: status.integrationVersion, identity: client.identity,
+            pairingSessionID: pairingSession, appBundleID: "dev.djconnect.ios.watch", pushEnvironment: intent.environment))
+        guard current(), response.success else { throw DJConnectError.invalidResponse }
+        try await requireOriginalGrant()
+        return try JSONEncoder().encode(Self.validatedIssuerBootstrapProof(response))
     }
 
     private func performWatchSessionLifecycleOperation(_ request: DJConnectWatchProxyRequest, client: DJConnectClient) async throws -> Data {
