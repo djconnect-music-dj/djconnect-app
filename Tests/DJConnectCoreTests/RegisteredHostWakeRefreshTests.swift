@@ -10,7 +10,9 @@ import Testing
             ["aps": ["content-available": 0]], ["aps": ["content-available": "1"]],
             ["aps": ["content-available": 1, "alert": "text"]],
             ["aps": ["content-available": 1], "event": "direct_rich_refresh"],
-            ["aps": ["content-available": 1], "purpose_id": "forged-owner"]]
+            ["aps": ["content-available": 1], "purpose_id": "forged-owner"],
+            ["aps": ["content-available": 1], "surface": "live_activity"],
+            ["aps": ["content-available": 1], "activity_id": "replacement-target"]]
         for body in invalid { #expect(!RegisteredHostWakeRefreshOwner.isContentFreeHint(body)) }
     }
     @Test func callbacksCoalesceAndTwoOriginalReadsCanRunInParallel() async throws {

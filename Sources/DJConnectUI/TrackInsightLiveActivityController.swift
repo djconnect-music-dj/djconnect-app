@@ -46,6 +46,12 @@ enum DJConnectSessionSurfaceActivityController {
     }
     private static let nativeTargets = SessionSurfaceNativeHandleRegistry<NativeTarget>()
 
+    static func ownedHostWakeTarget(presentationID: String) -> NativeTarget? {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
+        let matching = nativeTargets.values.filter { $0.presentationID == presentationID && $0.isCurrent }
+        return matching.count == 1 ? matching[0] : nil
+    }
+
     /// Negative cleanup only. No cold SDK object becomes a positive target.
     static func retirePrivateContentForStatusMode() async {
         for old in Activity<DJConnectSessionLiveActivityAttributes>.activities where old.content.state.playbackObservation == nil {

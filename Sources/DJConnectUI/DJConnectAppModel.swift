@@ -3029,6 +3029,10 @@ public final class DJConnectAppModel: ObservableObject {
     private var directSessionSelected: [String: DJConnectDirectSessionRuntime] = [:]
     private let registeredHostWakeRefresh = RegisteredHostWakeRefreshOwner()
     private var directStatusOrigins: [String: DJConnectDirectStatusObservationOrigin] = [:]
+    #if os(iOS) && canImport(ActivityKit)
+    private var directActivityWake: (runtime: DJConnectDirectSessionRuntime,
+                                     target: DJConnectSessionSurfaceActivityController.NativeTarget)?
+    #endif
     private final class DirectSessionOwnerGeneration {}
     private var directSessionOwnerGeneration = DirectSessionOwnerGeneration()
     private var directSessionOwnerScope: DirectSessionScope?
@@ -13192,10 +13196,25 @@ public final class DJConnectAppModel: ObservableObject {
             let runtimes = try host.originalSurfacesData.map { surface in
                 let role: DJConnectSurfacePushTaskOwner.Role = surface == .widget ? .widget : .liveActivityUpdate
                 guard nativePushConsentGeneration(role) != nil else { throw CancellationError() }
+                #if os(iOS) && canImport(ActivityKit)
+                if surface == .liveActivity {
+                    guard let presentation = sessionSurfaceIdentity,
+                          let target = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation)
+                    else { throw CancellationError() }
+                    let runtime = try prepareDirectSessionRuntime(surface: surface, lockedDisplay: true)
+                    directActivityWake = (runtime, target)
+                    return runtime
+                }
+                #endif
                 return try prepareDirectSessionRuntime(surface: surface, lockedDisplay: surface == .liveActivity)
             }
             host.operatorRequestsFirstKey(runtimes: runtimes)
-        } catch { host.closeOriginalOperation() }
+        } catch {
+            #if os(iOS) && canImport(ActivityKit)
+            directActivityWake = nil
+            #endif
+            host.closeOriginalOperation()
+        }
     }
     public func prepareOriginalHostWake(using host: DJConnectHostWakeFirstKeyOwner) async throws {
         try Task.checkCancellation()
@@ -13214,14 +13233,23 @@ public final class DJConnectAppModel: ObservableObject {
                   let consent = nativePushConsentGeneration(role) else { throw CancellationError() }
             guard let runtime = host.retainedOriginalRuntime(for: surface),
                   directSessionSelected[surface.rawValue] === runtime else { throw CancellationError() }
+            let targetIsCurrent: @MainActor @Sendable () -> Bool
+            #if os(iOS) && canImport(ActivityKit)
+            if surface == .liveActivity {
+                guard let activity = directActivityWake, activity.runtime === runtime else { throw CancellationError() }
+                targetIsCurrent = { [weak self] in self?.ownsDirectActivityWake(runtime, activity.target) == true }
+            } else { targetIsCurrent = { true } }
+            #else
+            targetIsCurrent = { true }
+            #endif
             try Task.checkCancellation()
             guard runtime.phase == .active, hostWakeAPNSTokenEpoch == tokenEpoch,
-                  hostWakeOriginalAPNSToken == token else { throw CancellationError() }
+                  hostWakeOriginalAPNSToken == token, targetIsCurrent() else { throw CancellationError() }
             try await host.prepareOriginalHostWake(runtime: runtime, token: token, tokenIsCurrent: { [weak self] in
                 guard let self else { return false }
                 return self.isAppInForeground && self.pairingStatus == .paired &&
                     self.nativePushConsentGeneration(role) == consent &&
-                    self.hostWakeAPNSTokenEpoch == tokenEpoch && self.hostWakeOriginalAPNSToken == token
+                    self.hostWakeAPNSTokenEpoch == tokenEpoch && self.hostWakeOriginalAPNSToken == token && targetIsCurrent()
             })
             await adoptDirectStatusObservation(surface: surface, runtime: runtime)
         }
@@ -16557,17 +16585,34 @@ public final class DJConnectAppModel: ObservableObject {
     public func handleRemoteNotificationPayload(_ userInfo: [AnyHashable: Any], openedFromTap: Bool = false) async -> Bool {
         if !openedFromTap, RegisteredHostWakeRefreshOwner.isContentFreeHint(userInfo) {
             reconcileDirectSessionRuntimes()
+            var reads: [@MainActor @Sendable () async -> Bool] = []
             let widget = DJConnectPassiveSurface.widget.rawValue
-            guard let runtime = directSessionSelected[widget], runtime.hasRegisteredHostWakeRead,
-                  let origin = directStatusOrigins[widget], runtime.retainsStatusObservationOrigin(origin) else { return false }
-            return await registeredHostWakeRefresh.run([{ [weak self] in
-                do {
-                    try await runtime.readRegisteredHostWake()
-                    guard let self, self.directSessionSelected[widget] === runtime,
-                          runtime.retainsStatusObservationOrigin(origin) else { return false }
-                    return try await origin.publishConfiguredWidgetObservation()
-                } catch { return false }
-            }]) > 0
+            if let runtime = directSessionSelected[widget], runtime.hasRegisteredHostWakeRead,
+               let origin = directStatusOrigins[widget], runtime.retainsStatusObservationOrigin(origin) {
+                reads.append { [weak self] in
+                    do {
+                        try await runtime.readRegisteredHostWake()
+                        guard let self, self.directSessionSelected[widget] === runtime,
+                              runtime.retainsStatusObservationOrigin(origin) else { return false }
+                        return try await origin.publishConfiguredWidgetObservation()
+                    } catch { return false }
+                }
+            }
+            #if os(iOS) && canImport(ActivityKit)
+            if let activity = directActivityWake, activity.runtime.hasRegisteredHostWakeRead,
+               ownsDirectActivityWake(activity.runtime, activity.target) {
+                reads.append { [weak self] in
+                    do {
+                        try await activity.runtime.readRegisteredHostWake(whileTargetIsCurrent: { [weak self] in
+                            self?.ownsDirectActivityWake(activity.runtime, activity.target) == true
+                        })
+                    } catch { return false }
+                    // The original field-clock policy must qualify native publication.
+                    return false
+                }
+            }
+            #endif
+            return await registeredHostWakeRefresh.run(reads) > 0
         }
         let event = Self.pushEventType(in: userInfo)
         if userInfo["open_target"] as? String == "ask_dj_private" {
@@ -16600,6 +16645,19 @@ public final class DJConnectAppModel: ObservableObject {
         _ = await refreshMusicDiscoveryFromPush()
         return true
     }
+
+    #if os(iOS) && canImport(ActivityKit)
+    private func ownsDirectActivityWake(_ runtime: DJConnectDirectSessionRuntime,
+        _ target: DJConnectSessionSurfaceActivityController.NativeTarget) -> Bool {
+        guard directActivityWake?.runtime === runtime, directActivityWake?.target === target else { return false }
+        guard directSessionSelected[DJConnectPassiveSurface.liveActivity.rawValue] === runtime,
+              nativePushConsentGeneration(.liveActivityUpdate) != nil,
+              sessionSurfaceIdentity == target.presentationID,
+              DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: target.presentationID) === target
+        else { directActivityWake = nil; return false }
+        return true
+    }
+    #endif
 
     public func unregisterPushNotifications(retireHostWake: Bool = true) {
         if retireHostWake {
