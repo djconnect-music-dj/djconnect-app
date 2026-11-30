@@ -471,6 +471,24 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var watchWidgetEnrollmentTask: Task<Void, Never>?
     private var preparedWatchWidgetSource: String?
     private var watchWidgetEnrollmentRetryAfter = Date.distantPast
+    private struct WatchWidgetPushChoice: Codable {
+        let pairing: String
+        let enabled: Bool
+        var operationID = UUID()
+        var expectedRevision: Int64?
+        var confirmed: Bool?
+    }
+    @AppStorage("DJConnectWatchWidgetPushChoice.v1") private var watchWidgetPushChoiceData: Data?
+    @AppStorage("DJConnectWatchWidgetPushWithdrawal.v1") private var watchWidgetPushWithdrawalData: Data?
+    private var watchWidgetConsentWriting = false
+    private var watchWidgetPushChoice: WatchWidgetPushChoice? {
+        get { watchWidgetPushChoiceData.flatMap { try? JSONDecoder().decode(WatchWidgetPushChoice.self, from: $0) } }
+        set { watchWidgetPushChoiceData = newValue.flatMap { try? JSONEncoder().encode($0) } }
+    }
+    private var watchWidgetPushWithdrawal: WatchWidgetPushChoice? {
+        get { watchWidgetPushWithdrawalData.flatMap { try? JSONDecoder().decode(WatchWidgetPushChoice.self, from: $0) } }
+        set { watchWidgetPushWithdrawalData = newValue.flatMap { try? JSONEncoder().encode($0) } }
+    }
     @Published private(set) var watchWidgetDisplayEnabled = false
     var canChooseWatchWidgetDisplay: Bool {
         isAppForeground && canUseBackend && !isDemoMode && companionPairingIntent != nil &&
@@ -1104,6 +1122,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             watchWidgetEnrollmentRetryAfter = .distantPast
             UserDefaults.standard.removeObject(forKey: DJConnectWatchWidgetConsent.storageKey)
             watchWidgetDisplayEnabled = false
+            watchWidgetPushChoice = nil
+            if let pairing { watchWidgetPushWithdrawal = .init(pairing: pairing, enabled: false) }
+            Task { await refreshOwnWatchWidget() }
             Task {
                 guard hadGrant, let previous, isAppForeground, canUseBackend,
                       stableInstallID == previous.owner, companionPairingIntent?.identifier == pairing,
@@ -1120,12 +1141,18 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             binding: current.settings.binding, pairing: pairing)
         UserDefaults.standard.set(try? JSONEncoder().encode(consent), forKey: DJConnectWatchWidgetConsent.storageKey)
         watchWidgetDisplayEnabled = true
+        watchWidgetPushChoice = .init(pairing: pairing, enabled: true)
         Task { await refreshOwnWatchWidget() }
     }
 
     /// Read this Watch's own foreground grant through the companion broker.
     private func refreshOwnWatchWidget() async {
         guard !watchWidgetRefreshing, isAppForeground else { return }
+        watchWidgetRefreshing = true
+        defer { watchWidgetRefreshing = false }
+        if let withdrawal = watchWidgetPushWithdrawal {
+            _ = try? await synchronizeWatchWidgetPushChoice(withdrawal, authorizeEnable: { false })
+        }
         reconcileWatchWidgetConsent()
         guard watchWidgetDisplayEnabled else { clearOwnWatchWidget(); return }
         guard canUseBackend, !isDemoMode, let current = foregroundSession.current(),
@@ -1143,8 +1170,6 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             return current.settings.binding == scope.binding && current.session?.id == scope.session &&
                 current.session?.confirmedMoodRevision == scope.moodRevision
         }
-        watchWidgetRefreshing = true
-        defer { watchWidgetRefreshing = false }
         do {
             guard try await hasOwnWatchWidgetConfiguration(scope: scope, isCurrent: valid) else { return }
             guard let response = try await readOwnWatchWidget(scope: scope, isCurrent: valid) else { return }
@@ -1256,7 +1281,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             guard let self else { return }
             defer { self.watchWidgetEnrollmentTask = nil }
             do {
-                let consent = try await client.readWidgetPushConsent(isCurrent: current)
+                guard let choice = self.watchWidgetPushChoice, choice.enabled, choice.pairing == pairing,
+                      let consent = try await self.synchronizeWatchWidgetPushChoice(choice, authorizeEnable: current)
+                else { return }
                 guard current(), consent.enabled else { return }
                 let fields = [scope.owner, scope.binding, pairing, scope.session, String(consent.revision)]
                 let source = fields.map { "\($0.utf8.count):\($0)" }.joined()
@@ -1274,6 +1301,60 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 // Leave the foreground projection in place. Enrollment must
                 // independently prove its original pairing and consent.
             }
+        }
+    }
+
+    private func synchronizeWatchWidgetPushChoice(_ original: WatchWidgetPushChoice,
+        authorizeEnable: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectClient.WidgetPushConsent? {
+        guard !watchWidgetConsentWriting, let baseURL = URL(string: nativePushOrigin),
+              DJConnectHybridTransport.trustedOrigin(baseURL) else { return nil }
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self, !Task.isCancelled, self.isAppForeground, self.canUseBackend, !self.isDemoMode,
+                  self.companionPairingIntent?.identifier == original.pairing,
+                  self.nativePushOriginPairing == original.pairing,
+                  self.nativePushOrigin == baseURL.absoluteString else { return false }
+            if original.enabled {
+                return self.watchWidgetPushWithdrawal == nil &&
+                    self.watchWidgetPushChoice?.operationID == original.operationID && authorizeEnable()
+            }
+            return self.watchWidgetPushWithdrawal?.operationID == original.operationID
+        }
+        guard current() else { return nil }
+        watchWidgetConsentWriting = true
+        defer { watchWidgetConsentWriting = false }
+        let client = DJConnectClient(baseURL: baseURL, identity: identity, tokenStore: tokenStore)
+        let before = try await client.readWidgetPushConsent(isCurrent: current)
+        guard current() else { return nil }
+        var pending = original
+        if pending.expectedRevision == nil {
+            pending.expectedRevision = before.revision
+            if pending.enabled { watchWidgetPushChoice = pending }
+            else { watchWidgetPushWithdrawal = pending }
+        }
+        guard let expected = pending.expectedRevision else { return nil }
+        if pending.confirmed == true {
+            guard before.enabled, before.revision == expected + 1 else {
+                watchWidgetPushChoice = nil
+                return nil
+            }
+            return before
+        }
+        do {
+            let result = try await client.confirmWidgetPushConsent(enabled: pending.enabled,
+                operationID: pending.operationID, expectedRevision: expected, isCurrent: current)
+            guard current() else { return nil }
+            if pending.enabled {
+                pending.confirmed = true
+                watchWidgetPushChoice = pending
+            } else { watchWidgetPushWithdrawal = nil }
+            return result
+        } catch is DJConnectClient.WidgetPushConsentSuperseded {
+            guard current() else { return nil }
+            // Never reinterpret an old enable after another decision. An
+            // outstanding withdrawal must still fence the newly read revision.
+            if pending.enabled { watchWidgetPushChoice = nil }
+            else { watchWidgetPushWithdrawal = .init(pairing: pending.pairing, enabled: false) }
+            return nil
         }
     }
 
@@ -3020,6 +3101,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     func resetPairing() {
         needsCompanionPairingRepair = false
+        watchWidgetPushChoice = nil
+        watchWidgetPushWithdrawal = nil
         nativePushOrigin = ""
         nativePushOriginPairing = ""
         UserDefaults.standard.removeObject(forKey: DJConnectWatchWidgetConsent.storageKey)
