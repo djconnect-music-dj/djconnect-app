@@ -239,7 +239,7 @@ private func surfaceActualGolden() throws -> [[String: Any]] {
 }
 
 @Test func widgetConsentOnlyRecognizesAnAuthoritativeRevocationCode() {
-    let terminal = #"{"success":false,"error":"native_widget_registration_revoked"}"#
+    let terminal = #"{"error":"native_widget_registration_revoked"}"#
     let transient = #"{"success":false,"error":"rich_unavailable"}"#
     let ordinaryConflict = #"{"success":false,"error":"consent_revision_conflict"}"#
     let ambiguous = #"{"success":false,"error":"rich_unavailable","error":"native_widget_registration_revoked"}"#
