@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import DJConnectCore
@@ -333,19 +334,34 @@ import Testing
         }
         try #require(condition(), "Timed out waiting for isolated AppModel route")
     }
-    @Test(.isolatedClientResources) func actualHTTPAndLocalDisconnectRoutesCannotReconfirmFromCachedSessionBookkeeping() async throws {
+    @Test(.isolatedClientResources, .timeLimit(.minutes(1)))
+    func actualHTTPAndLocalDisconnectRoutesCannotReconfirmFromCachedSessionBookkeeping() async throws {
         try await appModel { model, _ in
             let wire = try #require(NativeSurfaceObservationWire.server(host: URL(string: model.homeAssistantURL)!.host!))
             let original = try #require(model.sessionSurfaceSnapshot)
-            wire.holdSessionResponses()
+            let (arrivals, arrived) = AsyncStream<Bool>.makeStream()
+            wire.holdSessionResponses(notifying: arrived)
+            defer { wire.releasePending() }
             model.markInactiveSession(); model.markActiveSession()
-            try await waitFor { wire.pendingCount > 0 }
+            var requests = arrivals.makeAsyncIterator()
+            try #require(await requests.next() == true, "Missing held foreground HTTP request")
             #expect(!model.sessionSurfaceCanStart)
             model.sessionBroadcastDidDisconnect(); model.stopSessionBroadcast()
             #expect(!model.sessionSurfaceCanStart && model.sessionSurfaceSnapshot?.observedAt == original.observedAt)
             #expect(model.sessionSurfaceSnapshot?.expiresAt == original.expiresAt)
+            try #require(model.isLoadingDJSession)
+            let (completions, completed) = AsyncStream<Bool>.makeStream()
+            let subscription = model.$isLoadingDJSession.sink { loading in
+                if !loading {
+                    completed.yield(true)
+                    completed.finish()
+                }
+            }
+            defer { subscription.cancel() }
             wire.releasePending()
-            try await waitFor { model.sessionSurfaceCanStart }
+            var reads = completions.makeAsyncIterator()
+            try #require(await reads.next() == true, "Foreground HTTP request did not complete")
+            #expect(model.sessionSurfaceCanStart)
             let fresh = try #require(model.sessionSurfaceSnapshot,
                 "Missing foreground snapshot: paired=\(model.pairingStatus), session=\(model.activeDJSession?.runtimeState ?? "nil"), settings=\(model.profileDJSettings.phase)")
             #expect(fresh.observedAt > original.observedAt)
@@ -605,13 +621,19 @@ private final class NativeSurfaceObservationWire: URLProtocol, @unchecked Sendab
         private let lock = NSLock()
         private var data: [String: Data]
         private var holding = false
+        private var sessionArrival: AsyncStream<Bool>.Continuation?
         private var holdingSettings = false
         private var settingsRequests = 0
         private var settingsPending: [(NativeSurfaceObservationWire, Data?)] = []
         private var pending: [NativeSurfaceObservationWire] = []
         init(data: [String: Data]) { self.data = data }
         var pendingCount: Int { lock.withLock { pending.count } }
-        func holdSessionResponses() { lock.withLock { holding = true } }
+        func holdSessionResponses(notifying arrival: AsyncStream<Bool>.Continuation? = nil) {
+            lock.withLock {
+                holding = true
+                sessionArrival = arrival
+            }
+        }
         func holdSettingsResponses() { lock.withLock { holdingSettings = true } }
         var settingsRequestCount: Int { lock.withLock { settingsRequests } }
         var pendingSettingsCount: Int { lock.withLock { settingsPending.count } }
@@ -623,7 +645,14 @@ private final class NativeSurfaceObservationWire: URLProtocol, @unchecked Sendab
         }
         func setSessionResponse(_ value: Data) { lock.withLock { data["/api/djconnect/v1/session/active"] = value } }
         func releasePending() {
-            let values = lock.withLock { holding = false; let values = pending; pending = []; return values }
+            let values = lock.withLock {
+                holding = false
+                sessionArrival?.finish()
+                sessionArrival = nil
+                let values = pending
+                pending = []
+                return values
+            }
             for value in values { reply(value) }
             let settings = lock.withLock { holdingSettings = false; let values = settingsPending; settingsPending = []; return values }
             for (value, body) in settings { reply(value, capturedBody: body) }
@@ -634,7 +663,13 @@ private final class NativeSurfaceObservationWire: URLProtocol, @unchecked Sendab
                     settingsRequests += 1
                     if holdingSettings { settingsPending.append((value, data[value.request.url!.path])); return true }
                 }
-                if holding && value.request.url?.path == "/api/djconnect/v1/session/active" { pending.append(value); return true }
+                if holding && value.request.url?.path == "/api/djconnect/v1/session/active" {
+                    pending.append(value)
+                    sessionArrival?.yield(true)
+                    sessionArrival?.finish()
+                    sessionArrival = nil
+                    return true
+                }
                 return false
             }
             if !held { reply(value) }
