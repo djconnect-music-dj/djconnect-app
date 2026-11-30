@@ -4,7 +4,8 @@ import CryptoKit
 /// App Group pixels for one exact original Activity frame. The renderer can
 /// read a displayed slot but cannot fetch, renew, or adopt any original owner.
 public struct DJConnectDirectActivityArtworkCache: Codable {
-    private static let storageKey = "DJConnectDirectActivityArtwork.v1"
+    private static let filename = "DJConnectDirectActivityArtwork-v1.plist"
+    private static let maximumBytes = 2 * DirectRichOriginalArtwork.maximumBytes + 32_768
     private let frameID: String
     private let binding: String
     private let generation: String
@@ -33,38 +34,67 @@ public struct DJConnectDirectActivityArtworkCache: Codable {
         entries = current
     }
 
-    func store(in defaults: UserDefaults) throws {
+    func store() throws {
+        guard let container = Self.container else { throw CancellationError() }
+        try store(in: container)
+    }
+
+    func store(in container: URL) throws {
         let bytes = try PropertyListEncoder().encode(self)
-        guard bytes.count <= 2 * DirectRichOriginalArtwork.maximumBytes + 32_768 else { throw DJConnectError.invalidResponse }
-        defaults.set(bytes, forKey: Self.storageKey)
+        guard bytes.count <= Self.maximumBytes else { throw DJConnectError.invalidResponse }
+        let file = container.appendingPathComponent(Self.filename)
+        #if os(iOS)
+        try bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try bytes.write(to: file, options: .atomic)
+        #endif
     }
 
-    public static func withdraw(for content: DJConnectPassiveActivityContent, from defaults: UserDefaults) {
-        guard let frameID = content.directFrameID, let bytes = defaults.data(forKey: storageKey),
-              bytes.count <= 2 * DirectRichOriginalArtwork.maximumBytes + 32_768,
-              let cache = try? PropertyListDecoder().decode(Self.self, from: bytes), cache.frameID == frameID,
-              cache.binding == content.bindingID, cache.generation == content.generation,
-              cache.sequence == content.sequence else { return }
-        defaults.removeObject(forKey: storageKey)
+    public static func withdraw(for content: DJConnectPassiveActivityContent) {
+        guard let container else { return }
+        withdraw(for: content, from: container)
     }
 
-    public static func load(for content: DJConnectPassiveActivityContent, from defaults: UserDefaults) -> Self? {
-        guard content.directLocalVersion == 2, let frameID = content.directFrameID,
+    static func withdraw(for content: DJConnectPassiveActivityContent, from container: URL) {
+        let file = container.appendingPathComponent(filename)
+        guard let cache = read(file), cache.matches(content) else { return }
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    public static func load(for content: DJConnectPassiveActivityContent) -> Self? {
+        guard let container else { return nil }
+        return load(for: content, from: container)
+    }
+
+    static func load(for content: DJConnectPassiveActivityContent, from container: URL) -> Self? {
+        guard content.directLocalVersion == 2,
               content.directRenderDeadlines?.isCurrent(.frame) == true,
-              let bytes = defaults.data(forKey: storageKey), bytes.count <= 2 * DirectRichOriginalArtwork.maximumBytes + 32_768,
-              let cache = try? PropertyListDecoder().decode(Self.self, from: bytes),
-              cache.frameID == frameID, cache.binding == content.bindingID,
-              cache.generation == content.generation, cache.sequence == content.sequence,
-              cache.entries.count <= 2 else { return nil }
+              let cache = read(container.appendingPathComponent(filename)), cache.matches(content) else { return nil }
         return cache
+    }
+
+    private static var container: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: DJConnectLocalization.appGroupIdentifier)
+    }
+
+    private static func read(_ file: URL) -> Self? {
+        guard let properties = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              properties.isRegularFile == true, properties.isSymbolicLink == false,
+              let size = properties.fileSize, (1...maximumBytes).contains(size),
+              let bytes = try? Data(contentsOf: file), bytes.count <= maximumBytes,
+              let cache = try? PropertyListDecoder().decode(Self.self, from: bytes), cache.entries.count <= 2 else { return nil }
+        return cache
+    }
+
+    private func matches(_ content: DJConnectPassiveActivityContent) -> Bool {
+        frameID == content.directFrameID && binding == content.bindingID && generation == content.generation && sequence == content.sequence
     }
 
     public func cover(slot: String, for content: DJConnectPassiveActivityContent, language: String, at time: Date)
         -> (bytes: Data, label: String)? {
         guard (slot == "contribution" && content.currentContribution(at: time) != nil)
                 || (slot == "now_playing" && content.currentPlayback(at: time) != nil),
-              frameID == content.directFrameID, binding == content.bindingID, generation == content.generation,
-              sequence == content.sequence, let entry = entries[slot],
+              matches(content), let entry = entries[slot],
               content.directRenderDeadlines?.isCurrent(.artwork(entry.assetID)) == true,
               let utcExpiry = DJConnectHistoryEntry.date(entry.expiresAt), time < utcExpiry,
               (1...DirectRichOriginalArtwork.maximumBytes).contains(entry.bytes.count),

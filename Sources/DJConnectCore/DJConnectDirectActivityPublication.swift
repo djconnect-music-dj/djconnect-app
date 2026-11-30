@@ -18,9 +18,8 @@ import Foundation
     }
 
     public func stageArtwork() throws {
-        guard isCurrent, let defaults = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier)
-        else { throw CancellationError() }
-        try images.store(in: defaults)
+        guard isCurrent else { throw CancellationError() }
+        try images.store()
     }
 }
 

@@ -357,8 +357,7 @@ private func currentDirectActivityArtwork(_ snapshot: DJConnectSessionSurfaceSna
     -> (DJConnectDirectActivityArtworkCache, DJConnectPassiveActivityContent)? {
     guard !privateSurfaceFieldsSuppressed, snapshot.isCurrent(at: now), let rich = snapshot.rich,
           rich.directFrameID != nil, rich.isCurrent(at: now),
-          let defaults = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
-          let cache = DJConnectDirectActivityArtworkCache.load(for: rich, from: defaults) else { return nil }
+          let cache = DJConnectDirectActivityArtworkCache.load(for: rich) else { return nil }
     return (cache, rich)
 }
 private func activityCacheMatches(_ cache: DJConnectPassiveSurfaceCache, observation rich: DJConnectPassiveActivityContent) -> Bool {

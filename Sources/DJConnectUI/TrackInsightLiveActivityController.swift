@@ -82,9 +82,8 @@ enum DJConnectSessionSurfaceActivityController {
     }
     private static func withdrawPush(_ activity: Activity<DJConnectSessionLiveActivityAttributes>, target: NativeTarget?) {
         if let target { nativeTargets.retire(target, id: activity.id) }
-        if let content = activity.content.state.rich,
-           let defaults = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) {
-            DJConnectDirectActivityArtworkCache.withdraw(for: content, from: defaults)
+        if let content = activity.content.state.rich {
+            DJConnectDirectActivityArtworkCache.withdraw(for: content)
         }
         nativePushChanged?(nil, activity.id) // The model fences removal by exact native activity ID.
         tokenObservers.removeValue(forKey: activity.id)?.cancel()
