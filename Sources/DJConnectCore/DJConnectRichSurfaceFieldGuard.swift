@@ -20,7 +20,7 @@ public extension DJConnectPassiveSession {
 /// a newly encountered remote state or cold-process restoration.
 public extension DJConnectPassiveActivityContent {
     func currentContribution(at now: Date, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> DJConnectPassiveSession.Contribution? {
-        guard let contribution, contribution.isCurrent(at: now),
+        guard directRenderDeadlines?.isCurrent(.contribution) != false, let contribution, contribution.isCurrent(at: now),
               fieldIsCurrent(until: contribution.expires_at, at: now, uptime: uptime) else { return nil }
         if directLocalVersion != nil || researchAttribution != nil {
             guard directLocalVersion == 2 else { return nil }
@@ -36,13 +36,15 @@ public extension DJConnectPassiveActivityContent {
         return researchAttribution
     }
     func currentPlayback(at now: Date, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> DJConnectPassiveSession.NowPlaying? {
-        guard let nowPlaying, nowPlaying.isCurrent(at: now),
+        guard directRenderDeadlines?.isCurrent(.nowPlaying) != false, let nowPlaying, nowPlaying.isCurrent(at: now),
               fieldIsCurrent(until: nowPlaying.expires_at, at: now, uptime: uptime) else { return nil }
         return nowPlaying
     }
     private func fieldIsCurrent(until expiry: String, at now: Date, uptime: TimeInterval) -> Bool {
-        guard isCurrent(at: now, uptime: uptime), receivedUptime.isFinite, uptime.isFinite,
+        guard isCurrent(at: now, uptime: uptime),
               let end = DJConnectHistoryEntry.date(expiry) else { return false }
+        if directRenderDeadlines != nil { return now < end }
+        guard receivedUptime.isFinite, uptime.isFinite else { return false }
         return uptime - receivedUptime < end.timeIntervalSince(receivedAt)
     }
 }

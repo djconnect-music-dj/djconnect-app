@@ -382,3 +382,29 @@ import DJConnectUI
     try DJConnectWatchWidgetPushToken.replace(nil, in: defaults)
     #expect(DJConnectWatchWidgetPushToken.load(from: defaults) == nil)
 }
+
+@Test func watchWidgetOnlyRenewsTheExactExplicitChoiceAfterWithdrawalIsRevoked() throws {
+    typealias Choice = DJConnectWatchWidgetConsent.PushChoice
+    let withdrawal = Choice(pairing: "watch-pairing", enabled: false)
+    let explicitEnable = Choice(pairing: withdrawal.pairing, enabled: true, followsWithdrawal: withdrawal.operationID)
+    let restored = try JSONDecoder().decode(Choice.self, from: JSONEncoder().encode(explicitEnable))
+    let replacement = try #require(restored.renewal(afterRevokedWithdrawal: withdrawal, displayEnabled: true))
+    #expect(replacement.operationID == explicitEnable.operationID)
+    #expect(replacement.expectedRevision == 0)
+    #expect(replacement.firstKeyRenewalOperationID == explicitEnable.operationID)
+    var confirmed = replacement
+    confirmed.confirmed = true
+    #expect(confirmed.firstKeyRenewalOperationID == explicitEnable.operationID)
+    #expect(confirmed.renewal(afterRevokedWithdrawal: withdrawal, displayEnabled: true) == nil)
+    #expect(restored.renewal(afterRevokedWithdrawal: withdrawal, displayEnabled: false) == nil)
+    #expect(restored.renewal(afterRevokedWithdrawal: .init(pairing: withdrawal.pairing, enabled: false),
+                            displayEnabled: true) == nil)
+    #expect(restored.renewal(afterRevokedWithdrawal: .init(pairing: "previous-pairing", enabled: false,
+                            operationID: withdrawal.operationID), displayEnabled: true) == nil)
+    let passive = Choice(pairing: withdrawal.pairing, enabled: true, expectedRevision: 0)
+    #expect(passive.firstKeyRenewalOperationID == nil)
+    #expect(passive.renewal(afterRevokedWithdrawal: withdrawal, displayEnabled: true) == nil)
+    let legacy = Choice(pairing: withdrawal.pairing, enabled: true)
+    let restoredLegacy = try JSONDecoder().decode(Choice.self, from: JSONEncoder().encode(legacy))
+    #expect(restoredLegacy.renewal(afterRevokedWithdrawal: withdrawal, displayEnabled: true) == nil)
+}

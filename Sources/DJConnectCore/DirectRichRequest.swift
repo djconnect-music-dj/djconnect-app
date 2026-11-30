@@ -4,7 +4,13 @@ import Foundation
 /// An accepted request is only an intention; it grants no source/native rights.
 struct DirectRichRequest: Sendable {
     enum Operation: String, CaseIterable, Sendable { case authorize, read, asset, status, withdraw }
+    enum Profile: String, Sendable {
+        case original = "djconnect-direct-rich-v1"
+        case activity = "djconnect-direct-rich-activity-v1"
+        var version: Int64 { self == .activity ? 2 : 1 }
+    }
     let operation: Operation
+    let profile: Profile
     let body: Data
     let sha256: String
     let fields: [String: DirectRichWireJSON]
@@ -13,14 +19,22 @@ struct DirectRichRequest: Sendable {
         let node = try DirectRichWireJSON.parse(originalBody, maximumBytes: 8192)
         guard let fields = node.object else { throw DJConnectError.invalidResponse }
         let identity: Set<String> = ["contract_version", "device_id", "client_type", "session_id", "surface", "operation_id"]
-        let expected: Set<String>
+        var expected: Set<String>
         switch operation {
         case .authorize: expected = identity.union(["enabled", "os_snapshot_cache", "locked_display"])
         case .status, .withdraw: expected = identity
         case .read: expected = ["contract_version", "purpose_id"]
         case .asset: expected = ["contract_version", "purpose_id", "frame_id", "asset_id"]
         }
-        guard Set(fields.keys) == expected, fields["contract_version"] == .integer(1) else { throw DJConnectError.invalidResponse }
+        let profile: Profile
+        if fields["contract_version"] == .integer(2), fields["profile_id"] == .string(Profile.activity.rawValue),
+           [.authorize, .read, .asset].contains(operation) {
+            profile = .activity
+            expected.insert("profile_id")
+        } else if fields["contract_version"] == .integer(1) {
+            profile = .original
+        } else { throw DJConnectError.invalidResponse }
+        guard Set(fields.keys) == expected else { throw DJConnectError.invalidResponse }
         switch operation {
         case .authorize, .status, .withdraw:
             guard let device = fields["device_id"]?.string,
@@ -30,6 +44,7 @@ struct DirectRichRequest: Sendable {
                   let session = fields["session_id"]?.string, Self.matches(session, "[A-Za-z0-9_-]{1,128}"),
                   let surface = fields["surface"]?.string, ["widget", "live_activity"].contains(surface),
                   surface != "live_activity" || client == "ios",
+                  profile != .activity || (surface == "live_activity" && client == "ios" && fields["locked_display"] == .bool(true)),
                   Self.isUUID(fields["operation_id"]?.string) else { throw DJConnectError.invalidResponse }
             if operation == .authorize {
                 for key in ["enabled", "os_snapshot_cache", "locked_display"] {
@@ -43,8 +58,15 @@ struct DirectRichRequest: Sendable {
                       Self.matches(fields["asset_id"]?.string, "[A-Za-z0-9_-]{32}") else { throw DJConnectError.invalidResponse }
             }
         }
-        self.operation = operation; self.fields = fields
+        self.operation = operation; self.profile = profile; self.fields = fields
         body = try node.canonicalData(); sha256 = try node.digest()
+    }
+
+    init(operation: Operation, profile: Profile, fields: [String: DirectRichWireJSON]) throws {
+        var body = fields
+        body["contract_version"] = .integer(profile.version)
+        if profile == .activity { body["profile_id"] = .string(profile.rawValue) }
+        try self.init(operation: operation, originalBody: DirectRichWireJSON.object(body).canonicalData())
     }
 
     static func matches(_ string: String?, _ pattern: String) -> Bool {
