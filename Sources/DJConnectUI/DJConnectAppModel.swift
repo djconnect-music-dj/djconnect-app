@@ -13497,7 +13497,8 @@ public final class DJConnectAppModel: ObservableObject {
 
     private func acceptWidgetRegistrationRevocation(for intent: WidgetConsentIntent, retiredEpoch: String?) {
         guard retiredEpoch != nil || (intent.expectedConsentEpoch == nil && intent.confirmedConsentEpoch == nil) else { return }
-        let renewal = queuedWidgetEnableIntent?.renewal(afterRevocationOf: intent,
+        let queued = queuedWidgetEnableIntent?.canBindConsentEpoch == true ? queuedWidgetEnableIntent : nil
+        let renewal = queued?.renewal(afterRevocationOf: intent,
             widgetIsEnabled: updatesPlacedWidgets, retiredEpoch: retiredEpoch)
         deactivateWidgetToggle(pairing: intent.pairing, revoked: true, retiredEpoch: retiredEpoch, renewal: renewal)
     }
@@ -13580,6 +13581,9 @@ public final class DJConnectAppModel: ObservableObject {
                 && self.sessionHistory.responseEpoch == ownerEpoch && self.sessionHistory.authorizedProfileID == profileID
                 && self.widgetConsentIntent?.operationID == intent.operationID
         }
+        let actionable: @MainActor @Sendable () -> Bool = { [weak self] in
+            current() && self?.widgetConsentIntent?.consentEpochSuperseded != true
+        }
         do {
             let client = try await withHomeAssistantClient(allowsOperationReplay: false, notifiesTransportFailure: false) { $0 }
             guard current() else { return }
@@ -13629,7 +13633,7 @@ public final class DJConnectAppModel: ObservableObject {
                 guard let expected = pending.expectedRevision, let epoch = pending.expectedConsentEpoch else { return }
                 do {
                     latest = try await client.confirmWidgetPushConsentEpoch(enabled: pending.enabled, operationID: pending.operationID,
-                        expectedRevision: expected, expectedEpoch: epoch, renewingRetiredEpoch: renewing, isCurrent: current)
+                        expectedRevision: expected, expectedEpoch: epoch, renewingRetiredEpoch: renewing, isCurrent: actionable)
                 } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
                     guard current() else { return }
                     // A lost renewal reply can only be replayed against the
@@ -13653,7 +13657,7 @@ public final class DJConnectAppModel: ObservableObject {
                     return
                 }
             }
-            guard current(), let expected = pending.expectedRevision, let confirmedEpoch = latest.epoch else { return }
+            guard actionable(), let expected = pending.expectedRevision, let confirmedEpoch = latest.epoch else { return }
             guard latest.revision == expected + 1, latest.enabled == pending.enabled else {
                 invalidateWidgetConsentEffect()
                 if pending.enabled, pending.confirmed, !latest.enabled, latest.revision > expected {
