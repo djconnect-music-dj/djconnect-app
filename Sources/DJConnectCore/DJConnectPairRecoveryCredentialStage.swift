@@ -65,6 +65,73 @@ actor DJConnectPairRecoveryCredentialStage {
         }
     }
 
+    struct OwnerConfirmation: Codable, Sendable {
+        let contract_version: Int
+        let operation_id: String
+        let original_generation: String
+        let binding_digest: String
+        let challenge: String
+
+        var scope: Scope? {
+            guard contract_version == 1,
+                  let operation = UUID(uuidString: operation_id), operation.uuidString.lowercased() == operation_id,
+                  let generation = UUID(uuidString: original_generation), generation.uuidString.lowercased() == original_generation,
+                  challenge.utf8.count == 43
+            else { return nil }
+            let standard = challenge.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            guard let bytes = Data(base64Encoded: standard + "="), bytes.count == 32,
+                  bytes.base64EncodedString() == standard + "=",
+                  !challenge.contains("+"), !challenge.contains("/")
+            else { return nil }
+            let scope = Scope(operationID: operation, originalGeneration: generation, bindingDigest: binding_digest)
+            return scope.isValid ? scope : nil
+        }
+    }
+
+    struct StagedReply: Decodable {
+        let contract_version: Int
+        let operation_id: String
+        let original_generation: String
+        let binding_digest: String
+        let state: String
+        let replacement_generation: String
+        let credential: String
+    }
+
+    struct CommitRequest: Encodable {
+        let contract_version = 1
+        let operation_id: String
+        let original_generation: String
+        let binding_digest: String
+        let replacement_generation: String
+        let credential_sha256: String
+
+        init(scope: Scope, generation: UUID, credential: String) {
+            let request = StatusRequest(scope: scope)
+            operation_id = request.operation_id
+            original_generation = request.original_generation
+            binding_digest = request.binding_digest
+            replacement_generation = generation.uuidString.lowercased()
+            credential_sha256 = DJConnectPairRecoveryCredentialStage.digest(credential)
+        }
+    }
+
+    func stagePreparedReply(_ data: Data, for scope: Scope) throws -> Status {
+        let expected = StatusRequest(scope: scope)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys) == ["contract_version", "operation_id", "original_generation", "binding_digest",
+                                   "state", "replacement_generation", "credential"]
+        else { throw Failure.unavailable }
+        let reply = try JSONDecoder().decode(StagedReply.self, from: data)
+        guard reply.contract_version == 1, reply.state == "staged",
+              reply.operation_id == expected.operation_id, reply.original_generation == expected.original_generation,
+              reply.binding_digest == expected.binding_digest,
+              let generation = UUID(uuidString: reply.replacement_generation),
+              generation.uuidString.lowercased() == reply.replacement_generation
+        else { throw Failure.unavailable }
+        return try stage(reply.credential, for: scope, proposedGeneration: generation)
+    }
+
     static func decodeCommittedStatus(_ data: Data, for scope: Scope) throws -> VerifiedCommit {
         struct Reply: Decodable {
             let contract_version: Int
@@ -97,6 +164,7 @@ actor DJConnectPairRecoveryCredentialStage {
         let version: Int
         let scope: Scope
         var credential: String?
+        let proposedGeneration: UUID
         var replacementGeneration: UUID?
         var activatedCredentialSHA256: String?
 
@@ -120,16 +188,18 @@ actor DJConnectPairRecoveryCredentialStage {
 
     /// An exact replay reads protected state. Uncertain writes do not return a
     /// receipt. A different operation or credential cannot replace this item.
-    func stage(_ credential: String, for scope: Scope) throws -> Status {
-        guard scope.isValid, Self.isCredential(credential) else { throw Failure.invalidData }
+    func stage(_ credential: String, for scope: Scope, proposedGeneration: UUID) throws -> Status {
+        guard scope.isValid, Self.isCredential(credential),
+              Scope.isGeneration(proposedGeneration), proposedGeneration != scope.originalGeneration
+        else { throw Failure.invalidData }
         if let current = try read() {
-            guard current.scope == scope,
+            guard current.scope == scope, current.proposedGeneration == proposedGeneration,
                   current.credential == credential || current.activatedCredentialSHA256 == Self.digest(credential) else {
                 throw Failure.differentOperation
             }
             return current.status
         }
-        let envelope = Envelope(version: 1, scope: scope, credential: credential)
+        let envelope = Envelope(version: 1, scope: scope, credential: credential, proposedGeneration: proposedGeneration)
         try persist(envelope)
         return envelope.status
     }
@@ -145,7 +215,7 @@ actor DJConnectPairRecoveryCredentialStage {
     /// credential is changed or returned to the caller.
     func confirmPersistedCommit(
         for scope: Scope,
-        verifyOriginal: @Sendable (Scope, String) async throws -> VerifiedCommit
+        verifyOriginal: @Sendable (Scope, UUID, String) async throws -> VerifiedCommit
     ) async throws -> Status {
         guard scope.isValid else { throw Failure.invalidData }
         guard let original = try read(), original.scope == scope else {
@@ -154,13 +224,12 @@ actor DJConnectPairRecoveryCredentialStage {
         guard original.replacementGeneration == nil, let credential = original.credential
         else { return original.status }
         try Task.checkCancellation()
-        let verified = try await verifyOriginal(scope, credential)
+        let verified = try await verifyOriginal(scope, original.proposedGeneration, credential)
         try Task.checkCancellation()
         guard let current = try read(), current.scope == scope,
               current.credential == credential || current.activatedCredentialSHA256 == Self.digest(credential),
               verified.scope == scope,
-              verified.replacementGeneration != scope.originalGeneration,
-              Scope.isGeneration(verified.replacementGeneration),
+              verified.replacementGeneration == current.proposedGeneration,
               verified.credentialSHA256 == Self.digest(credential) else {
             throw Failure.unavailable
         }
@@ -211,7 +280,9 @@ actor DJConnectPairRecoveryCredentialStage {
         guard let bytes = try storage.read() else { return nil }
         guard bytes.count <= Self.maximumBytes,
               let envelope = try? JSONDecoder().decode(Envelope.self, from: bytes),
-              envelope.version == 1, envelope.scope.isValid else { throw Failure.invalidData }
+              envelope.version == 1, envelope.scope.isValid,
+              Scope.isGeneration(envelope.proposedGeneration),
+              envelope.proposedGeneration != envelope.scope.originalGeneration else { throw Failure.invalidData }
         if let credential = envelope.credential {
             guard Self.isCredential(credential), envelope.activatedCredentialSHA256 == nil
             else { throw Failure.invalidData }
@@ -221,7 +292,7 @@ actor DJConnectPairRecoveryCredentialStage {
             else { throw Failure.invalidData }
         }
         if let generation = envelope.replacementGeneration {
-            guard Scope.isGeneration(generation), generation != envelope.scope.originalGeneration
+            guard generation == envelope.proposedGeneration
             else { throw Failure.invalidData }
         }
         return envelope

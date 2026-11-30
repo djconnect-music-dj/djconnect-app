@@ -54,16 +54,16 @@ import Testing
         let stage = Stage(storage: storage)
         storage.loseNextReply()
         await #expect(throws: Storage.Failure.lostWriteReply) {
-            _ = try await stage.stage(Self.staged, for: Self.scope)
+            _ = try await stage.stage(Self.staged, for: Self.scope, proposedGeneration: Self.replacement)
         }
 
         let reopened = Stage(storage: storage)
-        #expect(try await reopened.stage(Self.staged, for: Self.scope) == .staged)
+        #expect(try await reopened.stage(Self.staged, for: Self.scope, proposedGeneration: Self.replacement) == .staged)
         await #expect(throws: Stage.Failure.differentOperation) {
-            _ = try await reopened.stage(Self.staged, for: Self.other)
+            _ = try await reopened.stage(Self.staged, for: Self.other, proposedGeneration: Self.replacement)
         }
         await #expect(throws: Stage.Failure.differentOperation) {
-            _ = try await reopened.stage("synthetic-other-candidate", for: Self.scope)
+            _ = try await reopened.stage("synthetic-other-candidate", for: Self.scope, proposedGeneration: Self.replacement)
         }
         #expect(try existing.loadToken() == "synthetic-original-pair")
     }
@@ -71,9 +71,9 @@ import Testing
     @Test func unavailableCommitRetainsStageAndOnlyExactReadbackChangesMetadata() async throws {
         let storage = Storage()
         let stage = Stage(storage: storage)
-        #expect(try await stage.stage(Self.staged, for: Self.scope) == .staged)
+        #expect(try await stage.stage(Self.staged, for: Self.scope, proposedGeneration: Self.replacement) == .staged)
         await #expect(throws: Stage.Failure.unavailable) {
-            _ = try await stage.confirmPersistedCommit(for: Self.scope) { _, _ in
+            _ = try await stage.confirmPersistedCommit(for: Self.scope) { _, _, _ in
                 throw Stage.Failure.unavailable
             }
         }
@@ -84,14 +84,14 @@ import Testing
             Self.receipt(credential: "synthetic-wrong-credential")
         ] {
             await #expect(throws: Stage.Failure.unavailable) {
-                _ = try await reopened.confirmPersistedCommit(for: Self.scope) { _, _ in invalid }
+                _ = try await reopened.confirmPersistedCommit(for: Self.scope) { _, _, _ in invalid }
             }
         }
         #expect(try await reopened.status(for: Self.scope) == .staged)
 
         storage.loseNextReply()
         await #expect(throws: Storage.Failure.lostWriteReply) {
-            _ = try await reopened.confirmPersistedCommit(for: Self.scope) { _, _ in Self.receipt() }
+            _ = try await reopened.confirmPersistedCommit(for: Self.scope) { _, _, _ in Self.receipt() }
         }
         let reconciled = Stage(storage: storage)
         #expect(try await reconciled.status(for: Self.scope) == .confirmed(replacementGeneration: Self.replacement))
@@ -102,13 +102,13 @@ import Testing
         let stage = Stage(storage: storage)
         let active = DJConnectInMemoryTokenStore(token: "synthetic-original-pair")
 
-        #expect(try await stage.stage(Self.staged, for: Self.scope) == .staged)
+        #expect(try await stage.stage(Self.staged, for: Self.scope, proposedGeneration: Self.replacement) == .staged)
         await #expect(throws: Stage.Failure.unavailable) {
             _ = try await stage.activate(for: Self.scope) { _, _, _ in
                 Issue.record("An unconfirmed value must never reach the active store")
             }
         }
-        _ = try await stage.confirmPersistedCommit(for: Self.scope) { _, _ in Self.receipt() }
+        _ = try await stage.confirmPersistedCommit(for: Self.scope) { _, _, _ in Self.receipt() }
 
         await #expect(throws: Stage.Failure.differentOperation) {
             _ = try await stage.activate(for: Self.other) { _, _, _ in
@@ -139,7 +139,7 @@ import Testing
         #expect(try await reopened.activate(for: Self.scope) { _, _, _ in
             Issue.record("A completed activation must not write again")
         } == activated)
-        #expect(try await reopened.stage(Self.staged, for: Self.scope) == activated)
+        #expect(try await reopened.stage(Self.staged, for: Self.scope, proposedGeneration: Self.replacement) == activated)
         #expect(try active.loadToken() == Self.staged)
         let storedData = try #require(try storage.read())
         #expect(!String(decoding: storedData, as: UTF8.self).contains(Self.staged))
@@ -170,6 +170,41 @@ import Testing
         receipt["unexpected"] = true
         #expect(throws: Stage.Failure.unavailable) {
             _ = try Stage.decodeCommittedStatus(JSONSerialization.data(withJSONObject: receipt), for: Self.scope)
+        }
+    }
+
+    @Test func ownerConfirmationStagesOnlyTheChosenReplacementGeneration() async throws {
+        let stage = Stage(storage: Storage())
+        let request = Stage.StatusRequest(scope: Self.scope)
+        let confirmation = Stage.OwnerConfirmation(
+            contract_version: 1,
+            operation_id: request.operation_id,
+            original_generation: request.original_generation,
+            binding_digest: request.binding_digest,
+            challenge: String(repeating: "A", count: 43)
+        )
+        #expect(confirmation.scope == Self.scope)
+        var reply: [String: Any] = [
+            "contract_version": 1,
+            "operation_id": request.operation_id,
+            "original_generation": request.original_generation,
+            "binding_digest": request.binding_digest,
+            "state": "staged",
+            "replacement_generation": Self.replacement.uuidString.lowercased(),
+            "credential": Self.staged
+        ]
+        #expect(try await stage.stagePreparedReply(JSONSerialization.data(withJSONObject: reply), for: Self.scope) == .staged)
+        reply["replacement_generation"] = Self.other.operationID.uuidString.lowercased()
+        await #expect(throws: Stage.Failure.differentOperation) {
+            _ = try await stage.stagePreparedReply(JSONSerialization.data(withJSONObject: reply), for: Self.scope)
+        }
+        await #expect(throws: Stage.Failure.unavailable) {
+            _ = try await stage.confirmPersistedCommit(for: Self.scope) { scope, generation, credential in
+                #expect(scope == Self.scope)
+                #expect(generation == Self.replacement)
+                #expect(credential == Self.staged)
+                return Self.receipt(generation: Self.other.operationID)
+            }
         }
     }
 
