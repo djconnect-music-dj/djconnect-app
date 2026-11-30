@@ -93,7 +93,25 @@ def signed_tree_sha256(app):
     return digest.hexdigest()
 
 
-def build_receipt(metadata, info, entitlements, tree_sha256):
+def signed_launch_pins(app, info):
+    """Read the same two bounded regular files checked by Apple ActualHost."""
+    executable = info.get("CFBundleExecutable")
+    require(valid(r"[A-Za-z0-9_-]+", executable))
+
+    def digest(path, maximum):
+        st = path.lstat()
+        require(stat.S_ISREG(st.st_mode) and 0 < st.st_size <= maximum)
+        return file_entry(path, st)["sha256"]
+
+    return (
+        digest(app / "embedded.mobileprovision", 1_048_576),
+        digest(app / executable, 134_217_728),
+    )
+
+
+def build_receipt(
+    metadata, info, entitlements, tree_sha256, profile_sha256, executable_sha256
+):
     require(metadata.get("repository") == REPOSITORY)
     manifest_id = metadata.get("manifest_id", "")
     manifest = MANIFEST.fullmatch(manifest_id) if isinstance(manifest_id, str) else None
@@ -127,6 +145,10 @@ def build_receipt(metadata, info, entitlements, tree_sha256):
         and valid("[0-9a-f]{64}", metadata.get("artifact_sha256"))
     )
 
+    require(
+        valid("[0-9a-f]{64}", profile_sha256)
+        and valid("[0-9a-f]{64}", executable_sha256)
+    )
     payload = {
         key: metadata[key]
         for key in (
@@ -148,6 +170,8 @@ def build_receipt(metadata, info, entitlements, tree_sha256):
         signed_bundle_build=build,
         signed_artifact_digest_format=TREE_FORMAT,
         signed_artifact_sha256=tree_sha256,
+        signed_provisioning_profile_sha256=profile_sha256,
+        signed_executable_sha256=executable_sha256,
         aps_environment_entitlement=aps,
         apns_environment="sandbox",
         app_attest_environment_entitlement=app_attest,
@@ -197,7 +221,11 @@ def main():
         }
         info, entitlements = read_signed_host(args.app)
         receipt = build_receipt(
-            metadata, info, entitlements, signed_tree_sha256(args.app)
+            metadata,
+            info,
+            entitlements,
+            signed_tree_sha256(args.app),
+            *signed_launch_pins(args.app, info),
         )
         with args.receipt.open("xb") as output:
             output.write(canonical(receipt) + b"\n")

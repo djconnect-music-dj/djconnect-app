@@ -27,6 +27,7 @@ METADATA = {
 }
 INFO = {
     "CFBundleIdentifier": receipt.BUNDLE_ID,
+    "CFBundleExecutable": "DJConnect",
     "CFBundleVersion": "40561",
     "CFBundleShortVersionString": "4.1.0",
     "DJConnectInternalAPNSEnvironment": "development",
@@ -40,9 +41,16 @@ ENTITLEMENTS = {
 
 class SignedIPhoneHostReceiptTests(unittest.TestCase):
     def test_exact_projection_and_stable_canonical_checksum(self):
-        first = receipt.build_receipt(METADATA, INFO, ENTITLEMENTS, "4" * 64)
+        first = receipt.build_receipt(
+            METADATA, INFO, ENTITLEMENTS, "4" * 64, "5" * 64, "6" * 64
+        )
         second = receipt.build_receipt(
-            dict(reversed(tuple(METADATA.items()))), INFO, ENTITLEMENTS, "4" * 64
+            dict(reversed(tuple(METADATA.items()))),
+            INFO,
+            ENTITLEMENTS,
+            "4" * 64,
+            "5" * 64,
+            "6" * 64,
         )
         self.assertEqual(first, second)
         payload = first["payload"]
@@ -64,6 +72,8 @@ class SignedIPhoneHostReceiptTests(unittest.TestCase):
                 "signed_bundle_build": "40561",
                 "signed_artifact_digest_format": receipt.TREE_FORMAT,
                 "signed_artifact_sha256": "4" * 64,
+                "signed_provisioning_profile_sha256": "5" * 64,
+                "signed_executable_sha256": "6" * 64,
                 "aps_environment_entitlement": "development",
                 "apns_environment": "sandbox",
                 "app_attest_environment_entitlement": "development",
@@ -108,7 +118,9 @@ class SignedIPhoneHostReceiptTests(unittest.TestCase):
                 self.subTest(info=info, entitlements=entitlements),
                 self.assertRaises(receipt.InvalidReceipt),
             ):
-                receipt.build_receipt(metadata, info, entitlements, "4" * 64)
+                receipt.build_receipt(
+                    metadata, info, entitlements, "4" * 64, "5" * 64, "6" * 64
+                )
 
     def test_tree_is_location_independent_but_seals_bytes_links_and_mode(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -157,3 +169,31 @@ class SignedIPhoneHostReceiptTests(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     receipt.read_signed_host(app)
                 run.assert_called_once()
+
+    def test_launch_pins_are_the_separately_bounded_signed_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary)
+            profile = app / "embedded.mobileprovision"
+            profile.write_bytes(b"synthetic-profile")
+            executable = app / "DJConnect"
+            executable.write_bytes(b"synthetic-signed-executable")
+            pins = receipt.signed_launch_pins(app, INFO)
+            self.assertEqual(
+                pins,
+                (
+                    hashlib.sha256(profile.read_bytes()).hexdigest(),
+                    hashlib.sha256(executable.read_bytes()).hexdigest(),
+                ),
+            )
+            with self.assertRaises(receipt.InvalidReceipt):
+                receipt.signed_launch_pins(
+                    app, {**INFO, "CFBundleExecutable": "../DJConnect"}
+                )
+            executable.unlink()
+            executable.symlink_to(profile.name)
+            with self.assertRaises(receipt.InvalidReceipt):
+                receipt.signed_launch_pins(app, INFO)
+            executable.unlink()
+            executable.touch()
+            with self.assertRaises(receipt.InvalidReceipt):
+                receipt.signed_launch_pins(app, INFO)
