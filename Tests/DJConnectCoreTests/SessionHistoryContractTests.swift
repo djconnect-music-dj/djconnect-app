@@ -1737,14 +1737,20 @@ func conversationQuestionReviewRejectsCapturedStaleScopeWithoutSending(_ change:
     defer { defaults.removePersistentDomain(forName: name) }
     let model = DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-fixture-token"),
         urlSession: fixture.session(), homeAssistantWebSocketAuth: DJConnectHomeAssistantWebSocketAuth { nil }, startBackgroundTasks: false)
+    func waitForUnavailableLiveRoute() async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (!model.djSessionLiveUnavailable || model.djSessionIsRecovering), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
     await model.refreshActiveDJSession()
     let sessionID = try #require(model.activeDJSession?.id)
-    try await Task.sleep(for: .milliseconds(200))
+    try await waitForUnavailableLiveRoute()
     #expect(model.activeDJSession?.id == sessionID)
     #expect(model.djSessionLiveUnavailable && !model.djSessionIsRecovering)
     #expect(model.activeDJSession?.broadcast.nativeDelivery == nil)
     await model.retryDJSessionConnection()
-    try await Task.sleep(for: .milliseconds(200))
+    try await waitForUnavailableLiveRoute()
     #expect(model.activeDJSession?.id == sessionID && model.djSessionLiveUnavailable && !model.djSessionIsRecovering)
     #expect(fixture.requests.filter { $0.url!.path.hasSuffix("/active") }.count == 2)
     #expect(fixture.requests.allSatisfy { !$0.url!.path.hasSuffix("/start") && !$0.url!.path.hasSuffix("/end") })
