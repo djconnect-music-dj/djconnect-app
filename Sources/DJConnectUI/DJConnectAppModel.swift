@@ -13909,7 +13909,11 @@ public final class DJConnectAppModel: ObservableObject {
             var surfaces: Set<DJConnectPassiveSurface> = []
             #if os(iOS) && canImport(ActivityKit)
             if isCurrentNativePushInventory(inventoryAttempt, role: .liveActivityUpdate),
-               context.activityUpdatesEnabled, ActivityAuthorizationInfo().areActivitiesEnabled {
+               context.activityUpdatesEnabled {
+                guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+                    setNativePushAllowed(false, for: .liveActivityUpdate)
+                    return
+                }
                 surfaces.insert(.liveActivity)
                 if let native = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: sessionSurfaceIdentity) {
                     observeActivityPushToken(native, binding: settings.binding, session: sessionID)
