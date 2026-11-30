@@ -76,9 +76,17 @@ jobs:
               test "$TARGET_DEVICE" = ipad-mini
               manifest_file=PLATFORM_4_1_APPLE_40561_IPAD_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40562-ipad-mini)
+              test "$TARGET_DEVICE" = ipad-mini
+              manifest_file=PLATFORM_4_1_APPLE_40562_IPAD_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40561-ipad-pro)
               test "$TARGET_DEVICE" = ipad
               manifest_file=PLATFORM_4_1_APPLE_40561_IPAD_PRO_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40562-ipad-pro)
+              test "$TARGET_DEVICE" = ipad
+              manifest_file=PLATFORM_4_1_APPLE_40562_IPAD_PRO_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40555-iphone-ipads) manifest_file=PLATFORM_4_1_APPLE_40555_IPHONE_IPADS_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40556-private-devices) manifest_file=PLATFORM_4_1_APPLE_40556_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
@@ -99,6 +107,7 @@ jobs:
           test -n "$expected_version" && test -n "$expected_build"
           case "$MANIFEST_ID" in
             release-apple-internal-4.1.0-40561-ipad-mini|release-apple-internal-4.1.0-40561-ipad-pro) test "$expected_build" = 40561 ;;
+            release-apple-internal-4.1.0-40562-ipad-mini|release-apple-internal-4.1.0-40562-ipad-pro) test "$expected_build" = 40562 ;;
           esac
           jq -e --arg artifact "$ARTIFACT_ID" --arg checksum "$ARTIFACT_SHA256" --arg target "$TARGET_DEVICE" '.artifact_bindings[] | select(.target == "apple_private_device" and .target_device == $target and .artifact_id == $artifact and .artifact_sha256 == $checksum and .signing == "local_developer_provisioning_required" and (has("paired_watch_validation") | not))' "$manifest" >/dev/null
           xcrun devicectl device info apps --device "$IPAD_UDID" --bundle-id dev.djconnect.ios --json-output ipad-apps.json
