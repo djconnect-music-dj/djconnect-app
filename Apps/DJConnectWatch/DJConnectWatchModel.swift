@@ -1478,7 +1478,16 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             }
             return before
         }
-        guard pending.canBindConsentEpoch == true else { return nil }
+        guard pending.canBindConsentEpoch == true else {
+            if !pending.enabled, let epoch = before?.epoch, var requested = watchWidgetPushChoice,
+               requested.pairing == pending.pairing, requested.followsWithdrawal == pending.operationID,
+               requested.canBindConsentEpoch == true {
+                requested.expectedConsentEpoch = epoch
+                watchWidgetPushChoice = requested
+                watchWidgetPushWithdrawal = nil
+            }
+            return nil
+        }
         if let before, !renewing {
             guard let epoch = before.epoch else { return nil }
             if let expectedEpoch = pending.expectedConsentEpoch, expectedEpoch != epoch {
