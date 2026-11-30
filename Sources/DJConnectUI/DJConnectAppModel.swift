@@ -9192,10 +9192,12 @@ public final class DJConnectAppModel: ObservableObject {
         profileDJSettingsServices(readIsCurrent: { true })
     }
 
-    private func profileDJSettingsServices(readIsCurrent: @escaping () -> Bool) -> ProfileDJSettingsModel.Services {
+    private func profileDJSettingsServices(readIsCurrent: @escaping @MainActor @Sendable () -> Bool) -> ProfileDJSettingsModel.Services {
         .init(read: { [weak self] in
             guard let self, readIsCurrent() else { throw CancellationError() }
-            let response = try await self.withHomeAssistantClient { try await $0.profileDJSettings() }
+            let response = try await self.withHomeAssistantClient(resultIsCurrent: readIsCurrent) {
+                try await $0.profileDJSettings()
+            }
             // Validate before returning into the settings reducer, not only
             // before follow-up UI/speech work in the caller.
             guard readIsCurrent() else { throw CancellationError() }
@@ -9218,7 +9220,7 @@ public final class DJConnectAppModel: ObservableObject {
         let request = UUID(), owner = profileDJSettingsBoundOwner, context = profileDJSettingsContext
         profileDJSettingsReadID = request
         defer { if profileDJSettingsReadID == request { profileDJSettingsReadID = nil } }
-        let isCurrent = { [weak self] in
+        let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
             return self.profileSettingsReadIsCurrent(request: request, owner: owner, context: context)
         }
@@ -9227,7 +9229,9 @@ public final class DJConnectAppModel: ObservableObject {
         })
         do {
             if !profileDJSettings.negotiated {
-                let capability = try await withHomeAssistantClient { try await $0.activeSessionMoodCapabilities() }
+                let capability = try await withHomeAssistantClient(resultIsCurrent: isCurrent) {
+                    try await $0.activeSessionMoodCapabilities()
+                }
                 guard isCurrent(), capability.sharedSettingsAvailable else { return }
             }
             guard isCurrent(), profileDJSettings.active else { return }
@@ -17542,7 +17546,10 @@ public final class DJConnectAppModel: ObservableObject {
         return urls
     }
 
-    func withHomeAssistantClient<T: Sendable>(allowsOperationReplay: Bool = true, notifiesTransportFailure: Bool = true, _ operation: (DJConnectClient) async throws -> T) async throws -> T {
+    func withHomeAssistantClient<T: Sendable>(allowsOperationReplay: Bool = true, notifiesTransportFailure: Bool = true,
+        resultIsCurrent: @escaping @MainActor @Sendable () -> Bool = { true },
+        _ operation: (DJConnectClient) async throws -> T) async throws -> T {
+        guard resultIsCurrent() else { throw CancellationError() }
         let routes = try homeAssistantClientRoutes()
         let localURL = routes.localURL, remoteURL = routes.remoteURL
         let localFastPath = localURL.flatMap { webSocketFastPathIfLocal($0) }
@@ -17581,22 +17588,31 @@ public final class DJConnectAppModel: ObservableObject {
             },
             modeReporter: { [weak self] mode, baseURL in
                 Task { @MainActor in
+                    guard resultIsCurrent() else { return }
                     self?.recordConnectionMode(mode, baseURL: baseURL)
                 }
             }
         )
         do {
-        return try await transport.perform(allowsOperationReplay: allowsOperationReplay) { client in
-            do {
-                let result = try await operation(client)
-                await updateFastPathDiagnostics(from: client)
-                return result
-            } catch {
-                await updateFastPathDiagnostics(from: client)
-                throw error
+            return try await transport.perform(allowsOperationReplay: allowsOperationReplay) { client in
+                guard resultIsCurrent() else { throw CancellationError() }
+                do {
+                    let result = try await operation(client)
+                    guard resultIsCurrent() else { throw CancellationError() }
+                    await updateFastPathDiagnostics(from: client)
+                    guard resultIsCurrent() else { throw CancellationError() }
+                    return result
+                } catch {
+                    // Stale transport failures must not trigger route fallback or
+                    // mark the current foreground Home Assistant route offline.
+                    guard resultIsCurrent() else { throw CancellationError() }
+                    await updateFastPathDiagnostics(from: client)
+                    guard resultIsCurrent() else { throw CancellationError() }
+                    throw error
+                }
             }
-        }
         } catch let outcome as DJConnectHybridTransportError {
+            guard resultIsCurrent() else { throw CancellationError() }
             if notifiesTransportFailure { userNotice = DJConnectUserNotice(text: localized(key: outcome.localizationKey)) }
             throw outcome
         }
