@@ -48,6 +48,22 @@ class InternalIOSDevelopmentProfileTests(unittest.TestCase):
         wildcard['Entitlements']['application-identifier'] = 'TEAM.dev.djconnect.*'
         self.assertEqual(self.select([('wildcard', wildcard), ('exact', self.profile())]), 'exact')
 
+    def test_watch_widget_needs_its_own_development_apns_profile(self):
+        self.bundle = 'dev.djconnect.ios.watch.complications'
+        unsigned = self.profile(40)
+        production = self.profile(50)
+        production['Entitlements']['aps-environment'] = 'production'
+        wildcard = self.profile(60)
+        wildcard['Entitlements'].update({
+            'application-identifier': 'TEAM.dev.djconnect.ios.watch.*', 'aps-environment': 'development',
+        })
+        candidates = [('unsigned', unsigned), ('production', production), ('wildcard', wildcard)]
+        with self.assertRaisesRegex(ValueError, 'No current development profile'):
+            self.select(candidates)
+        qualified = self.profile(20)
+        qualified['Entitlements']['aps-environment'] = 'development'
+        self.assertEqual(self.select([*candidates, ('qualified', qualified)]), 'qualified')
+
     def test_multiple_wildcard_profiles_remain_ambiguous(self):
         wildcard = self.profile(30)
         wildcard['Entitlements']['application-identifier'] = 'TEAM.dev.djconnect.*'

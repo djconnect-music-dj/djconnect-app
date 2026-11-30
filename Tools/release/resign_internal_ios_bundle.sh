@@ -62,7 +62,7 @@ path.write_bytes(plistlib.dumps(values))
 PYTHON
   fi
   case "$identifier" in
-    dev.djconnect.ios|dev.djconnect.ios.watch)
+    dev.djconnect.ios|dev.djconnect.ios.watch|dev.djconnect.ios.watch.complications)
       apns_environment="$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$entitlements")"
       test "$apns_environment" = development
       # Seal the selected environment into the bundle for iOS and watchOS, where
@@ -74,7 +74,7 @@ PYTHON
   cp "$profile" "$bundle/embedded.mobileprovision"
   /usr/bin/codesign --force --sign "$signing_identity" --entitlements "$entitlements" --timestamp=none --generate-entitlement-der "$bundle"
   case "$identifier" in
-    dev.djconnect.ios|dev.djconnect.ios.watch)
+    dev.djconnect.ios|dev.djconnect.ios.watch|dev.djconnect.ios.watch.complications)
       /usr/bin/codesign -d --entitlements - --xml "$bundle" > "$scratch/signed.plist"
       test "$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$scratch/signed.plist")" = "$apns_environment"
       test "$(/usr/libexec/PlistBuddy -c 'Print :DJConnectInternalAPNSEnvironment' "$bundle/Info.plist")" = "$apns_environment"

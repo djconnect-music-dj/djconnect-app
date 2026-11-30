@@ -1,6 +1,6 @@
 import Foundation
 import CryptoKit
-#if canImport(DeviceCheck) && (os(macOS) || (os(iOS) && !targetEnvironment(simulator)))
+#if canImport(DeviceCheck) && (os(macOS) || ((os(iOS) || os(watchOS)) && !targetEnvironment(simulator)))
 import DeviceCheck
 #endif
 
@@ -616,9 +616,11 @@ public final class DJConnectClient: Sendable {
         installationProof: (@MainActor @Sendable () async throws -> String)? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws {
-        #if canImport(DeviceCheck) && (os(macOS) || (os(iOS) && !targetEnvironment(simulator)))
+        #if canImport(DeviceCheck) && (os(macOS) || ((os(iOS) || os(watchOS)) && !targetEnvironment(simulator)))
         #if os(macOS)
         guard #available(macOS 27.0, *) else { throw DJConnectError.invalidResponse }
+        #elseif os(watchOS)
+        guard isWatchWidgetFirstKeyHost else { throw DJConnectError.invalidResponse }
         #endif
         let service = DCAppAttestService.shared
         guard isCurrent(), service.isSupported, !Self.widgetFirstKeyInFlight else {
@@ -780,13 +782,27 @@ public final class DJConnectClient: Sendable {
         return Data(SHA256.hash(data: Data(framed.utf8)))
     }
 
+    #if os(watchOS)
+    private var isWatchWidgetFirstKeyHost: Bool {
+        #if targetEnvironment(simulator)
+        false
+        #else
+        identity.clientType == .watchos && Bundle.main.bundleIdentifier == "dev.djconnect.ios.watch"
+        #endif
+    }
+    #endif
+
     private func widgetPairExchange(
         route: String, body: Data?, expectedPairing: Data? = nil, reauthorization: Bool = false,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Data {
+        #if os(watchOS)
+        guard isWatchWidgetFirstKeyHost else { throw DJConnectError.invalidResponse }
+        #else
         guard identity.clientType == .ios || identity.clientType == .macos else {
             throw DJConnectError.invalidResponse
         }
+        #endif
         let originalToken = try loadedToken()
         if let expectedPairing, widgetPairingBinding(token: originalToken) != expectedPairing {
             throw DJConnectError.invalidResponse
@@ -3701,7 +3717,12 @@ public extension DJConnectClient {
     /// The caller starts its separate context operation with a NEW C0 afterward.
     @MainActor public func prepareNativeWidgetSurface(sessionID: String, operationID: String,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
-        guard [.ios, .macos].contains(identity.clientType), DJConnectSurfacePushCoordinate.identifier(sessionID),
+        #if os(watchOS)
+        guard isWatchWidgetFirstKeyHost else { throw DJConnectError.invalidResponse }
+        #else
+        guard [.ios, .macos].contains(identity.clientType) else { throw DJConnectError.invalidResponse }
+        #endif
+        guard DJConnectSurfacePushCoordinate.identifier(sessionID),
               operationID.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", options: .regularExpression) != nil else {
             throw DJConnectError.invalidResponse
         }

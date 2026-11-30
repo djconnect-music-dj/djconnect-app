@@ -151,8 +151,15 @@ struct DJConnectWatchWidgetPushHandler: WidgetPushHandler {
         guard !DJConnectLocalization.isQualificationProcess,
               let bundle = Bundle.main.bundleIdentifier,
               let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) else { return }
-        let candidate = DJConnectWatchWidgetPushToken(token: pushInfo.token,
-            extensionBundleID: bundle, widgetKinds: widgets.map(\.kind))
+        let signedEnvironment: DJConnectPushEnvironment? = switch DJConnectPushEnvironment.internalSigningEnvironment {
+        case "development": .sandbox
+        case "production": .production
+        default: nil
+        }
+        let candidate = signedEnvironment.flatMap { environment in
+            DJConnectWatchWidgetPushToken(token: pushInfo.token, extensionBundleID: bundle,
+                widgetKinds: widgets.map(\.kind), signedEnvironment: environment)
+        }
         try? DJConnectWatchWidgetPushToken.replace(candidate, in: shared)
     }
 }

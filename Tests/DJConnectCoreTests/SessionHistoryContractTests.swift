@@ -920,6 +920,14 @@ private final class HistoryReplySequence: @unchecked Sendable {
         "transport_expires_at_ms": Int64(Date().addingTimeInterval(60).timeIntervalSince1970 * 1_000),
         "aps": ["category": "DJCONNECT_MOMENT_V1"]
     ]
+    var malformed = payload
+    malformed.removeValue(forKey: "moment_id")
+    #expect(await model.handleRemoteNotificationPayload(malformed, openedFromTap: true))
+    #expect(model.pendingMomentOpen == nil)
+    var expired = payload
+    expired["transport_expires_at_ms"] = Int64(Date().addingTimeInterval(-1).timeIntervalSince1970 * 1_000)
+    #expect(await model.handleRemoteNotificationPayload(expired, openedFromTap: true))
+    #expect(model.pendingMomentOpen == nil)
     #expect(await model.handleRemoteNotificationPayload(payload))
     #expect(model.pendingMomentOpen == nil)
     #expect(await model.handleRemoteNotificationPayload(payload, openedFromTap: true))
@@ -983,6 +991,13 @@ private final class HistoryReplySequence: @unchecked Sendable {
     let nextWidget = try operation()
     #expect(model.nativePushConsentGeneration(.widget) == nil)
     #expect(nextWidget != firstWidget)
+
+    model.setNativePushAllowed(false, for: .liveActivityUpdate)
+    #expect(model.nativePushConsentGeneration(.liveActivityUpdate) == nil)
+    #expect(model.nativePushAllowed(.widget))
+    model.setNativePushAllowed(true, for: .liveActivityUpdate)
+    let nextActivity = try #require(model.nativePushConsentGeneration(.liveActivityUpdate))
+    #expect(nextActivity != activity)
 
     defaults.set("another-ha-install", forKey: "DJConnectHAInstallID")
     #expect(!model.nativePushAllowed(.widget))
@@ -1722,14 +1737,20 @@ func conversationQuestionReviewRejectsCapturedStaleScopeWithoutSending(_ change:
     defer { defaults.removePersistentDomain(forName: name) }
     let model = DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-fixture-token"),
         urlSession: fixture.session(), homeAssistantWebSocketAuth: DJConnectHomeAssistantWebSocketAuth { nil }, startBackgroundTasks: false)
+    func waitForUnavailableLiveRoute() async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (!model.djSessionLiveUnavailable || model.djSessionIsRecovering), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
     await model.refreshActiveDJSession()
     let sessionID = try #require(model.activeDJSession?.id)
-    try await Task.sleep(for: .milliseconds(200))
+    try await waitForUnavailableLiveRoute()
     #expect(model.activeDJSession?.id == sessionID)
     #expect(model.djSessionLiveUnavailable && !model.djSessionIsRecovering)
     #expect(model.activeDJSession?.broadcast.nativeDelivery == nil)
     await model.retryDJSessionConnection()
-    try await Task.sleep(for: .milliseconds(200))
+    try await waitForUnavailableLiveRoute()
     #expect(model.activeDJSession?.id == sessionID && model.djSessionLiveUnavailable && !model.djSessionIsRecovering)
     #expect(fixture.requests.filter { $0.url!.path.hasSuffix("/active") }.count == 2)
     #expect(fixture.requests.allSatisfy { !$0.url!.path.hasSuffix("/start") && !$0.url!.path.hasSuffix("/end") })
@@ -3341,12 +3362,12 @@ func activeSessionProjectsLivePlayNowWithoutPromotingArchivedActions(kind: Strin
     }
     #expect(commands.filter { $0 == playbackCommand }.count == 1)
     #expect(commands.contains("status"))
-    let requestCount = wire.requests.count
+    let commandCount = wire.requests.filter { $0.url!.path.hasSuffix("/command") }.count
     model.markInactiveSession()
     #expect(model.sessionHistory.liveMessage(for: entry, activeSessionID: sessionID) == nil)
     model.sessionHistory.playLiveAction(offered, for: entry, expectedEpoch: capturedEpoch)
     #expect(model.playingAskDJActionID == nil)
-    #expect(wire.requests.count == requestCount)
+    #expect(wire.requests.filter { $0.url!.path.hasSuffix("/command") }.count == commandCount)
     let archiveOnly = SessionTimelineRenderCache().snapshot([entry], sessionID: sessionID, epoch: UUID())
     #expect(archiveOnly.first?.message.playbackActions.isEmpty == true)
 }

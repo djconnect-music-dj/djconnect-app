@@ -173,6 +173,20 @@ public struct DJConnectWatchWidgetAction: Codable, Sendable {
         self.sessionID = sessionID; self.binding = binding; self.grantID = grantID; self.enabled = enabled; self.response = response
     }
 }
+public struct DJConnectWatchWidgetBootstrap: Codable, Sendable {
+    public let sessionID: String
+    public let binding: String
+    public let grantID: String
+    public let environment: DJConnectPushEnvironment
+
+    public init(sessionID: String, binding: String, grantID: String, environment: DJConnectPushEnvironment) {
+        self.sessionID = sessionID
+        self.binding = binding
+        self.grantID = grantID
+        self.environment = environment
+    }
+}
+
 public struct DJConnectWatchWidgetCache: Codable, Sendable {
     public static let storageKey = "DJConnectPairedWatchWidget.v1"
     public let projection: DJConnectWatchWidgetProjection

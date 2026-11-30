@@ -796,7 +796,11 @@ title, whole cover and confirmed Session palette in its own App Group cache.
 It never reads a phone widget cache or a foreground Flow contribution. Session,
 owner, pairing and mood changes fence in-flight results; unknown authorization
 is not replayed. Source deadlines and the receive wall/uptime pair survive image
-staging. Background transport remains unavailable; expiry returns the launcher.
+staging. The watchOS WidgetKit extension requests its own APNs entitlement
+and captures the token for its canonical widget kind. That token needs an
+independent Watch registration and background read grant. Until those are
+available, the timeline uses the Watch's foreground cache and expiry returns
+the launcher.
 Rectangular Smart Stack displays no artist, album, progress or DJ prose.
 
 ## Music Canvas

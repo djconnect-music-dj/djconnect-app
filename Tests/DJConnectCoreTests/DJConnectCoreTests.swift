@@ -14061,6 +14061,34 @@ private extension String {
     #expect(legacy.deliveries.first?.eventType == "ask_dj_response")
 }
 
+@MainActor @Test(.isolatedClientResources) func pushStartupPreservesPrivateAskDJReplyWithoutRetainingText() throws {
+    let id = UUID()
+    let expiry = Int(Date().addingTimeInterval(60).timeIntervalSince1970)
+    var payload: [AnyHashable: Any] = [
+        "event_type": "ask_dj_response", "open_target": "ask_dj_private",
+        "client_message_id": id.uuidString.lowercased(), "private_reply_expires_at": expiry,
+        "aps": ["alert": "private text"]
+    ]
+    var buffer = DJConnectPushStartupBuffer()
+    let delivered = buffer.enqueue(payload)
+    let deliveryBatch = buffer.drain()
+    let tapped = buffer.enqueue(payload, openedFromTap: true)
+    let regular = buffer.enqueue(["event_type": "ask_dj_response"])
+    payload["private_reply_expires_at"] = 1
+    let expired = buffer.enqueue(payload, openedFromTap: true)
+    let deliveries = buffer.drain().deliveries
+    #expect(delivered && tapped && regular && expired)
+    #expect(deliveryBatch.deliveries.isEmpty)
+    #expect(deliveries.count == 2)
+    let notice = try #require(deliveries.first)
+    #expect(notice.openedFromTap == true)
+    #expect(notice.privateReply?.clientMessageID == id)
+    #expect(notice.privateReply?.expiresAt.timeIntervalSince1970 == Double(expiry))
+    #expect(notice.userInfo["aps"] == nil)
+    #expect(DJConnectPrivateAskDJNotice(notification: notice.userInfo) == notice.privateReply)
+    #expect(deliveries.last?.privateReply == nil)
+}
+
 @MainActor @Test(.isolatedClientResources) func pushStartupPreservesOnlyTheLatestValidTappedMomentLocator() {
     let deadline = Int64(Date().addingTimeInterval(60).timeIntervalSince1970 * 1_000)
     var payload: [AnyHashable: Any] = [
@@ -14142,6 +14170,44 @@ private extension String {
     let legacy = await model.handleRemoteNotificationPayload([:], openedFromTap: true)
     #expect(legacy)
     #expect(model.homeScreenActionRequest?.action == .askDJ)
+}
+
+@MainActor @Test(.isolatedClientResources) func visiblePushWithdrawalCompletesBetweenTwoRegistrations() async throws {
+    let defaults = try visiblePushOptInDefaults(), first = PushReplyGate(), withdrawal = PushReplyGate()
+    let recorder = RequestRecorder(), registrations = RequestCounter()
+    let host = "push-opt-in-withdrawal-order.local"
+    let register = "/api/djconnect/v1/push/register", unregister = "/api/djconnect/v1/push/unregister"
+    let session = mockSession(host: host) { request in
+        recorder.append(request)
+        let response = try httpResponse(for: request, statusCode: 200)
+        if request.url?.path == unregister {
+            throw DeferredPushReply(gate: withdrawal, response: response, data: Data(#"{"success":true}"#.utf8))
+        }
+        registrations.increment()
+        let data = Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8)
+        if registrations.count == 1 { throw DeferredPushReply(gate: first, response: response, data: data) }
+        return (response, data)
+    }
+    let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
+    let token = Data([4, 5])
+    model.handleRemoteNotificationDeviceToken(token)
+    try await first.waitForRequest()
+    defer { first.release(); withdrawal.release() }
+    model.unregisterPushNotifications(retireHostWake: false)
+    model.handleRemoteNotificationDeviceToken(token)
+
+    #expect(!defaults.bool(forKey: "DJConnectPushRegistered"))
+    first.release()
+    try await withdrawal.waitForRequest()
+    #expect(recorder.requests.map { $0.url?.path } == [register, unregister])
+    #expect(!defaults.bool(forKey: "DJConnectPushRegistered"))
+    withdrawal.release()
+
+    for _ in 0..<100 where !defaults.bool(forKey: "DJConnectPushRegistered") {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(recorder.requests.map { $0.url?.path } == [register, unregister, register])
+    #expect(defaults.bool(forKey: "DJConnectPushRegistered"))
 }
 
 @MainActor @Test(.isolatedClientResources) func pushRegistrationRecoversOnceAfterForegroundOwnerEpochTransition() async throws {
