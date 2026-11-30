@@ -273,7 +273,10 @@ public struct DJConnectSessionSurfaceSnapshot: Codable, Equatable, Hashable, Sen
     }
 
     public func isCurrent(at now: Date) -> Bool {
-        observedAt <= now && expiresAt > now && expiresAt > observedAt
+        if rich?.directFrameID != nil || rich?.directRenderDeadlines != nil {
+            guard rich?.directRenderDeadlines?.isCurrent(.frame) == true else { return false }
+        }
+        return observedAt <= now && expiresAt > now && expiresAt > observedAt
             && expiresAt.timeIntervalSince(observedAt) <= Self.maximumLifetime
     }
 
