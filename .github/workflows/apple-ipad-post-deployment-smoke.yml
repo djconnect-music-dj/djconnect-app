@@ -72,6 +72,10 @@ jobs:
               test "$TARGET_DEVICE" = ipad-mini
               manifest_file=PLATFORM_4_1_APPLE_40552_IPAD_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40561-ipad-mini)
+              test "$TARGET_DEVICE" = ipad-mini
+              manifest_file=PLATFORM_4_1_APPLE_40561_IPAD_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40555-iphone-ipads) manifest_file=PLATFORM_4_1_APPLE_40555_IPHONE_IPADS_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40556-private-devices) manifest_file=PLATFORM_4_1_APPLE_40556_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
