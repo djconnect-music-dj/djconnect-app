@@ -3062,6 +3062,8 @@ public final class DJConnectAppModel: ObservableObject {
     private var hostWakeAPNSTokenEpoch = UUID()
     private weak var hostWakePreparingOwner: DJConnectHostWakeFirstKeyOwner?
     private var remoteNotificationRegistrationInProgress = false
+    private var pushMutationTail: (id: UUID, task: Task<Void, Never>)?
+    private var scheduledPushRegistration: (id: UUID, signature: String)?
     private var pushRegistrationInFlightSignature: String?
     private var pushRegistrationAttemptEpoch: UUID?
     private var discoveryArtworkRenewalTask: Task<Void, Never>?
@@ -14796,6 +14798,17 @@ public final class DJConnectAppModel: ObservableObject {
         #endif
     }
 
+    private func enqueuePushMutation(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = pushMutationTail?.task
+        let id = UUID()
+        let task = Task { @MainActor in
+            await previous?.value
+            defer { if pushMutationTail?.id == id { pushMutationTail = nil } }
+            await operation()
+        }
+        pushMutationTail = (id, task)
+    }
+
     private func registerStoredPushTokenIfPossible(recoveringOwnerTransition: Bool = false) {
         guard !isDemoMode,
               pairingStatus == .paired,
@@ -14820,19 +14833,33 @@ public final class DJConnectAppModel: ObservableObject {
             appBundleID: appBundleID,
             locale: locale
         )
-        if defaults.string(forKey: registeredPushTokenHashKey) == tokenHash,
+        if scheduledPushRegistration == nil,
+           defaults.string(forKey: registeredPushTokenHashKey) == tokenHash,
            defaults.string(forKey: registeredPushEnvironmentKey) == environment.rawValue,
            defaults.string(forKey: registeredPushSignatureKey) == registrationSignature,
            defaults.bool(forKey: pushRegisteredKey) {
             return
         }
-        if pushRegistrationInFlightSignature == registrationSignature {
+        if scheduledPushRegistration?.signature == registrationSignature {
             logPush("registration skipped in_flight=true")
             return
         }
-        pushRegistrationInFlightSignature = registrationSignature
-        pushRegistrationAttemptEpoch = sessionHistory.responseEpoch
-        Task { @MainActor in
+        let registrationID = UUID()
+        let ownerEpoch = sessionHistory.responseEpoch
+        if scheduledPushRegistration != nil {
+            pushRegistrationInFlightSignature = nil
+            defaults.removeObject(forKey: registeredPushSignatureKey)
+        }
+        scheduledPushRegistration = (registrationID, registrationSignature)
+        enqueuePushMutation { [self] in
+            guard self.scheduledPushRegistration?.id == registrationID else { return }
+            defer {
+                if self.scheduledPushRegistration?.id == registrationID {
+                    self.scheduledPushRegistration = nil
+                }
+            }
+            self.pushRegistrationInFlightSignature = registrationSignature
+            self.pushRegistrationAttemptEpoch = ownerEpoch
             var handledCurrentRegistrationFailure = false
             defer {
                 let retryOwnerTransition = !handledCurrentRegistrationFailure && !recoveringOwnerTransition && isAppInForeground
@@ -14842,10 +14869,12 @@ public final class DJConnectAppModel: ObservableObject {
                     pushRegistrationInFlightSignature = nil
                     pushRegistrationAttemptEpoch = nil
                 }
-                if retryOwnerTransition {
+                if retryOwnerTransition, scheduledPushRegistration?.id == registrationID {
+                    scheduledPushRegistration = nil
                     registerStoredPushTokenIfPossible(recoveringOwnerTransition: true)
                 }
             }
+            guard isCurrentPushRegistration(registrationSignature) else { return }
             do {
                 let response = try await registerPushTokenWithHomeAssistant(
                     token: token,
@@ -16417,6 +16446,10 @@ public final class DJConnectAppModel: ObservableObject {
         guard let bearerToken = try? tokenStore.loadToken(), !bearerToken.isEmpty else {
             return
         }
+        // Invalidate the local result now, then withdraw after any older
+        // registration has finished mutating the same relay record.
+        scheduledPushRegistration = nil
+        pushRegistrationInFlightSignature = nil
         currentAPNsPushToken = nil
         defaults.removeObject(forKey: legacyPushTokenKey)
         defaults.removeObject(forKey: registeredPushTokenKey)
@@ -16429,7 +16462,7 @@ public final class DJConnectAppModel: ObservableObject {
         refreshPushNotificationStatus()
         let authStore = DJConnectInMemoryTokenStore(token: bearerToken)
         let baseURLs = homeAssistantBaseURLs()
-        Task { @MainActor in
+        enqueuePushMutation { [self] in
             do {
                 guard !baseURLs.isEmpty else {
                     return
@@ -16437,7 +16470,7 @@ public final class DJConnectAppModel: ObservableObject {
                 var lastError: Error?
                 for baseURL in baseURLs {
                     do {
-                        let client = DJConnectClient(baseURL: baseURL, identity: identity, tokenStore: authStore)
+                        let client = DJConnectClient(baseURL: baseURL, identity: identity, tokenStore: authStore, session: urlSession)
                         _ = try await client.unregisterPushNotifications(DJConnectPushUnregistrationRequest(
                             identity: identity,
                             pushToken: token

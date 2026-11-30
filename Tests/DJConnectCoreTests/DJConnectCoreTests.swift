@@ -14172,6 +14172,44 @@ private extension String {
     #expect(model.homeScreenActionRequest?.action == .askDJ)
 }
 
+@MainActor @Test(.isolatedClientResources) func visiblePushWithdrawalCompletesBetweenTwoRegistrations() async throws {
+    let defaults = try visiblePushOptInDefaults(), first = PushReplyGate(), withdrawal = PushReplyGate()
+    let recorder = RequestRecorder(), registrations = RequestCounter()
+    let host = "push-opt-in-withdrawal-order.local"
+    let register = "/api/djconnect/v1/push/register", unregister = "/api/djconnect/v1/push/unregister"
+    let session = mockSession(host: host) { request in
+        recorder.append(request)
+        let response = try httpResponse(for: request, statusCode: 200)
+        if request.url?.path == unregister {
+            throw DeferredPushReply(gate: withdrawal, response: response, data: Data(#"{"success":true}"#.utf8))
+        }
+        registrations.increment()
+        let data = Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8)
+        if registrations.count == 1 { throw DeferredPushReply(gate: first, response: response, data: data) }
+        return (response, data)
+    }
+    let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
+    let token = Data([4, 5])
+    model.handleRemoteNotificationDeviceToken(token)
+    try await first.waitForRequest()
+    defer { first.release(); withdrawal.release() }
+    model.unregisterPushNotifications(retireHostWake: false)
+    model.handleRemoteNotificationDeviceToken(token)
+
+    #expect(!defaults.bool(forKey: "DJConnectPushRegistered"))
+    first.release()
+    try await withdrawal.waitForRequest()
+    #expect(recorder.requests.map { $0.url?.path } == [register, unregister])
+    #expect(!defaults.bool(forKey: "DJConnectPushRegistered"))
+    withdrawal.release()
+
+    for _ in 0..<100 where !defaults.bool(forKey: "DJConnectPushRegistered") {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(recorder.requests.map { $0.url?.path } == [register, unregister, register])
+    #expect(defaults.bool(forKey: "DJConnectPushRegistered"))
+}
+
 @MainActor @Test(.isolatedClientResources) func pushRegistrationRecoversOnceAfterForegroundOwnerEpochTransition() async throws {
     let defaults = try visiblePushOptInDefaults(), gate = PushReplyGate(), counter = RequestCounter()
     let session = mockSession(host: "push-owner-transition.local") { request in
