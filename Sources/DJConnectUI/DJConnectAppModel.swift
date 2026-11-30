@@ -3524,6 +3524,7 @@ public final class DJConnectAppModel: ObservableObject {
             Self.syncAppLanguageOverrideToSharedDefaults(normalizedOverride)
             return
         }
+        let previousRequestLocale = currentRequestLocale
         let oldNoOutputName = Self.noOutputName(for: language)
         appLanguageOverrideCode = normalizedOverride
         if normalizedOverride.isEmpty {
@@ -3538,6 +3539,9 @@ public final class DJConnectAppModel: ObservableObject {
         }
         refreshReleaseNotesIfNeeded()
         reloadWidgetTimelinesForLanguageChange()
+        if currentRequestLocale != previousRequestLocale, !visiblePushCategories.isEmpty {
+            registerStoredPushTokenIfPossible()
+        }
     }
 
     private var hasActiveNowPlaying: Bool {
@@ -15079,7 +15083,7 @@ public final class DJConnectAppModel: ObservableObject {
         let environment = Self.pushEnvironment
         let tokenHash = Self.pushTokenHash(token)
         let appBundleID = Bundle.main.bundleIdentifier ?? "dev.djconnect.\(identity.clientType.rawValue)"
-        let locale = Locale.current.identifier
+        let locale = currentRequestLocale
         let categories = visiblePushCategories
         let registrationSignature = pushRegistrationSignature(
             pushToken: token,
@@ -15537,7 +15541,7 @@ public final class DJConnectAppModel: ObservableObject {
         return signature == pushRegistrationSignature(
             pushToken: token, pushEnvironment: Self.pushEnvironment,
             appBundleID: Bundle.main.bundleIdentifier ?? "dev.djconnect.\(identity.clientType.rawValue)",
-            locale: Locale.current.identifier
+            locale: currentRequestLocale
         )
     }
 

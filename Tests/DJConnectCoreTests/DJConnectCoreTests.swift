@@ -14124,6 +14124,40 @@ private extension String {
     }
 }
 
+@MainActor @Test(.isolatedClientResources) func visiblePushRegistrationFollowsAppLanguageWhileAnOldReplyIsPending() async throws {
+    let defaults = try visiblePushOptInDefaults()
+    let languageKey = DJConnectLocalization.appLanguageOverrideDefaultsKey
+    let shared = try #require(UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier))
+    let oldSharedLanguage = shared.string(forKey: languageKey)
+    defer { shared.set(oldSharedLanguage, forKey: languageKey) }
+    defaults.set("en", forKey: languageKey)
+    let oldReply = PushReplyGate(), newReply = PushReplyGate(), calls = RequestCounter()
+    defer { oldReply.release(); newReply.release() }
+    let host = "push-app-language.local"
+    let session = mockSession(host: host) { request in
+        guard request.url?.path == "/api/djconnect/v1/push/register" else {
+            return (try httpResponse(for: request, statusCode: 404), Data())
+        }
+        let bytes = try #require(try requestBodyData(request))
+        let registration = try JSONDecoder().decode(DJConnectPushRegistrationRequest.self, from: bytes)
+        calls.increment()
+        let first = calls.count == 1
+        #expect(registration.locale == (first ? "en-US" : "nl-NL"))
+        #expect(registration.notificationCategories == ["ask_dj"])
+        throw DeferredPushReply(gate: first ? oldReply : newReply, response: try httpResponse(for: request, statusCode: 200),
+                                data: Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8))
+    }
+    let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
+    model.handleRemoteNotificationDeviceToken(Data([1, 2]))
+    try await oldReply.waitForRequest()
+    model.setAppLanguageOverride("nl")
+    oldReply.release()
+    try await newReply.waitForRequest()
+    #expect(calls.count == 2)
+    #expect(!defaults.bool(forKey: "DJConnectPushRegistered"))
+    newReply.release()
+}
+
 @MainActor @Test(.isolatedClientResources) func obsoletePushRegistrationCannotAcceptOrReportFailureAfterHARouteChange() async throws {
     for fails in [false, true] {
         let defaults = try visiblePushOptInDefaults(), gate = PushReplyGate()
