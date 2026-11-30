@@ -199,17 +199,17 @@ struct CoreHostWakeProxyTokenSlot {
     }
     deinit { cancellation.cancelAll(); work?.cancel() }
 
-    func prepare(_ intent: NativeIntentData) async throws -> CoreHostWakeProxyReplyData {
+    func prepare(_ intent: NativeIntentData, whileIntentCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
+        -> CoreHostWakeProxyReplyData {
         try Task.checkCancellation()
-        guard workID == nil, book.phase == .idle, current(positive: true) else { throw CancellationError() }
+        guard workID == nil, book.phase == .idle, current(positive: true), whileIntentCurrent() else { throw CancellationError() }
         let snapshot = try intent.tokenSnapshot()
         let request = try request(.prepare, additional: ["target": .object(["host_bundle_id": .string(intent.hostBundleID), "installation_id": .string(intent.installationID)]),
             "platform": .string(intent.platform), "apns_environment": .string(intent.environment), "native_key_id_b64": .string(intent.nativeKeyID),
             "native_token_sha256": .string(SHA256.hash(data: snapshot).map { String(format: "%02x", $0) }.joined())])
         let submission = try begin(request, tokenSnapshot: snapshot)
-        prepareWasStarted = true
         defer { finish(submission) } // Installed before the FIRST async call, including entry cancellation.
-        return try await exchange(submission)
+        return try await exchange(submission, whileIntentCurrent: whileIntentCurrent)
     }
     func challenge() async throws -> CoreHostWakeProxyReplyData {
         let submission = try begin(request(.nativeChallenge))
@@ -302,18 +302,37 @@ struct CoreHostWakeProxyTokenSlot {
         if workID == submission.ticket.id { work = nil; workID = nil; workPositive = false }
         if cancellation.positivesClosed { book.retire() }
     }
-    private func exchange(_ submission: CoreHostWakeProxySubmission) async throws -> CoreHostWakeProxyReplyData {
+    private func exchange(_ submission: CoreHostWakeProxySubmission,
+                          whileIntentCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) async throws
+        -> CoreHostWakeProxyReplyData {
         try Task.checkCancellation()
         let request = submission.request, ticket = submission.ticket, positive = submission.positive
         guard workID == ticket.id, book.isCurrent(ticket), current(positive: positive), cancellation.isCurrent(ticket.id) else { throw CancellationError() }
+        let handoff: CoreHostWakeHandoffRequest? = if request.operation == .prepare, request.fields["surface"] == .string("live_activity") {
+            try CoreHostWakeHandoffRequest(id: UUID().uuidString.lowercased(), prepare: request)
+        } else { nil }
         let capturedPrepared = submission.prepared, cancellation = cancellation, sourceLive = originalBodyIsLive
         let worker = Task { @MainActor [self] in
-            guard book.isCurrent(ticket), current(positive: positive) else { throw CancellationError() }
+            let beforeDispatch: @MainActor @Sendable () throws -> Void = { [self] in
+                guard book.isCurrent(ticket), current(positive: positive), whileIntentCurrent() else { throw CancellationError() }
+            }
+            let isBodyCurrent: @Sendable () -> Bool = { cancellation.isCurrent(ticket.id) && (!positive || sourceLive()) }
+            try beforeDispatch()
+            if let handoff {
+                let ready = try await channel.send(handoff, beforeDispatch: beforeDispatch, isCurrent: isBodyCurrent)
+                try Task.checkCancellation()
+                try beforeDispatch()
+                // Core alone performs bounded role lookups. A pending result
+                // ends this one original attempt. Never poll, retry or reissue.
+                guard case .roleReady = try handoff.decode(ready.body, status: ready.status) else { throw CancellationError() }
+            }
             let result = try await channel.send(request, beforeDispatch: { [self] in
-                guard book.isCurrent(ticket), current(positive: positive) else { throw CancellationError() }
-            }, isCurrent: { cancellation.isCurrent(ticket.id) && (!positive || sourceLive()) })
+                try beforeDispatch()
+                if request.operation == .prepare { prepareWasStarted = true }
+            }, isCurrent: isBodyCurrent)
             try Task.checkCancellation()
-            guard book.isCurrent(ticket), current(positive: positive), cancellation.isCurrent(ticket.id) else { throw CancellationError() }
+            try beforeDispatch()
+            guard cancellation.isCurrent(ticket.id) else { throw CancellationError() }
             let value = try CoreHostWakeProxyReplyData.decode(result.body, status: result.status, request: request, prepared: capturedPrepared)
             guard let parent else { throw CancellationError() }
             if positive {
@@ -329,7 +348,8 @@ struct CoreHostWakeProxyTokenSlot {
         do {
             let value = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
             try Task.checkCancellation()
-            guard book.isCurrent(ticket), cancellation.isCurrent(ticket.id), current(positive: positive) else { throw CancellationError() }
+            guard book.isCurrent(ticket), cancellation.isCurrent(ticket.id), current(positive: positive),
+                  whileIntentCurrent() else { throw CancellationError() }
             if request.operation == .prepare { prepared = value }
             if request.operation == .nativeChallenge {
                 guard let transcript = value.transcript, let original = prepared?.original, let token = token.value,

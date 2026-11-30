@@ -1089,13 +1089,58 @@ private func passiveCurrentWidgetV4() throws -> DJConnectPassiveSurfaceResponse 
         clientType: .watchos, firmware: "4.0.0", platform: .watchos))
     #expect(try await client.watchWidgetAvailable())
     #expect(try await wire.client().watchWidgetAvailable() == false)
-    let authorized = try #require(await client.authorizeWatchWidget(sessionID: sessionID, enabled: true))
+    let authorized = try await client.authorizeWatchWidget(sessionID: sessionID)
     let read = try await client.readWatchWidget(sessionID: sessionID, grantID: authorized.grant_id)
     #expect(read.passive_session.currentTrack(at: Date()) != nil)
     let image = try await client.watchWidgetImage(read)
     #expect(image.image.width > 0)
     await #expect(throws: (any Error).self) { try await wire.client().readWatchWidget(sessionID: sessionID, grantID: authorized.grant_id) }
 }
+
+@Test(.isolatedClientResources) @MainActor func watchWidgetDisableOnlySendsTheAdvertisedExactOriginalGrant() async throws {
+    let fixture = try passiveProgressV3Fixture()
+    let sessionID = "watch-original-session"
+    let grantID = String(repeating: "A", count: 32)
+    let disabled = Data(#"{"success":true,"contract_version":1,"state":"disabled"}"#.utf8)
+    for advertised in [false, true] {
+        var descriptor = try #require(fixture["capabilities"] as? [String: Any])
+        var watch = try #require(descriptor["watch_widget"] as? [String: Any])
+        if advertised { watch["conditional_disable"] = true }
+        descriptor["watch_widget"] = watch
+        let caps = try JSONSerialization.data(withJSONObject: ["success": true, "passive_session_surface": descriptor])
+        let wire = PassiveWire { request in
+            if request.url?.path.hasSuffix("/capabilities") == true { return (200, "application/json", caps) }
+            #expect(advertised)
+            #expect(request.url?.path.hasSuffix("/surface/authorize") == true)
+            #expect(request.httpMethod == "POST")
+            let body = try passiveBody(request)
+            #expect(body["expected_grant_id"] as? String == grantID)
+            #expect(body["device_id"] as? String == "djconnect-watchos-ABCDEF123456")
+            #expect(body["client_type"] as? String == "watchos")
+            #expect(body["session_id"] as? String == sessionID)
+            #expect(body["surface"] as? String == "watch_widget")
+            #expect(body["enabled"] as? Bool == false)
+            return (200, "application/json", disabled)
+        }
+        defer { wire.close() }
+        let client = wire.client(identity: .init(deviceID: "djconnect-watchos-ABCDEF123456", deviceName: "Watch fixture",
+            clientType: .watchos, firmware: "4.0.0", platform: .watchos))
+        if advertised {
+            try await client.disableWatchWidget(sessionID: sessionID, expectedGrantID: grantID, isCurrent: { true })
+        } else {
+            await #expect(throws: DJConnectError.self) {
+                try await client.disableWatchWidget(sessionID: sessionID, expectedGrantID: grantID, isCurrent: { true })
+            }
+        }
+        await #expect(throws: DJConnectError.self) {
+            try await client.disableWatchWidget(sessionID: sessionID, expectedGrantID: grantID + "\n", isCurrent: { true })
+        }
+        await #expect(throws: DJConnectError.self) {
+            try await client.disableWatchWidget(sessionID: sessionID, expectedGrantID: grantID, isCurrent: { false })
+        }
+    }
+}
+
 private func passiveProgressV3Response(at now: Date? = nil) throws -> DJConnectPassiveSurfaceResponse {
     let fixture = try passiveProgressV3Fixture()
     let examples = try #require(fixture["examples"] as? [[String: Any]])

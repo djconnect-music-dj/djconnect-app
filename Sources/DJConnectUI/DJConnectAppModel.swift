@@ -14367,6 +14367,12 @@ public final class DJConnectAppModel: ObservableObject {
                 canStart: isAppInForeground) { [weak self] snapshot, identity, canStart, publication in
                 guard let self else { return }
                 let enabled = self.nativePushAllowed(.liveActivityUpdate)
+                // An older foreground snapshot or its expiry cannot overwrite
+                // a separately current registered update on the same Activity.
+                if enabled, confirmed, !changedSubject, !self.isAppInForeground,
+                   let activity = self.directActivityWake, activity.runtime.hasRegisteredHostWakeRead,
+                   self.ownsDirectActivityWake(activity.runtime, activity.target),
+                   activity.target.hasCurrentRegisteredPublication { return }
                 if let status = await DJConnectSessionSurfaceActivityController.sync(
                     snapshot: enabled ? snapshot : nil, presentationID: identity,
                     canStart: enabled && canStart, publication: publication,
@@ -16607,9 +16613,11 @@ public final class DJConnectAppModel: ObservableObject {
                         try await activity.runtime.readRegisteredHostWake(whileTargetIsCurrent: { [weak self] in
                             self?.ownsDirectActivityWake(activity.runtime, activity.target) == true
                         })
+                        guard let self, self.ownsDirectActivityWake(activity.runtime, activity.target),
+                              let publication = try await activity.runtime.prepareRegisteredLiveActivity(attributes: activity.target.originalAttributes),
+                              self.ownsDirectActivityWake(activity.runtime, activity.target) else { return false }
+                        return try await activity.target.updateRegistered(publication)
                     } catch { return false }
-                    // The original field-clock policy must qualify native publication.
-                    return false
                 }
             }
             #endif
@@ -19185,7 +19193,15 @@ public final class DJConnectAppModel: ObservableObject {
               before.snapshot.session?.session_id == intent.sessionID, !before.requiresSelection else { throw DJConnectError.invalidResponse }
         let encoded: Data
         if request.operation == .watchWidgetAuthorize {
-            encoded = try encoder.encode(await client.authorizeWatchWidget(sessionID: intent.sessionID, enabled: intent.enabled))
+            if intent.enabled {
+                guard intent.grantID == nil else { throw DJConnectError.invalidResponse }
+                encoded = try encoder.encode(await client.authorizeWatchWidget(sessionID: intent.sessionID))
+            } else {
+                guard let expectedGrant = intent.grantID else { throw DJConnectError.invalidResponse }
+                try await client.disableWatchWidget(sessionID: intent.sessionID, expectedGrantID: expectedGrant,
+                    isCurrent: { watchIsCurrent() })
+                encoded = try encoder.encode(Optional<DJConnectWatchWidgetResponse>.none)
+            }
         } else if request.operation == .watchWidgetRead {
             guard let grant = intent.grantID else { throw DJConnectError.invalidResponse }
             encoded = try encoder.encode(await client.readWatchWidget(sessionID: intent.sessionID, grantID: grant))

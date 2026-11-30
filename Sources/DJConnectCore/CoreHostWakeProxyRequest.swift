@@ -62,3 +62,39 @@ struct CoreHostWakeProxyRequest: Sendable {
         return bytes
     }
 }
+
+/// One pre-prepare request tied to the exact original Live Activity intent.
+/// No APNs token, profile claim, or substitute operation is sent here.
+struct CoreHostWakeHandoffRequest: Sendable {
+    static let path = "/api/djconnect/v1/session/rich/push/handoff"
+    let id: String
+    let prepare: CoreHostWakeProxyRequest
+    let body: Data
+
+    init(id: String, prepare: CoreHostWakeProxyRequest) throws {
+        guard DirectRichRequest.isUUID(id), prepare.operation == .prepare,
+              prepare.fields["surface"] == .string("live_activity"),
+              prepare.fields["operation_id"] != .string(id),
+              let nativeKeyID = prepare.fields["native_key_id_b64"]?.string,
+              let key = Data(base64Encoded: nativeKeyID), key.count == 32,
+              key.base64EncodedString() == nativeKeyID else { throw DJConnectError.invalidResponse }
+        self.id = id; self.prepare = prepare
+        body = try DirectRichWireJSON.object([
+            "contract_version": .integer(1), "handoff_id": .string(id), "prepare": .object(prepare.fields)
+        ]).canonicalData()
+    }
+
+    enum Result { case roleReady, pending }
+
+    func decode(_ bytes: Data, status: Int) throws -> Result {
+        guard status == 200, let reply = try CoreHostWakeProxyDataJSON.parse(bytes).object,
+              Set(reply.keys) == ["contract_version", "handoff_id", "prepare_request_sha256", "state"],
+              reply["contract_version"] == .integer(1), reply["handoff_id"] == .string(id),
+              reply["prepare_request_sha256"] == .string(prepare.sha256) else { throw DJConnectError.invalidResponse }
+        switch reply["state"]?.string {
+        case "role_ready": return .roleReady
+        case "pending": return .pending
+        default: throw DJConnectError.invalidResponse
+        }
+    }
+}
