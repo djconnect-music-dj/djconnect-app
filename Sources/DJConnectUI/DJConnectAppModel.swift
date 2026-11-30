@@ -16308,7 +16308,9 @@ public final class DJConnectAppModel: ObservableObject {
             return true
         }
         if event == "dj_moment_published" {
-            guard let intent = try? DJConnectWatchMomentOpenIntent(notification: userInfo) else { return false }
+            // Consume invalid or withdrawn Moment alerts without falling back to Ask DJ.
+            guard momentNotificationsEnabled, pairingStatus == .paired, !isDemoMode,
+                  let intent = try? DJConnectWatchMomentOpenIntent(notification: userInfo) else { return true }
             if openedFromTap {
                 queueMomentOpen(intent)
             } else if isAppInForeground, canRefreshSessionHistory, activeDJSession?.id == intent.sessionID {

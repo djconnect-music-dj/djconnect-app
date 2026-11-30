@@ -920,6 +920,14 @@ private final class HistoryReplySequence: @unchecked Sendable {
         "transport_expires_at_ms": Int64(Date().addingTimeInterval(60).timeIntervalSince1970 * 1_000),
         "aps": ["category": "DJCONNECT_MOMENT_V1"]
     ]
+    var malformed = payload
+    malformed.removeValue(forKey: "moment_id")
+    #expect(await model.handleRemoteNotificationPayload(malformed, openedFromTap: true))
+    #expect(model.pendingMomentOpen == nil)
+    var expired = payload
+    expired["transport_expires_at_ms"] = Int64(Date().addingTimeInterval(-1).timeIntervalSince1970 * 1_000)
+    #expect(await model.handleRemoteNotificationPayload(expired, openedFromTap: true))
+    #expect(model.pendingMomentOpen == nil)
     #expect(await model.handleRemoteNotificationPayload(payload))
     #expect(model.pendingMomentOpen == nil)
     #expect(await model.handleRemoteNotificationPayload(payload, openedFromTap: true))
