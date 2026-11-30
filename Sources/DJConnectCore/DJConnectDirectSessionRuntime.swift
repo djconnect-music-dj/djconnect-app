@@ -93,11 +93,16 @@ import UIKit
     }
     /// An OS hint may read only an already transferred warm original. It never
     /// begins authorization, adopts status history or recreates a cold owner.
-    public func readRegisteredHostWake() async throws {
-        guard hasRegisteredHostWakeRead, let captureHostWakeAttempt else { throw CancellationError() }
-        let received = try await custody.readRegistered(captureAttempt: captureHostWakeAttempt)
+    public func readRegisteredHostWake(
+        whileTargetIsCurrent: @escaping @MainActor @Sendable () -> Bool = { true }
+    ) async throws {
+        guard hasRegisteredHostWakeRead, whileTargetIsCurrent(), let captureHostWakeAttempt else { throw CancellationError() }
+        let received = try await custody.readRegistered(captureAttempt: {
+            let attemptIsCurrent = captureHostWakeAttempt()
+            return { attemptIsCurrent() && whileTargetIsCurrent() }
+        })
         try Task.checkCancellation()
-        guard received.isCurrent, hasRegisteredHostWakeRead else { throw CancellationError() }
+        guard received.isCurrent, hasRegisteredHostWakeRead, whileTargetIsCurrent() else { throw CancellationError() }
         candidate = received
     }
 

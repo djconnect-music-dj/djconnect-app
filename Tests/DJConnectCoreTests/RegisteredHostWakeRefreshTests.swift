@@ -4,13 +4,23 @@ import Testing
 
 /// Scheduling and payload classification only; no admitted native/read owner.
 @Suite @MainActor struct RegisteredHostWakeRefreshTests {
+    @Test func reenabledActivityConsentCannotRestoreAnOldWakeBinding() {
+        let original = UUID()
+        let retained = RegisteredHostWakeRefreshOwner.ActivityConsent(generation: original)
+        #expect(retained.retains(original))
+        #expect(!retained.retains(nil))
+        #expect(!retained.retains(UUID()))
+    }
+
     @Test func acceptsOnlyTheContentFreeBodyWithoutSelectingAnOwner() {
         #expect(RegisteredHostWakeRefreshOwner.isContentFreeHint(["aps": ["content-available": 1]]))
         let invalid: [[AnyHashable: Any]] = [[:], ["aps": ["content-available": true]],
             ["aps": ["content-available": 0]], ["aps": ["content-available": "1"]],
             ["aps": ["content-available": 1, "alert": "text"]],
             ["aps": ["content-available": 1], "event": "direct_rich_refresh"],
-            ["aps": ["content-available": 1], "purpose_id": "forged-owner"]]
+            ["aps": ["content-available": 1], "purpose_id": "forged-owner"],
+            ["aps": ["content-available": 1], "surface": "live_activity"],
+            ["aps": ["content-available": 1], "activity_id": "replacement-target"]]
         for body in invalid { #expect(!RegisteredHostWakeRefreshOwner.isContentFreeHint(body)) }
     }
     @Test func callbacksCoalesceAndTwoOriginalReadsCanRunInParallel() async throws {

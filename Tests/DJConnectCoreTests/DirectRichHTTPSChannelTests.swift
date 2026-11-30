@@ -214,7 +214,13 @@ private enum DirectRichModelTaskContext { @TaskLocal static var waiter: DirectRi
         runtime.suspend()
         #expect(!runtime.hasRegisteredHostWakeRead)
         #expect(runtime.captureStatusObservationOrigin() == nil)
-        do { try await runtime.readRegisteredHostWake(); Issue.record("suspension created background owner") } catch {}
+        do {
+            try await runtime.readRegisteredHostWake(whileTargetIsCurrent: {
+                Issue.record("without registration, a native target cannot authorize a read")
+                return true
+            })
+            Issue.record("suspension created background owner")
+        } catch {}
         #expect(runtime.phase == .suspended)
         #expect(fixture.requests.count == 1) // No read, authorization retry or host-wake route.
         runtime.retire()
