@@ -1740,13 +1740,24 @@ public final class DJConnectAppModel: ObservableObject {
     }
     @Published private var nativePushConsent: [String: NativePushChoice]
     private static let nativePushConsentKey = "DJConnectNativeSurfacePushConsent.v1"
-    private struct WidgetConsentIntent: Codable, Equatable {
+    struct WidgetConsentIntent: Codable, Equatable {
         let pairing: String
         let enabled: Bool
         var operationID = UUID()
         var expectedRevision: Int64?
         var confirmed = false
         var renewsRevokedRegistration: Bool?
+        var followsExplicitWidgetOff: Bool?
+
+        func renewal(afterRevocationOf withdrawal: Self, widgetIsEnabled: Bool) -> Self? {
+            guard widgetIsEnabled, !withdrawal.enabled, pairing == withdrawal.pairing,
+                  operationID != withdrawal.operationID, followsExplicitWidgetOff == true,
+                  enabled, !confirmed, expectedRevision == nil else { return nil }
+            var renewal = self
+            renewal.expectedRevision = 0
+            renewal.renewsRevokedRegistration = true
+            return renewal
+        }
     }
     private static let widgetConsentIntentKey = "DJConnectWidgetConsent.v1"
     private static let widgetRevokedPairingKey = "DJConnectWidgetRevokedPairing.v1"
@@ -13279,13 +13290,19 @@ public final class DJConnectAppModel: ObservableObject {
         defaults.set(!enabled, forKey: Self.suppressPlacedWidgetPushKey)
         if !enabled {
             setNativePushAllowed(false, for: .widget)
-        } else if !wasEnabled, let pairing = nativePushConsentPairing,
-                  defaults.string(forKey: Self.widgetRevokedPairingKey) == pairing {
-            saveQueuedWidgetEnableIntent(nil)
-            saveWidgetConsentIntent(.init(pairing: pairing, enabled: true, expectedRevision: 0,
-                                           renewsRevokedRegistration: true))
-            widgetConsentRetryAfter = nil
-            refreshWidgetConsent(force: true)
+        } else if !wasEnabled, let pairing = nativePushConsentPairing {
+            restoreWidgetConsentIntents(pairing: pairing)
+            if defaults.string(forKey: Self.widgetRevokedPairingKey) == pairing {
+                saveQueuedWidgetEnableIntent(nil)
+                saveWidgetConsentIntent(.init(pairing: pairing, enabled: true, expectedRevision: 0,
+                                               renewsRevokedRegistration: true))
+                widgetConsentRetryAfter = nil
+                refreshWidgetConsent(force: true)
+            } else if let withdrawal = widgetConsentIntent, withdrawal.pairing == pairing, !withdrawal.enabled {
+                saveQueuedWidgetEnableIntent(.init(pairing: pairing, enabled: true, followsExplicitWidgetOff: true))
+                widgetConsentRetryAfter = nil
+                refreshWidgetConsent(force: true)
+            }
         }
         observedWidgetPlacement = nil
         lastAutomaticPassiveQueryAt = nil
@@ -13391,8 +13408,8 @@ public final class DJConnectAppModel: ObservableObject {
         defaults.removeObject(forKey: Self.widgetRevokedPairingKey)
     }
 
-    private func deactivateWidgetToggle(pairing: String, revoked: Bool) {
-        defaults.set(true, forKey: Self.suppressPlacedWidgetPushKey)
+    private func deactivateWidgetToggle(pairing: String, revoked: Bool, renewal: WidgetConsentIntent? = nil) {
+        defaults.set(renewal == nil, forKey: Self.suppressPlacedWidgetPushKey)
         if revoked { defaults.set(pairing, forKey: Self.widgetRevokedPairingKey) }
         retireWidgetFirstKeyTask()
         confirmedWidgetConsent = nil
@@ -13400,7 +13417,7 @@ public final class DJConnectAppModel: ObservableObject {
         widgetPreparation = nil
         widgetConsentRetryAfter = nil
         saveQueuedWidgetEnableIntent(nil)
-        saveWidgetConsentIntent(nil)
+        saveWidgetConsentIntent(renewal)
         observedWidgetPlacement = nil
         lastAutomaticPassiveQueryAt = nil
         lastPublishedPassiveRevision = nil
@@ -13485,7 +13502,9 @@ public final class DJConnectAppModel: ObservableObject {
             } catch is DJConnectClient.WidgetPushRegistrationRevoked {
                 guard current() else { return }
                 guard renewing else {
-                    deactivateWidgetToggle(pairing: pending.pairing, revoked: true)
+                    let renewal = queuedWidgetEnableIntent?.renewal(afterRevocationOf: pending,
+                                                                     widgetIsEnabled: updatesPlacedWidgets)
+                    deactivateWidgetToggle(pairing: pending.pairing, revoked: true, renewal: renewal)
                     return
                 }
                 initial = nil
