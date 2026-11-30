@@ -10,7 +10,7 @@ public struct DJConnectDirectActivityArtworkCache: Codable {
     private let binding: String
     private let generation: String
     private let sequence: Int
-    private let entries: [String: Entry]
+    private var entries: [String: Entry]
 
     private struct Entry: Codable {
         let assetID: String
@@ -34,13 +34,19 @@ public struct DJConnectDirectActivityArtworkCache: Codable {
         entries = current
     }
 
-    func store() throws {
+    func store(for content: DJConnectPassiveActivityContent) throws {
         guard let container = Self.container else { throw CancellationError() }
-        try store(in: container)
+        try store(for: content, in: container)
     }
 
-    func store(in container: URL) throws {
-        let bytes = try PropertyListEncoder().encode(self)
+    func store(for content: DJConnectPassiveActivityContent, in container: URL) throws {
+        guard matches(content), content.directRenderDeadlines?.isCurrent(.frame) == true else { throw CancellationError() }
+        let now = Date()
+        var current = self
+        current.entries = entries.filter { slot, entry in
+            Self.isCurrent(entry, slot: slot, content: content, at: now)
+        }
+        let bytes = try PropertyListEncoder().encode(current)
         guard bytes.count <= Self.maximumBytes else { throw DJConnectError.invalidResponse }
         let file = container.appendingPathComponent(Self.filename)
         #if os(iOS)
@@ -92,13 +98,17 @@ public struct DJConnectDirectActivityArtworkCache: Codable {
 
     public func cover(slot: String, for content: DJConnectPassiveActivityContent, language: String, at time: Date)
         -> (bytes: Data, label: String)? {
-        guard (slot == "contribution" && content.currentContribution(at: time) != nil)
-                || (slot == "now_playing" && content.currentPlayback(at: time) != nil),
-              matches(content), let entry = entries[slot],
-              content.directRenderDeadlines?.isCurrent(.artwork(entry.assetID)) == true,
-              let utcExpiry = DJConnectHistoryEntry.date(entry.expiresAt), time < utcExpiry,
+        guard matches(content), let entry = entries[slot], Self.isCurrent(entry, slot: slot, content: content, at: time),
               (1...DirectRichOriginalArtwork.maximumBytes).contains(entry.bytes.count),
               SHA256.hash(data: entry.bytes).map({ String(format: "%02x", $0) }).joined() == entry.sha256 else { return nil }
         return (entry.bytes, entry.altText[language] ?? entry.altText["en"] ?? "")
+    }
+
+    private static func isCurrent(_ entry: Entry, slot: String, content: DJConnectPassiveActivityContent, at time: Date) -> Bool {
+        guard (slot == "contribution" && content.currentContribution(at: time) != nil)
+                || (slot == "now_playing" && content.currentPlayback(at: time) != nil),
+              content.directRenderDeadlines?.isCurrent(.artwork(entry.assetID)) == true,
+              let utcExpiry = DJConnectHistoryEntry.date(entry.expiresAt) else { return false }
+        return time < utcExpiry
     }
 }

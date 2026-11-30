@@ -13,13 +13,16 @@ import Foundation
     }
 
     public var isCurrent: Bool {
-        !Task.isCancelled && ownerIsCurrent() && snapshot.isCurrent(at: Date()) &&
-            snapshot.rich?.directRenderDeadlines?.isCurrent(.frame) == true
+        let now = Date()
+        guard !Task.isCancelled, ownerIsCurrent(), snapshot.isCurrent(at: now), let content = snapshot.rich,
+              content.directRenderDeadlines?.isCurrent(.frame) == true else { return false }
+        return (content.contribution == nil || content.currentContribution(at: now) != nil) &&
+            (content.nowPlaying == nil || content.currentPlayback(at: now) != nil)
     }
 
     public func stageArtwork() throws {
-        guard isCurrent else { throw CancellationError() }
-        try images.store()
+        guard isCurrent, let content = snapshot.rich else { throw CancellationError() }
+        try images.store(for: content)
     }
 }
 
