@@ -13338,6 +13338,7 @@ public final class DJConnectAppModel: ObservableObject {
 
     var canRecoverWidgetPairing: Bool {
         identity.clientType == .ios && pairingStatus == .paired && !isDemoMode && widgetRecoveryOrigin != nil
+            && (tokenStore as? DJConnectUserDefaultsTokenStore)?.supportsWidgetPairRecovery == true
     }
 
     func recoverWidgetPairing(ownerQRCode: String) async throws {

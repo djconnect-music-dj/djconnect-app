@@ -94,7 +94,7 @@ public final class DJConnectUserDefaultsTokenStore: DJConnectTokenStore, @unchec
         }
     }
 
-    var canPromoteWidgetPairRecovery: Bool { protectedStorage != nil }
+    public var supportsWidgetPairRecovery: Bool { protectedStorage != nil }
 
     /// The old credential is compared under the same lock as normal app writes.
     /// After promotion, ordinary requests read the device-only Keychain item.

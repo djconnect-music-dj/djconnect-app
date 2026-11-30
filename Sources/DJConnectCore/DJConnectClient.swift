@@ -386,7 +386,7 @@ public final class DJConnectClient: Sendable {
         guard identity.clientType == .ios, baseURL == expectedPairedOrigin,
               DJConnectHybridTransport.trustedOrigin(baseURL), await isCurrent(),
               let tokenStore = tokenStore as? DJConnectUserDefaultsTokenStore,
-              tokenStore.canPromoteWidgetPairRecovery, ownerQRCode.utf8.count <= 1024,
+              tokenStore.supportsWidgetPairRecovery, ownerQRCode.utf8.count <= 1024,
               let object = try JSONSerialization.jsonObject(with: Data(ownerQRCode.utf8)) as? [String: Any],
               Set(object.keys) == ["contract_version", "operation_id", "original_generation", "binding_digest", "challenge"]
         else { throw DJConnectError.invalidResponse }
@@ -423,7 +423,7 @@ public final class DJConnectClient: Sendable {
         guard identity.clientType == .ios, baseURL == expectedPairedOrigin,
               DJConnectHybridTransport.trustedOrigin(baseURL), await isCurrent(),
               let tokenStore = tokenStore as? DJConnectUserDefaultsTokenStore,
-              tokenStore.canPromoteWidgetPairRecovery else { return false }
+              tokenStore.supportsWidgetPairRecovery else { return false }
         let original = try loadedToken()
         let source = DJConnectPairRecoveryCredentialStage.PairedSource(origin: baseURL,
                                                                       deviceID: identity.deviceID, credential: original)
@@ -521,7 +521,7 @@ public final class DJConnectClient: Sendable {
     ) async throws -> DJConnectPairRecoveryCredentialStage.Status {
         guard identity.clientType == .ios,
               let store = tokenStore as? DJConnectUserDefaultsTokenStore,
-              store.canPromoteWidgetPairRecovery, await isCurrent(), !Task.isCancelled
+              store.supportsWidgetPairRecovery, await isCurrent(), !Task.isCancelled
         else { throw DJConnectError.invalidResponse }
         return try await stage.activate(for: scope) { scope, generation, replacement in
             try store.promoteWidgetPairRecovery(scope: scope, generation: generation,
