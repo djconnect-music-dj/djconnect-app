@@ -19185,7 +19185,15 @@ public final class DJConnectAppModel: ObservableObject {
               before.snapshot.session?.session_id == intent.sessionID, !before.requiresSelection else { throw DJConnectError.invalidResponse }
         let encoded: Data
         if request.operation == .watchWidgetAuthorize {
-            encoded = try encoder.encode(await client.authorizeWatchWidget(sessionID: intent.sessionID, enabled: intent.enabled))
+            if intent.enabled {
+                guard intent.grantID == nil else { throw DJConnectError.invalidResponse }
+                encoded = try encoder.encode(await client.authorizeWatchWidget(sessionID: intent.sessionID))
+            } else {
+                guard let expectedGrant = intent.grantID else { throw DJConnectError.invalidResponse }
+                try await client.disableWatchWidget(sessionID: intent.sessionID, expectedGrantID: expectedGrant,
+                    isCurrent: { watchIsCurrent() })
+                encoded = try encoder.encode(Optional<DJConnectWatchWidgetResponse>.none)
+            }
         } else if request.operation == .watchWidgetRead {
             guard let grant = intent.grantID else { throw DJConnectError.invalidResponse }
             encoded = try encoder.encode(await client.readWatchWidget(sessionID: intent.sessionID, grantID: grant))

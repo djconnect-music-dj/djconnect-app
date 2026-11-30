@@ -1128,18 +1128,19 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     func setWatchWidgetDisplayEnabled(_ enabled: Bool) {
         if !enabled {
-            let previous = watchWidgetScope, hadGrant = watchWidgetGrant != nil
+            let previous = watchWidgetScope, previousGrant = watchWidgetGrant
             let pairing = companionPairingIntent?.identifier
             let retired = watchWidgetPushChoice?.revoked == true && watchWidgetPushChoice?.pairing == pairing
             clearWatchWidgetChoice(retiredPairing: retired ? pairing : nil)
             if let pairing { watchWidgetPushWithdrawal = .init(pairing: pairing, enabled: false) }
             Task { await refreshOwnWatchWidget() }
             Task {
-                guard hadGrant, let previous, isAppForeground, canUseBackend,
+                guard let previous, let previousGrant, isAppForeground, canUseBackend,
                       stableInstallID == previous.owner, companionPairingIntent?.identifier == pairing,
                       foregroundSession.current()?.settings.binding == previous.binding else { return }
                 let _: DJConnectWatchWidgetResponse? = try? await sendCompanionHARequest(.watchWidgetAuthorize,
-                    payload: DJConnectWatchWidgetAction(sessionID: previous.session, binding: previous.binding, enabled: false))
+                    payload: DJConnectWatchWidgetAction(sessionID: previous.session, binding: previous.binding,
+                        grantID: previousGrant, enabled: false))
             }
             return
         }
@@ -1211,11 +1212,12 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         let configurations = try await WidgetCenter.shared.currentConfigurations()
         guard valid() else { return false }
         guard configurations.contains(where: { kinds.contains($0.kind) && $0.family == .accessoryRectangular }) else {
-            let hadGrant = watchWidgetGrant != nil
+            let previousGrant = watchWidgetGrant
             clearOwnWatchWidget()
-            if hadGrant {
+            if let previousGrant {
                 let _: DJConnectWatchWidgetResponse? = try? await sendCompanionHARequest(.watchWidgetAuthorize,
-                    payload: DJConnectWatchWidgetAction(sessionID: scope.session, binding: scope.binding, enabled: false))
+                    payload: DJConnectWatchWidgetAction(sessionID: scope.session, binding: scope.binding,
+                        grantID: previousGrant, enabled: false))
             }
             return false
         }

@@ -3406,7 +3406,7 @@ public extension DJConnectClient {
         return try await sessionArtworkTransport.load(request, width: artwork.width, height: artwork.height)
     }
 
-    func watchWidgetAvailable() async throws -> Bool {
+    func watchWidgetAvailable(requiresConditionalDisable: Bool = false) async throws -> Bool {
         guard identity.clientType == .watchos else { return false }
         struct Capabilities: Decodable {
             struct Descriptor: Decodable, PassiveSurfaceOwnerPolicy {
@@ -3414,6 +3414,7 @@ public extension DJConnectClient {
                     let scope: String; let surface: String; let client_type: String
                     let contract_version: Int; let projection_version: Int
                     let explicit_consent_required: Bool; let locked_display_required: Bool; let background_delivery: Bool
+                    let conditional_disable: Bool?
 
                     func validatesReadOnlyWatchWidget() -> Bool {
                         scope == "paired_watch_widget_v1" && surface == "watch_widget" && client_type == "watchos" &&
@@ -3429,22 +3430,36 @@ public extension DJConnectClient {
         let request = try sessionHistoryReadRequest(route: "capabilities")
         let r = try decoder.decode(Capabilities.self, from: await sessionArtworkTransport.prepare(request))
         guard r.success, let c = r.passive_session_surface, let w = c.watch_widget else { return false }
-        return c.validatesOwnerAuthentication() && c.validatesReadOnlyCachePolicy() && w.validatesReadOnlyWatchWidget()
+        return c.validatesOwnerAuthentication() && c.validatesReadOnlyCachePolicy() && w.validatesReadOnlyWatchWidget() &&
+            (!requiresConditionalDisable || w.conditional_disable == true)
     }
-    func authorizeWatchWidget(sessionID: String, enabled: Bool) async throws -> DJConnectWatchWidgetResponse? {
+    private func watchWidgetAuthorizationRequest(sessionID: String, expectedGrantID: String? = nil) throws -> URLRequest {
         guard identity.clientType == .watchos, DJConnectPassiveSession.identifier(sessionID) else { throw DJConnectError.invalidResponse }
-        let body: [String: Any] = ["contract_version": 1, "projection_version": 1, "device_id": identity.deviceID,
+        let enabled = expectedGrantID == nil
+        var body: [String: Any] = ["contract_version": 1, "projection_version": 1, "device_id": identity.deviceID,
             "client_type": "watchos", "session_id": sessionID, "surface": "watch_widget", "enabled": enabled,
             "os_snapshot_cache": enabled, "locked_display": true]
-        let bytes = try await sessionArtworkTransport.prepare(passiveSurfacePOST(path: "authorize", body: body))
-        if !enabled {
-            struct Disabled: Decodable { let success: Bool; let contract_version: Int; let state: String }
-            let value = try decoder.decode(Disabled.self, from: bytes)
-            guard value.success, value.contract_version == 1, value.state == "disabled" else { throw DJConnectError.invalidResponse }
-            return nil
-        }
+        if let expectedGrantID { body["expected_grant_id"] = expectedGrantID }
+        return try passiveSurfacePOST(path: "authorize", body: body)
+    }
+    func authorizeWatchWidget(sessionID: String) async throws -> DJConnectWatchWidgetResponse {
+        let bytes = try await sessionArtworkTransport.prepare(watchWidgetAuthorizationRequest(sessionID: sessionID))
         let r = try decoder.decode(DJConnectWatchWidgetResponse.self, from: bytes)
         guard r.validates(sessionID: sessionID) else { throw DJConnectError.invalidResponse }; return r
+    }
+
+    @MainActor func disableWatchWidget(sessionID: String, expectedGrantID: String,
+        isCurrent: @MainActor () -> Bool) async throws {
+        guard identity.clientType == .watchos,
+              expectedGrantID.range(of: #"\A[A-Za-z0-9_-]{32}\z"#, options: .regularExpression) != nil,
+              isCurrent(), !Task.isCancelled else { throw DJConnectError.invalidResponse }
+        guard try await watchWidgetAvailable(requiresConditionalDisable: true),
+              isCurrent(), !Task.isCancelled else { throw DJConnectError.invalidResponse }
+        let request = try watchWidgetAuthorizationRequest(sessionID: sessionID, expectedGrantID: expectedGrantID)
+        struct Disabled: Decodable { let success: Bool; let contract_version: Int; let state: String }
+        let value = try decoder.decode(Disabled.self, from: await sessionArtworkTransport.prepare(request))
+        guard isCurrent(), !Task.isCancelled, value.success,
+              value.contract_version == 1, value.state == "disabled" else { throw DJConnectError.invalidResponse }
     }
     func readWatchWidget(sessionID: String, grantID: String) async throws -> DJConnectWatchWidgetResponse {
         guard identity.clientType == .watchos, [sessionID, grantID].allSatisfy(DJConnectPassiveSession.identifier) else { throw DJConnectError.invalidResponse }
