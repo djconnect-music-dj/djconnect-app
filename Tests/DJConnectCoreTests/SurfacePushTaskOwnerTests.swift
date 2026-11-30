@@ -509,16 +509,21 @@ extension SurfacePushTaskOwnerTests {
     let old = String(repeating: "a", count: 64), successor = String(repeating: "b", count: 64)
     let legacy = Intent(pairing: "paired", enabled: false, expectedRevision: 1)
     var restoredLegacy = try JSONDecoder().decode(Intent.self, from: JSONEncoder().encode(legacy))
-    #expect(!restoredLegacy.pinActiveConsentEpoch(successor, revision: 1))
+    let legacyAcceptedSuccessor = restoredLegacy.pinActiveConsentEpoch(successor, revision: 1)
+    #expect(!legacyAcceptedSuccessor)
 
     var fresh = Intent(pairing: "paired", enabled: false, canBindConsentEpoch: true)
-    #expect(fresh.pinActiveConsentEpoch(old, revision: 1))
+    let freshAcceptedOriginal = fresh.pinActiveConsentEpoch(old, revision: 1)
+    #expect(freshAcceptedOriginal)
     var restored = try JSONDecoder().decode(Intent.self, from: JSONEncoder().encode(fresh))
-    #expect(!restored.pinActiveConsentEpoch(successor, revision: 1))
-    #expect(restored.pinActiveConsentEpoch(old, revision: 2))
+    let restoredAcceptedSuccessor = restored.pinActiveConsentEpoch(successor, revision: 1)
+    #expect(!restoredAcceptedSuccessor)
+    let restoredAcceptedOriginal = restored.pinActiveConsentEpoch(old, revision: 2)
+    #expect(restoredAcceptedOriginal)
     #expect(restored.operationID == fresh.operationID && restored.expectedRevision == 1)
     restored.consentEpochSuperseded = true
-    #expect(!restored.pinActiveConsentEpoch(old, revision: 1))
+    let supersededAcceptedOriginal = restored.pinActiveConsentEpoch(old, revision: 1)
+    #expect(!supersededAcceptedOriginal)
 }
 
 @Test @MainActor func widgetTerminalRevocationKeepsOnlyFreshExplicitOptInAfterWithdrawal() throws {
