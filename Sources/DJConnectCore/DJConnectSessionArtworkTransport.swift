@@ -179,7 +179,7 @@ final class DJConnectSessionArtworkTransport: Sendable {
 
     static func hasConfirmedWidgetRevocation(_ data: Data) -> Bool {
         guard let fields = try? RendezvousFlatJSON.parse(data, maximumBytes: 1024) else { return false }
-        return fields["success"] == .bool(false) && fields["error"] == .string("native_widget_registration_revoked")
+        return fields == ["error": .string("native_widget_registration_revoked")]
     }
 
     static func decode(_ data: Data, mime: String, width: Int, height: Int, maximumPixelSize: Int = 512) throws -> DJConnectSessionArtworkImage {
