@@ -503,3 +503,52 @@ extension SurfacePushTaskOwnerTests {
     #expect(try pending()["operationID"] as? String == original["operationID"] as? String)
     #expect(!restored.nativePushAllowed(.widget))
 }
+
+@Test @MainActor func widgetTerminalRevocationKeepsOnlyFreshExplicitOptInAfterWithdrawal() throws {
+    typealias Intent = DJConnectAppModel.WidgetConsentIntent
+    let withdrawal = Intent(pairing: "paired", enabled: false)
+    let explicit = Intent(pairing: "paired", enabled: true, followsExplicitWidgetOff: true)
+    let renewal = try #require(explicit.renewal(afterRevocationOf: withdrawal, widgetIsEnabled: true))
+    #expect(renewal.operationID == explicit.operationID && renewal.operationID != withdrawal.operationID)
+    #expect(renewal.expectedRevision == 0 && !renewal.confirmed && renewal.renewsRevokedRegistration == true)
+
+    let automatic = Intent(pairing: "paired", enabled: true)
+    let otherPairing = Intent(pairing: "repaired", enabled: false)
+    let sameOperation = Intent(pairing: "paired", enabled: true, operationID: withdrawal.operationID, followsExplicitWidgetOff: true)
+    let oldIntent = Intent(pairing: "paired", enabled: true, expectedRevision: 4, confirmed: true, followsExplicitWidgetOff: true)
+    #expect(explicit.renewal(afterRevocationOf: withdrawal, widgetIsEnabled: false) == nil)
+    #expect(explicit.renewal(afterRevocationOf: otherPairing, widgetIsEnabled: true) == nil)
+    #expect(explicit.renewal(afterRevocationOf: oldIntent, widgetIsEnabled: true) == nil)
+    #expect(automatic.renewal(afterRevocationOf: withdrawal, widgetIsEnabled: true) == nil)
+    #expect(oldIntent.renewal(afterRevocationOf: withdrawal, widgetIsEnabled: true) == nil)
+    #expect(sameOperation.renewal(afterRevocationOf: withdrawal, widgetIsEnabled: true) == nil)
+}
+
+@Test(.isolatedClientResources) @MainActor func widgetSettingsOffOnRemembersItsOwnOptInDuringPendingOff() throws {
+    let name = "widget-settings-explicit-queue-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set("synthetic-original-install", forKey: "DJConnectHAInstallID")
+    let model = DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-token"), startBackgroundTasks: false)
+    defer { model.markInactiveSession() }
+    let intentKey = "DJConnectWidgetConsent.v1"
+    let queueKey = "DJConnectWidgetConsentReenable.v1"
+    typealias Intent = DJConnectAppModel.WidgetConsentIntent
+    let decoder = JSONDecoder()
+
+    #expect(model.canChooseNativePushConsent && model.updatesPlacedWidgets)
+    model.setUpdatesPlacedWidgets(false)
+    let off = try decoder.decode(Intent.self, from: #require(defaults.data(forKey: intentKey)))
+    #expect(!off.enabled && !model.updatesPlacedWidgets)
+
+    model.setUpdatesPlacedWidgets(true)
+    let on = try decoder.decode(Intent.self, from: #require(defaults.data(forKey: queueKey)))
+    let stillPending = try decoder.decode(Intent.self, from: #require(defaults.data(forKey: intentKey)))
+    #expect(stillPending == off && on.operationID != off.operationID)
+    #expect(model.updatesPlacedWidgets && model.nativePushConsentGeneration(.widget) == nil)
+    #expect(on.renewal(afterRevocationOf: off, widgetIsEnabled: model.updatesPlacedWidgets)?.expectedRevision == 0)
+
+    model.setUpdatesPlacedWidgets(false)
+    #expect(defaults.data(forKey: queueKey) == nil && !model.updatesPlacedWidgets)
+    #expect(on.renewal(afterRevocationOf: off, widgetIsEnabled: model.updatesPlacedWidgets) == nil)
+}
