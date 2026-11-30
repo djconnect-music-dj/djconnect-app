@@ -326,12 +326,15 @@ extension SurfacePushHTTPTests {
         let request = try #require(SurfacePushHTTPWire.captured.first)
         #expect(request.url?.path.hasSuffix("/push/surface/watch-read") == true)
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + credential)
-        var otherFrame = frame
-        otherFrame["binding_id"] = "other-watch-binding"
-        SurfacePushHTTPWire.setup(try JSONSerialization.data(withJSONObject: response.merging(["passive_session": otherFrame]) { _, next in next }))
-        await #expect(throws: (any Error).self) {
-            _ = try await wire.watchWidgetRead(token, original: original, grant: grant,
-                originalDeadline: deadline, isCurrent: { true })
+        for stale: [String: Any] in [["binding_id": "other-watch-binding"], ["delivery_sequence": 1]] {
+            let rejectedFrame = frame.merging(stale) { _, next in next }
+            var rejectedResponse = response
+            rejectedResponse["passive_session"] = rejectedFrame
+            SurfacePushHTTPWire.setup(try JSONSerialization.data(withJSONObject: rejectedResponse))
+            await #expect(throws: DJConnectError.invalidResponse) {
+                _ = try await wire.watchWidgetRead(token, original: original, grant: grant,
+                    originalDeadline: deadline, isCurrent: { true })
+            }
         }
     }
 

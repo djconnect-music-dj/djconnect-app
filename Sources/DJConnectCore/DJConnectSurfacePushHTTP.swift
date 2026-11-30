@@ -182,7 +182,8 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
               read.registration.platform == original.platform, read.registration.token_role == original.token_role,
               read.registration.expires_at_ms == original.expires_at_ms, read.registration.cache_policy == original.cache_policy,
               frame.session_id == sessionID, frame.binding_id == grant.passive_session.binding_id,
-              frame.generation == grant.passive_session.generation, frame.isCurrent(at: now),
+              frame.generation == grant.passive_session.generation,
+              frame.delivery_sequence >= grant.passive_session.delivery_sequence, frame.isCurrent(at: now),
               let frameExpiry = DJConnectHistoryEntry.date(frame.expires_at),
               frameExpiry <= Date(timeIntervalSince1970: Double(original.expires_at_ms) / 1000),
               ContinuousClock.now.advanced(by: .seconds(frameExpiry.timeIntervalSince(now))) <= originalDeadline else {
