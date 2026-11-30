@@ -223,6 +223,39 @@ import DJConnectUI
     #expect(!DJConnectSessionSurfacePresentation.canRequest(identity, build: "2", in: defaults))
 }
 
+@Test(.isolatedClientResources) func systemEndedActivityReleasesOnlyItsCurrentRequest() throws {
+    let suite = "surface-system-ended-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let presentation = DJConnectSessionSurfacePresentation.identity(for: "session", in: defaults)
+    DJConnectSessionSurfacePresentation.requested(presentation, build: "40561", activityID: "current", in: defaults)
+    DJConnectSessionSurfacePresentation.observedSystemEnd(presentation, activityID: "stale", in: defaults)
+    DJConnectSessionSurfacePresentation.observedSystemEnd(UUID().uuidString, activityID: "current", in: defaults)
+    #expect(!DJConnectSessionSurfacePresentation.canRequest(presentation, build: "40561", in: defaults))
+
+    DJConnectSessionSurfacePresentation.observedSystemEnd(presentation, activityID: "current", in: defaults)
+    #expect(DJConnectSessionSurfacePresentation.canRequest(presentation, build: "40561", in: defaults))
+    #expect(DJConnectSessionSurfacePresentation.matches(presentation, sessionID: "session", in: defaults))
+}
+
+@Test(.isolatedClientResources) func systemEndedActivityCannotReopenDismissedOrPreviousSession() throws {
+    let suite = "surface-system-ended-withdrawn-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let first = DJConnectSessionSurfacePresentation.identity(for: "session-a", in: defaults)
+    DJConnectSessionSurfacePresentation.requested(first, build: "40561", activityID: "a", in: defaults)
+    _ = DJConnectSessionSurfacePresentation.identity(for: "session-b", in: defaults)
+    DJConnectSessionSurfacePresentation.observedSystemEnd(first, activityID: "a", in: defaults)
+    #expect(defaults.string(forKey: DJConnectSessionSurfacePresentation.requestedKey) == first)
+
+    let second = DJConnectSessionSurfacePresentation.identity(for: "session-b", in: defaults)
+    DJConnectSessionSurfacePresentation.requested(second, build: "40561", activityID: "b", in: defaults)
+    DJConnectSessionSurfacePresentation.userDismissed(second, activityID: "b", in: defaults)
+    DJConnectSessionSurfacePresentation.observedSystemEnd(second, activityID: "b", in: defaults)
+    #expect(!DJConnectSessionSurfacePresentation.canRequest(second, build: "40562", in: defaults))
+    #expect(defaults.string(forKey: DJConnectSessionSurfacePresentation.requestedKey) == second)
+}
+
 @Test(.isolatedClientResources) func confirmedSessionMoodImmediatelyOutranksOlderRichWidgetPalette() throws {
     let now = Date(timeIntervalSince1970: 1_790_000_000)
     let before = DJConnectSessionSurfaceSnapshot(observedAt: now, theme: .chill)

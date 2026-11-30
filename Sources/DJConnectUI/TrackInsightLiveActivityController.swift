@@ -29,8 +29,9 @@ enum DJConnectSessionSurfaceActivityController {
             self.activity = activity; originalAttributes = attributes; self.custody = custody
             dispatchCapture = capture
         }
+        var ownsLifecycle: Bool { !isRetired && custody.isOwnerCurrent }
         var isCurrent: Bool {
-            guard !isRetired, custody.isOwnerCurrent,
+            guard ownsLifecycle,
                   activity.activityState == .active || activity.activityState == .stale,
                   (try? JSONEncoder().encode(activity.attributes)) == originalAttributes else { return false }
             let inventory = Activity<DJConnectSessionLiveActivityAttributes>.activities.filter { $0.id == activity.id }
@@ -94,7 +95,13 @@ enum DJConnectSessionSurfaceActivityController {
                     DJConnectSessionSurfacePresentation.userDismissed(activity.attributes.presentationID, activityID: activity.id, in: .standard)
                     break
                 }
-                if state == .ended { break }
+                if state == .ended {
+                    if let originalTarget, nativeTargets[activity.id] === originalTarget, originalTarget.ownsLifecycle {
+                        DJConnectSessionSurfacePresentation.observedSystemEnd(activity.attributes.presentationID,
+                            activityID: activity.id, in: .standard)
+                    }
+                    break
+                }
             }
             withdrawPush(activity, target: originalTarget)
             stateObservers[activity.id] = nil
