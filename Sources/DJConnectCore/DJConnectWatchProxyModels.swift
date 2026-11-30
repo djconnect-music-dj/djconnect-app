@@ -38,6 +38,39 @@ public struct DJConnectWatchWidgetConsent: Codable, Equatable, Sendable {
             self.binding == binding && self.pairing == pairing &&
             purpose == "paired_watch_widget_v1:track_cover_locked_display"
     }
+
+    /// Local intent awaiting the Watch's own authoritative Core revision.
+    public struct PushChoice: Codable, Sendable {
+        public let pairing: String
+        public let enabled: Bool
+        public let operationID: UUID
+        public var expectedRevision: Int64?
+        public var confirmed: Bool?
+        public var superseded: Bool?
+        public var revoked: Bool?
+        public let followsWithdrawal: UUID?
+
+        public init(pairing: String, enabled: Bool, operationID: UUID = UUID(),
+                    expectedRevision: Int64? = nil, revoked: Bool? = nil, followsWithdrawal: UUID? = nil) {
+            self.pairing = pairing; self.enabled = enabled; self.operationID = operationID
+            self.expectedRevision = expectedRevision; self.revoked = revoked
+            self.followsWithdrawal = followsWithdrawal
+        }
+
+        public func renewal(afterRevokedWithdrawal withdrawal: Self, displayEnabled: Bool) -> Self? {
+            guard displayEnabled, !withdrawal.enabled, enabled, pairing == withdrawal.pairing,
+                  operationID != withdrawal.operationID, followsWithdrawal == withdrawal.operationID,
+                  confirmed != true, superseded != true, expectedRevision == nil else { return nil }
+            var renewal = self
+            renewal.expectedRevision = 0
+            renewal.revoked = true
+            return renewal
+        }
+
+        public var firstKeyRenewalOperationID: UUID? {
+            enabled && expectedRevision == 0 && revoked == true ? operationID : nil
+        }
+    }
 }
 
 public struct DJConnectWatchWidgetProjection: Codable, Equatable, Sendable {
