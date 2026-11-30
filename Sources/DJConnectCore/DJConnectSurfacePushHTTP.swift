@@ -123,6 +123,15 @@ public struct DJConnectSurfacePushStatus: Decodable, Sendable {
     }
 }
 
+private struct DJConnectWatchWidgetBackgroundRead: Decodable {
+    let success: Bool
+    let contract_version: Int
+    let registration: DJConnectSurfacePushReceipt
+    let passive_session: DJConnectWatchWidgetProjection
+    let artwork_b64: String?
+    let cache_policy: String
+}
+
 /// This client owns no paired token store. Its only request authentication is
 /// the separately scoped original read credential, never an app/issuer bearer.
 @MainActor public final class DJConnectSurfaceBackgroundHTTP {
@@ -148,6 +157,51 @@ public struct DJConnectSurfacePushStatus: Decodable, Sendable {
             isCurrent: { isCurrent() && self.nowMS() < original.expires_at_ms })
         guard let response = try? JSONDecoder().decode(DJConnectSurfacePushReadResponse.self,from:data) else { throw DJConnectError.invalidResponse }
         return response // Original admission, IDs/rights/deadlines still checked by the owner.
+    }
+
+    func watchWidgetRead(_ credential: DJConnectSurfaceBackgroundRead,
+                         original: DJConnectSurfacePushReceipt, grant: DJConnectWatchWidgetResponse,
+                         originalDeadline: ContinuousClock.Instant,
+                         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectWatchWidgetCache {
+        let sessionID = grant.passive_session.session_id
+        guard credential.matches(original), original.coordinate.isValid, original.state == "registered",
+              original.platform == "watchos", original.token_role == "widget", original.cache_policy == "private,no-store",
+              grant.validates(sessionID: sessionID), nowMS() < original.expires_at_ms,
+              original.expires_at_ms <= 9_007_199_254_740_991, ContinuousClock.now < originalDeadline else {
+            throw DJConnectError.invalidResponse
+        }
+        let data = try await sendRead(path: "watch-read", registrationID: original.registration_id,
+            credential: credential.credential, isCurrent: {
+                isCurrent() && ContinuousClock.now < originalDeadline && self.nowMS() < original.expires_at_ms
+            })
+        let read = try JSONDecoder().decode(DJConnectWatchWidgetBackgroundRead.self, from: data)
+        let frame = read.passive_session
+        let now = Date(timeIntervalSince1970: Double(nowMS()) / 1000)
+        guard read.success, read.contract_version == 1, read.cache_policy == original.cache_policy,
+              read.registration.coordinate == original.coordinate, read.registration.state == original.state,
+              read.registration.platform == original.platform, read.registration.token_role == original.token_role,
+              read.registration.expires_at_ms == original.expires_at_ms, read.registration.cache_policy == original.cache_policy,
+              frame.session_id == sessionID, frame.binding_id == grant.passive_session.binding_id,
+              frame.generation == grant.passive_session.generation, frame.isCurrent(at: now),
+              let frameExpiry = DJConnectHistoryEntry.date(frame.expires_at),
+              frameExpiry <= Date(timeIntervalSince1970: Double(original.expires_at_ms) / 1000),
+              ContinuousClock.now.advanced(by: .seconds(frameExpiry.timeIntervalSince(now))) <= originalDeadline else {
+            throw DJConnectError.invalidResponse
+        }
+        let image: Data?
+        if let encoded = read.artwork_b64 {
+            guard encoded.utf8.count <= 32_000, let decoded = Data(base64Encoded: encoded),
+                  !decoded.isEmpty, decoded.base64EncodedString() == encoded, frame.currentArtwork(at: now) != nil else {
+                throw DJConnectError.invalidResponse
+            }
+            image = decoded
+        } else {
+            guard frame.artwork.isEmpty else { throw DJConnectError.invalidResponse }
+            image = nil
+        }
+        guard isCurrent(), !Task.isCancelled, ContinuousClock.now < originalDeadline,
+              nowMS() < original.expires_at_ms else { throw CancellationError() }
+        return try DJConnectWatchWidgetCache(projection: frame, image: image, at: now)
     }
 
     func retainedWidgetRead(_ authorization: DJConnectRetainedWidgetAuthorization,

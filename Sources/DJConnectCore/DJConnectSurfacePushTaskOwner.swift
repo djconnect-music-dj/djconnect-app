@@ -95,7 +95,7 @@ import Foundation
         }
         return true
     }
-    public var hasOwnedTask: Bool { task != nil || readTask != nil || retainedReadTask != nil || statusTask != nil }
+    public var hasOwnedTask: Bool { task != nil || readTask != nil || retainedReadTask != nil || watchReadTask != nil || statusTask != nil }
     public var observationGeneration: UUID { epoch }
     private let role: Role
     private let provider: ((Scope, Candidate) -> Admission?)?
@@ -106,6 +106,7 @@ import Foundation
     private var expiryTask: Task<Void, Never>?
     private var readTask: Task<DJConnectSurfacePushReadResponse?, Error>?
     private var retainedReadTask: Task<DJConnectPassiveSession?, Error>?
+    private var watchReadTask: Task<DJConnectWatchWidgetCache, Error>?
     private var statusTask: Task<DJConnectSurfacePushStatus?, Error>?
     private var readGeneration = UUID()
     private var statusGeneration = UUID()
@@ -280,6 +281,7 @@ import Foundation
         readGeneration = UUID(); statusGeneration = UUID()
         readTask?.cancel(); readTask = nil; statusTask?.cancel(); statusTask = nil
         retainedReadTask?.cancel(); retainedReadTask = nil
+        watchReadTask?.cancel(); watchReadTask = nil
     }
     /// Status is metadata only: it never reconstructs credentials or admission.
     public func status() async throws -> DJConnectSurfacePushStatus? {
@@ -301,7 +303,7 @@ import Foundation
     /// This original scoped read never publishes a native cache or mints a
     /// field/extension lifetime. Cold B and display rights are separate gates.
     public func read() async throws -> DJConnectSurfacePushReadResponse? {
-        guard !Task.isCancelled, readTask == nil, retainedReadTask == nil,
+        guard !Task.isCancelled, readTask == nil, retainedReadTask == nil, watchReadTask == nil,
               hasReadCustody, let scope, let value = registered else { return nil }
         let captured = epoch, operation = UUID(); readGeneration = operation
         let pending = Task<DJConnectSurfacePushReadResponse?, Error> {
@@ -331,7 +333,7 @@ import Foundation
     /// grant in this process. The scoped credential never leaves this task.
     func readRetainedWidget(_ grant: DJConnectRetainedWidgetGrant,
                             grantIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectPassiveSession? {
-        guard role == .widget, !Task.isCancelled, readTask == nil, retainedReadTask == nil,
+        guard role == .widget, !Task.isCancelled, readTask == nil, retainedReadTask == nil, watchReadTask == nil,
               hasReadCustody, let scope, scope.sessionID == grant.sessionID, let value = registered,
               grantIsCurrent() else { return nil }
         let operation = UUID()
@@ -355,6 +357,30 @@ import Foundation
               let result, result.isCurrent(at: now) else { return nil }
         return result
     }
+    func readWatchWidget(grant: DJConnectWatchWidgetResponse,
+                         grantIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectWatchWidgetCache? {
+        guard role == .widget, let scope, scope.clientType == "watchos", scope.consentGeneration != nil,
+              scope.sessionID == grant.passive_session.session_id, readTask == nil, retainedReadTask == nil, watchReadTask == nil,
+              hasReadCustody, let value = registered, value.candidate.platform == "watchos", grantIsCurrent() else { return nil }
+        let operation = UUID()
+        readGeneration = operation
+        let current: @MainActor @Sendable () -> Bool = {
+            !Task.isCancelled && self.readGeneration == operation && self.scope == scope &&
+                self.hasReadCustody && self.candidate == value.candidate && grantIsCurrent()
+        }
+        // Reuse the one registration read window and original Watch consent.
+        let pending = Task<DJConnectWatchWidgetCache, Error> {
+            let transport = try value.client.nativeSurfaceBackgroundTransport()
+            return try await transport.watchWidgetRead(value.read, original: value.receipt, grant: grant,
+                originalDeadline: value.pin.deadline, isCurrent: current)
+        }
+        watchReadTask = pending
+        defer { if readGeneration == operation { watchReadTask = nil } }
+        let result = try await withTaskCancellationHandler { try await pending.value } onCancel: { pending.cancel() }
+        guard current(), result.isCurrent(at: Date()) else { return nil }
+        return result
+    }
+
     /// Revoke claims local withdrawal synchronously; remote completion grants nothing.
     public func revoke() {
         // Copy NO read credential or native token into the revocation task.
@@ -398,6 +424,10 @@ import Foundation
     public func register(using client: DJConnectClient, observationGeneration: UUID) {
         guard client.identity.clientType == .watchos else { return }
         owner.register(using: client, observationGeneration: observationGeneration)
+    }
+    public func read(grant: DJConnectWatchWidgetResponse,
+                     grantIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectWatchWidgetCache? {
+        try await owner.readWatchWidget(grant: grant, grantIsCurrent: grantIsCurrent)
     }
     public func withdrawLocally() { owner.withdrawLocally() }
 }
