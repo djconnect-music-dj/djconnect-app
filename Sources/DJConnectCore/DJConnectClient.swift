@@ -3717,7 +3717,12 @@ public extension DJConnectClient {
     /// The caller starts its separate context operation with a NEW C0 afterward.
     @MainActor public func prepareNativeWidgetSurface(sessionID: String, operationID: String,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
-        guard [.ios, .macos].contains(identity.clientType), DJConnectSurfacePushCoordinate.identifier(sessionID),
+        #if os(watchOS)
+        guard isWatchWidgetFirstKeyHost else { throw DJConnectError.invalidResponse }
+        #else
+        guard [.ios, .macos].contains(identity.clientType) else { throw DJConnectError.invalidResponse }
+        #endif
+        guard DJConnectSurfacePushCoordinate.identifier(sessionID),
               operationID.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", options: .regularExpression) != nil else {
             throw DJConnectError.invalidResponse
         }

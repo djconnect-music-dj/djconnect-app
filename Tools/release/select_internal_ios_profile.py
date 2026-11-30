@@ -27,6 +27,10 @@ def select_profile(profiles, bundle_id, device, signing_identity, now):
                        for cert in profile.get("DeveloperCertificates", []) if isinstance(cert, bytes))
         ):
             continue
+        if bundle_id == "dev.djconnect.ios.watch.complications" and (
+            allowed_bundle != bundle_id or entitlements.get("aps-environment") != "development"
+        ):
+            continue
         if allowed_bundle == bundle_id:
             exact.append((expiry, path, entitlements))
         elif allowed_bundle.endswith("*") and bundle_id.startswith(allowed_bundle[:-1]):

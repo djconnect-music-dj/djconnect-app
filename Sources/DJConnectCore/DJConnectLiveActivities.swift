@@ -452,10 +452,12 @@ public struct DJConnectWatchWidgetPushToken: Codable, Equatable, Sendable {
     public static let widgetKind = "DJConnectComplication"
     public let token: Data
     public let observedAt: Date
-    public init?(token: Data, extensionBundleID: String, widgetKinds: [String], at now: Date = Date()) {
+    public let signedEnvironment: DJConnectPushEnvironment?
+    public init?(token: Data, extensionBundleID: String, widgetKinds: [String], at now: Date = Date(),
+                 signedEnvironment: DJConnectPushEnvironment? = nil) {
         guard (16...2048).contains(token.count), extensionBundleID == Self.extensionBundleID,
               widgetKinds.contains(Self.widgetKind) else { return nil }
-        self.token = token; observedAt = now
+        self.token = token; observedAt = now; self.signedEnvironment = signedEnvironment
     }
     public static func replace(_ value: Self?, in defaults: UserDefaults) throws {
         if let value { defaults.set(try JSONEncoder().encode(value), forKey: storageKey) }
@@ -465,7 +467,7 @@ public struct DJConnectWatchWidgetPushToken: Codable, Equatable, Sendable {
         guard let data = defaults.data(forKey: storageKey), data.count <= 4096,
               let value = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
         return Self(token: value.token, extensionBundleID: extensionBundleID,
-                    widgetKinds: [widgetKind], at: value.observedAt)
+                    widgetKinds: [widgetKind], at: value.observedAt, signedEnvironment: value.signedEnvironment)
     }
 }
 
