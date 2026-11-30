@@ -13455,6 +13455,12 @@ public final class DJConnectAppModel: ObservableObject {
         objectWillChange.send()
     }
 
+    private func acceptWidgetRegistrationRevocation(for intent: WidgetConsentIntent) {
+        let renewal = queuedWidgetEnableIntent?.renewal(afterRevocationOf: intent,
+            widgetIsEnabled: updatesPlacedWidgets)
+        deactivateWidgetToggle(pairing: intent.pairing, revoked: true, renewal: renewal)
+    }
+
     private func saveWidgetConsentIntent(_ intent: WidgetConsentIntent?) {
         widgetConsentIntent = intent
         defaults.set(intent.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.widgetConsentIntentKey)
@@ -13531,9 +13537,7 @@ public final class DJConnectAppModel: ObservableObject {
             } catch is DJConnectClient.WidgetPushRegistrationRevoked {
                 guard current() else { return }
                 guard renewing else {
-                    let renewal = queuedWidgetEnableIntent?.renewal(afterRevocationOf: pending,
-                                                                     widgetIsEnabled: updatesPlacedWidgets)
-                    deactivateWidgetToggle(pairing: pending.pairing, revoked: true, renewal: renewal)
+                    acceptWidgetRegistrationRevocation(for: pending)
                     return
                 }
                 initial = nil
@@ -13553,6 +13557,12 @@ public final class DJConnectAppModel: ObservableObject {
                 do {
                     latest = try await client.confirmWidgetPushConsent(enabled: pending.enabled, operationID: pending.operationID,
                         expectedRevision: expected, isCurrent: current)
+                } catch is DJConnectClient.WidgetPushRegistrationRevoked {
+                    guard current() else { return }
+                    // This exact explicit renewal already owns a revision-zero
+                    // attempt. Keep its UUID until independent readback.
+                    if !renewing { acceptWidgetRegistrationRevocation(for: pending) }
+                    return
                 } catch is DJConnectClient.WidgetPushConsentSuperseded {
                     guard current() else { return }
                     // A later authoritative decision defeats an old opt-in.
@@ -13689,6 +13699,9 @@ public final class DJConnectAppModel: ObservableObject {
                 try await client.prepareNativeWidgetSurface(sessionID: session, operationID: operation, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 self.completedWidgetFirstKeyOperation = sourceReference
+            } catch is DJConnectClient.WidgetPushRegistrationRevoked {
+                guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
+                self.acceptWidgetRegistrationRevocation(for: intent)
             } catch {
                 // SDK completion must never hold the pure opt-out writer. Its
                 // original durable phase owns any late key/proof callback.

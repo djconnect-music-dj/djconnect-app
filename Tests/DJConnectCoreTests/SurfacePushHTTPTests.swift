@@ -493,6 +493,12 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
         if scenario == "conflict", request.httpMethod == "POST" { return (409, Data()) }
         let post = request.httpMethod == "POST"
         let readback = !post && count > 1
+        if (post && scenario == "terminalPOST") || (readback && scenario == "terminalReadback") {
+            return (409, Data(#"{"error":"native_widget_registration_revoked"}"#.utf8))
+        }
+        if (post && scenario == "temporaryPOST") || (readback && scenario == "temporaryReadback") {
+            return (503, Data(#"{"error":"rich_unavailable"}"#.utf8))
+        }
         var payload: [String: Any] = ["contract_version": 1, "enabled": count > 1, "revision": count == 1 ? 0 : 1]
         if post { payload["operation_id"] = operation.uuidString.lowercased() }
         if readback && ["withdrawn", "conflict"].contains(scenario) { payload["enabled"] = false; payload["revision"] = 2 }
@@ -543,6 +549,28 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
     }
     #expect(proofs == [nil, proof, nil, nil])
 }
+@Test(.isolatedClientResources, arguments: ["terminalPOST", "terminalReadback", "temporaryPOST", "temporaryReadback"])
+@MainActor func onlyExactTerminalWidgetConsentResponseCarriesRevocationAcrossBothPhases(_ scenario: String) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let client = fixture.client()
+    let current: @MainActor @Sendable () -> Bool = { fixture.current }
+    let initial = try await client.readWidgetPushConsent(isCurrent: current)
+    var authoritativeRevocation = false
+    do {
+        _ = try await client.confirmWidgetPushConsent(enabled: true, operationID: fixture.operation,
+            expectedRevision: initial.revision, isCurrent: current)
+        Issue.record("Expected the fixture response to refuse consent")
+    } catch is DJConnectClient.WidgetPushRegistrationRevoked {
+        authoritativeRevocation = true
+    } catch {
+        // Temporary backend failures retain the current local choice.
+    }
+    #expect(authoritativeRevocation == scenario.hasPrefix("terminal"))
+    #expect(fixture.requests.map(\.httpMethod) == (scenario.hasSuffix("POST") ? ["GET", "POST"] : ["GET", "POST", "GET"]))
+}
+
 @Test(.isolatedClientResources, arguments: ["committed", "withdrawn", "mismatch", "conflict", "auth", "owner", "lost"])
 @MainActor func ordinaryWidgetConsentRequiresIndependentCurrentReadback(_ scenario: String) async throws {
     let fixture = OrdinaryWidgetConsentFixture(scenario)
