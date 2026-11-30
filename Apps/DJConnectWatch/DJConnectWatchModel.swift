@@ -1248,7 +1248,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         var cache = prepared.cache
         let defaults = prepared.defaults, now = prepared.now
         try publishWatchWidgetCache(cache, defaults: defaults, isCurrent: valid)
-        prepareOwnWatchWidgetPush(scope: scope, grant: response.grant_id, defaults: defaults)
+        await prepareOwnWatchWidgetPush(scope: scope, grant: response.grant_id, defaults: defaults, isCurrent: valid)
+        guard valid() else { return }
         if cache.image == nil, let art = cache.projection.currentArtwork(at: now),
            let end = DJConnectHistoryEntry.date(art.expires_at) {
             let pixels: DJConnectWatchFlowArtwork = try await sendCompanionHARequest(.watchWidgetImage,
@@ -1261,13 +1262,51 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         }
     }
 
-    private func prepareOwnWatchWidgetPush(scope: WatchWidgetScope, grant: String, defaults: UserDefaults) {
+    // WidgetCenter can have a token before the extension callback runs. The
+    // framework object stays outside the model actor; only its bytes cross.
+    nonisolated private static func currentOwnWatchWidgetPushToken() async throws -> DJConnectWatchWidgetPushToken? {
+        guard !DJConnectLocalization.isQualificationProcess,
+              Bundle.main.bundleIdentifier == "dev.djconnect.ios.watch",
+              let plugins = Bundle.main.builtInPlugInsURL,
+              let widget = Bundle(url: plugins.appendingPathComponent("DJConnectWatchComplications.appex")),
+              widget.bundleIdentifier == DJConnectWatchWidgetPushToken.extensionBundleID,
+              let signedValue = widget.object(forInfoDictionaryKey: "DJConnectInternalAPNSEnvironment") as? String,
+              signedValue == DJConnectPushEnvironment.internalSigningEnvironment else { return nil }
+        let environment: DJConnectPushEnvironment
+        switch signedValue {
+        case "development": environment = .sandbox
+        case "production": environment = .production
+        default: return nil
+        }
+        guard let bytes = await WidgetCenter.shared.currentPushInfo?.token else { return nil }
+        let configured = try await WidgetCenter.shared.currentConfigurations()
+        guard configured.contains(where: {
+            $0.kind == DJConnectWatchWidgetPushToken.widgetKind && $0.family == .accessoryRectangular
+        }) else { return nil }
+        return DJConnectWatchWidgetPushToken(token: bytes, extensionBundleID: DJConnectWatchWidgetPushToken.extensionBundleID,
+            widgetKinds: [DJConnectWatchWidgetPushToken.widgetKind], signedEnvironment: environment)
+    }
+
+    private func prepareOwnWatchWidgetPush(scope: WatchWidgetScope, grant: String, defaults: UserDefaults,
+        isCurrent valid: () -> Bool) async {
         guard watchWidgetEnrollmentTask == nil, Date() >= watchWidgetEnrollmentRetryAfter,
               let pairing = companionPairingIntent?.identifier,
               nativePushOriginPairing == pairing,
               let baseURL = URL(string: nativePushOrigin),
-              DJConnectHybridTransport.trustedOrigin(baseURL),
-              let token = DJConnectWatchWidgetPushToken.load(from: defaults),
+              DJConnectHybridTransport.trustedOrigin(baseURL), valid() else { return }
+        let observed: DJConnectWatchWidgetPushToken?
+        if DJConnectWatchWidgetPushToken.load(from: defaults) == nil {
+            observed = try? await Self.currentOwnWatchWidgetPushToken()
+        } else {
+            observed = nil
+        }
+        guard watchWidgetEnrollmentTask == nil, Date() >= watchWidgetEnrollmentRetryAfter,
+              valid(), companionPairingIntent?.identifier == pairing,
+              nativePushOriginPairing == pairing, nativePushOrigin == baseURL.absoluteString else { return }
+        let callback = DJConnectWatchWidgetPushToken.load(from: defaults)
+        // A ready extension callback wins if it arrived while reading
+        // WidgetCenter. The host observation never overwrites its cache.
+        guard let token = callback ?? observed,
               let environment = token.signedEnvironment else { return }
         let epoch = watchWidgetEpoch
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
@@ -1280,10 +1319,12 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                   let session = self.foregroundSession.current(),
                   session.settings.binding == scope.binding, session.session?.id == scope.session,
                   session.session?.confirmedMoodRevision == scope.moodRevision,
-                  let group = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
-                  let latestToken = DJConnectWatchWidgetPushToken.load(from: group),
-                  latestToken.token == token.token,
-                  latestToken.signedEnvironment == token.signedEnvironment else { return false }
+                  let group = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) else { return false }
+            if let latest = DJConnectWatchWidgetPushToken.load(from: group) {
+                guard latest.token == token.token, latest.signedEnvironment == environment else { return false }
+            } else if callback != nil {
+                return false
+            }
             return self.stableInstallID == scope.owner
         }
         guard current() else { return }
