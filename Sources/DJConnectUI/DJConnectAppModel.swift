@@ -18081,6 +18081,7 @@ public final class DJConnectAppModel: ObservableObject {
             && pairingFlowTarget == .appleWatch && !isPairingScreenDismissed
         watchPairingAttemptActive = false
         applyWatchPairingCompletionPresentation(showConfirmation: showConfirmation)
+        let remoteOrigin = response.remoteSupported == false ? nil : response.haRemoteURL.flatMap(URL.init(string:))
         sendWatchProxyMessage([
             "type": "watch_proxy_pair_result",
             "device_id": registration.identity.deviceID,
@@ -18088,6 +18089,9 @@ public final class DJConnectAppModel: ObservableObject {
             "pair_code": setup.receiver.pairCode,
             "device_token": token,
             "ha_base_url": response.haLocalURL ?? Self.redactedURL(baseURL),
+            "ha_native_push_url": [remoteOrigin, baseURL]
+                .compactMap { $0 }.first(where: DJConnectHybridTransport.trustedOrigin)
+                .map(Self.redactedURL) ?? "",
             "connection_mode": haConnectionMode.rawValue,
             "remote_supported": remoteSupported,
             "music_backend": musicBackendSummary.musicBackend ?? "",

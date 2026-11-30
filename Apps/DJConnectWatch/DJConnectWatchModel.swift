@@ -321,6 +321,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     @AppStorage("haBaseURL") var haBaseURL = "http://homeassistant.local:8123"
+    @AppStorage("DJConnectWatchNativePushOrigin") private var nativePushOrigin = ""
+    @AppStorage("DJConnectWatchNativePushOriginPairing") private var nativePushOriginPairing = ""
     @AppStorage("apiBase") var apiBase = ""
     @AppStorage("voicePath") var voicePath = ""
     @AppStorage("statusPath") var statusPath = ""
@@ -466,6 +468,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var watchWidgetGrant: String?
     private var watchWidgetEpoch = UUID()
     private var watchWidgetRefreshing = false
+    private var watchWidgetEnrollmentTask: Task<Void, Never>?
+    private var preparedWatchWidgetSource: String?
+    private var watchWidgetEnrollmentRetryAfter = Date.distantPast
     @Published private(set) var watchWidgetDisplayEnabled = false
     var canChooseWatchWidgetDisplay: Bool {
         isAppForeground && canUseBackend && !isDemoMode && companionPairingIntent != nil &&
@@ -1068,6 +1073,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     private func clearOwnWatchWidget() {
+        watchWidgetEnrollmentTask?.cancel()
         watchWidgetEpoch = UUID(); watchWidgetScope = nil; watchWidgetGrant = nil
         guard let defaults = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
               defaults.object(forKey: DJConnectWatchWidgetCache.storageKey) != nil else { return }
@@ -1094,6 +1100,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             let previous = watchWidgetScope, hadGrant = watchWidgetGrant != nil
             let pairing = companionPairingIntent?.identifier
             clearOwnWatchWidget()
+            preparedWatchWidgetSource = nil
+            watchWidgetEnrollmentRetryAfter = .distantPast
             UserDefaults.standard.removeObject(forKey: DJConnectWatchWidgetConsent.storageKey)
             watchWidgetDisplayEnabled = false
             Task {
@@ -1115,8 +1123,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         Task { await refreshOwnWatchWidget() }
     }
 
-    /// Foreground transport using this Watch's own bearer via the existing
-    /// companion broker. No phone widget cache or background delivery is used.
+    /// Read this Watch's own foreground grant through the companion broker.
     private func refreshOwnWatchWidget() async {
         guard !watchWidgetRefreshing, isAppForeground else { return }
         reconcileWatchWidgetConsent()
@@ -1204,6 +1211,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         var cache = prepared.cache
         let defaults = prepared.defaults, now = prepared.now
         try publishWatchWidgetCache(cache, defaults: defaults, isCurrent: valid)
+        prepareOwnWatchWidgetPush(scope: scope, grant: response.grant_id, defaults: defaults)
         if cache.image == nil, let art = cache.projection.currentArtwork(at: now),
            let end = DJConnectHistoryEntry.date(art.expires_at) {
             let pixels: DJConnectWatchFlowArtwork = try await sendCompanionHARequest(.watchWidgetImage,
@@ -1213,6 +1221,59 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                   cache.projection.currentArtwork(at: Date())?.asset_id == art.asset_id else { return }
             cache.image = pixels.jpeg
             try publishWatchWidgetCache(cache, defaults: defaults, isCurrent: valid)
+        }
+    }
+
+    private func prepareOwnWatchWidgetPush(scope: WatchWidgetScope, grant: String, defaults: UserDefaults) {
+        guard watchWidgetEnrollmentTask == nil, Date() >= watchWidgetEnrollmentRetryAfter,
+              let pairing = companionPairingIntent?.identifier,
+              nativePushOriginPairing == pairing,
+              let baseURL = URL(string: nativePushOrigin),
+              DJConnectHybridTransport.trustedOrigin(baseURL),
+              let token = DJConnectWatchWidgetPushToken.load(from: defaults),
+              token.signedEnvironment != nil else { return }
+        let epoch = watchWidgetEpoch
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self, !Task.isCancelled, self.canChooseWatchWidgetDisplay,
+                  self.watchWidgetDisplayEnabled, self.watchWidgetEpoch == epoch,
+                  self.watchWidgetScope == scope, self.watchWidgetGrant == grant,
+                  self.companionPairingIntent?.identifier == pairing,
+                  self.nativePushOriginPairing == pairing,
+                  self.nativePushOrigin == baseURL.absoluteString,
+                  let session = self.foregroundSession.current(),
+                  session.settings.binding == scope.binding, session.session?.id == scope.session,
+                  session.session?.confirmedMoodRevision == scope.moodRevision,
+                  let group = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
+                  let latestToken = DJConnectWatchWidgetPushToken.load(from: group),
+                  latestToken.token == token.token,
+                  latestToken.signedEnvironment == token.signedEnvironment else { return false }
+            return self.stableInstallID == scope.owner
+        }
+        guard current() else { return }
+        watchWidgetEnrollmentRetryAfter = Date().addingTimeInterval(30)
+        let client = DJConnectClient(baseURL: baseURL, identity: identity, tokenStore: tokenStore)
+        watchWidgetEnrollmentTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.watchWidgetEnrollmentTask = nil }
+            do {
+                let consent = try await client.readWidgetPushConsent(isCurrent: current)
+                guard current(), consent.enabled else { return }
+                let fields = [scope.owner, scope.binding, pairing, scope.session, String(consent.revision)]
+                let source = fields.map { "\($0.utf8.count):\($0)" }.joined()
+                let reference = SHA256.hash(data: Data(source.utf8))
+                    .map { String(format: "%02x", $0) }.joined()
+                guard self.preparedWatchWidgetSource != reference else { return }
+                try await client.enrollWidgetFirstKey(sourceReference: reference, isCurrent: current)
+                let confirmed = try await client.readWidgetPushConsent(isCurrent: current)
+                guard current(), confirmed.enabled, confirmed.revision == consent.revision else { return }
+                let operation = DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000))
+                try await client.prepareNativeWidgetSurface(sessionID: scope.session, operationID: operation, isCurrent: current)
+                guard current() else { return }
+                self.preparedWatchWidgetSource = reference
+            } catch {
+                // Leave the foreground projection in place. Enrollment must
+                // independently prove its original pairing and consent.
+            }
         }
     }
 
@@ -1739,6 +1800,14 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         cancelCompanionPairingRegistrationWatchdog()
         if let haURL = message["ha_base_url"] as? String, !haURL.isEmpty {
             haBaseURL = haURL
+        }
+        if let url = (message["ha_native_push_url"] as? String).flatMap(URL.init(string:)),
+           DJConnectHybridTransport.trustedOrigin(url) {
+            nativePushOrigin = url.absoluteString
+            nativePushOriginPairing = intent.identifier
+        } else if message["ha_native_push_url"] != nil {
+            nativePushOrigin = ""
+            nativePushOriginPairing = ""
         }
         apiBase = nonEmptyString(message["api_base"]) ?? apiBase
         voicePath = nonEmptyString(message["voice_path"]) ?? voicePath
@@ -2951,6 +3020,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     func resetPairing() {
         needsCompanionPairingRepair = false
+        nativePushOrigin = ""
+        nativePushOriginPairing = ""
         UserDefaults.standard.removeObject(forKey: DJConnectWatchWidgetConsent.storageKey)
         watchWidgetDisplayEnabled = false
         publishStackEntry(nil)
