@@ -4,6 +4,11 @@ import CoreFoundation
 /// Bounded scheduling only. Every read closure still requires its independently
 /// retained registered original. Neither a hint nor this worker selects a scope.
 @MainActor final class RegisteredHostWakeRefreshOwner {
+    struct ActivityConsent {
+        let generation: UUID
+        func retains(_ observed: UUID?) -> Bool { observed == generation }
+    }
+
     private var work: Task<Int, Never>?
     private let budget: Duration
     init(budget: Duration = .seconds(25)) { self.budget = budget }

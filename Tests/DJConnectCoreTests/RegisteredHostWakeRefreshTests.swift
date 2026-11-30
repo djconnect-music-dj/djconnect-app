@@ -4,6 +4,14 @@ import Testing
 
 /// Scheduling and payload classification only; no admitted native/read owner.
 @Suite @MainActor struct RegisteredHostWakeRefreshTests {
+    @Test func reenabledActivityConsentCannotRestoreAnOldWakeBinding() {
+        let original = UUID()
+        let retained = RegisteredHostWakeRefreshOwner.ActivityConsent(generation: original)
+        #expect(retained.retains(original))
+        #expect(!retained.retains(nil))
+        #expect(!retained.retains(UUID()))
+    }
+
     @Test func acceptsOnlyTheContentFreeBodyWithoutSelectingAnOwner() {
         #expect(RegisteredHostWakeRefreshOwner.isContentFreeHint(["aps": ["content-available": 1]]))
         let invalid: [[AnyHashable: Any]] = [[:], ["aps": ["content-available": true]],

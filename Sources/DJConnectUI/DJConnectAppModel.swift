@@ -3031,7 +3031,8 @@ public final class DJConnectAppModel: ObservableObject {
     private var directStatusOrigins: [String: DJConnectDirectStatusObservationOrigin] = [:]
     #if os(iOS) && canImport(ActivityKit)
     private var directActivityWake: (runtime: DJConnectDirectSessionRuntime,
-                                     target: DJConnectSessionSurfaceActivityController.NativeTarget)?
+                                     target: DJConnectSessionSurfaceActivityController.NativeTarget,
+                                     consent: RegisteredHostWakeRefreshOwner.ActivityConsent)?
     #endif
     private final class DirectSessionOwnerGeneration {}
     private var directSessionOwnerGeneration = DirectSessionOwnerGeneration()
@@ -13195,14 +13196,14 @@ public final class DJConnectAppModel: ObservableObject {
         do {
             let runtimes = try host.originalSurfacesData.map { surface in
                 let role: DJConnectSurfacePushTaskOwner.Role = surface == .widget ? .widget : .liveActivityUpdate
-                guard nativePushConsentGeneration(role) != nil else { throw CancellationError() }
+                guard let consent = nativePushConsentGeneration(role) else { throw CancellationError() }
                 #if os(iOS) && canImport(ActivityKit)
                 if surface == .liveActivity {
                     guard let presentation = sessionSurfaceIdentity,
                           let target = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation)
                     else { throw CancellationError() }
                     let runtime = try prepareDirectSessionRuntime(surface: surface, lockedDisplay: true)
-                    directActivityWake = (runtime, target)
+                    directActivityWake = (runtime, target, .init(generation: consent))
                     return runtime
                 }
                 #endif
@@ -16649,9 +16650,9 @@ public final class DJConnectAppModel: ObservableObject {
     #if os(iOS) && canImport(ActivityKit)
     private func ownsDirectActivityWake(_ runtime: DJConnectDirectSessionRuntime,
         _ target: DJConnectSessionSurfaceActivityController.NativeTarget) -> Bool {
-        guard directActivityWake?.runtime === runtime, directActivityWake?.target === target else { return false }
+        guard let activity = directActivityWake, activity.runtime === runtime, activity.target === target else { return false }
         guard directSessionSelected[DJConnectPassiveSurface.liveActivity.rawValue] === runtime,
-              nativePushConsentGeneration(.liveActivityUpdate) != nil,
+              activity.consent.retains(nativePushConsentGeneration(.liveActivityUpdate)),
               sessionSurfaceIdentity == target.presentationID,
               DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: target.presentationID) === target
         else { directActivityWake = nil; return false }
