@@ -291,6 +291,50 @@ extension SurfacePushHTTPTests {
         var start = activity;start.removeValue(forKey:"activity_id")
         #expect(request(start,export) == nil)
     }
+    @Test(.isolatedClientResources) func watchBackgroundReadUsesOnlyItsRegistrationAndGrant() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let nowMS = Int64(now.timeIntervalSince1970 * 1000)
+        let date = ISO8601DateFormatter()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let registration: [String: Any] = ["registration_id": "watch-reg", "generation": "reg-generation",
+            "revision": 1, "state": "registered", "expires_at_ms": nowMS + 60_000,
+            "token_role": "widget", "platform": "watchos", "cache_policy": "private,no-store"]
+        let credential = "djcsurface_" + String(repeating: "A", count: 43)
+        let read: [String: Any] = ["registration_id": "watch-reg", "credential": credential,
+            "expires_at_ms": nowMS + 60_000, "scope": "exact_original_surface_read_only", "cache_policy": "private,no-store"]
+        let original = try JSONDecoder().decode(DJConnectSurfacePushReceipt.self, from: JSONSerialization.data(withJSONObject: registration))
+        let token = try JSONDecoder().decode(DJConnectSurfaceBackgroundRead.self, from: JSONSerialization.data(withJSONObject: read))
+        let unavailable = ["state": "unavailable", "reason": "not_prepared"]
+        let frame: [String: Any] = ["schema_version": 1, "scope": "paired_watch_widget_v1", "surface": "watch_widget",
+            "binding_id": "watch-binding", "generation": "watch-generation", "session_id": "watch-session",
+            "delivery_sequence": 2, "as_of": date.string(from: now), "observed_at": date.string(from: now.addingTimeInterval(-2)),
+            "expires_at": date.string(from: now.addingTimeInterval(30)), "state": "active",
+            "cache_policy": ["scope": "current_watch_widget_only", "maximum_seconds": 120, "renew_on_read": false,
+                "locked_display": true, "os_pixel_erasure": "best_effort_when_learned"],
+            "mood": ["value": "groove", "revision": 1], "artwork": [],
+            "now_playing_status": unavailable, "artwork_status": unavailable, "revision": "watch-revision"]
+        let grant = try JSONDecoder().decode(DJConnectWatchWidgetResponse.self, from: JSONSerialization.data(withJSONObject:
+            ["success": true, "contract_version": 1, "grant_id": "watch-grant", "passive_session": frame]))
+        let response: [String: Any] = ["success": true, "contract_version": 1, "registration": registration,
+            "passive_session": frame, "cache_policy": "private,no-store", "artwork_b64": NSNull()]
+        SurfacePushHTTPWire.setup(try JSONSerialization.data(withJSONObject: response))
+        let wire = try DJConnectSurfaceBackgroundHTTP(baseURL: URL(string: "http://127.0.0.1:18766")!,
+            configuration: pushHTTPConfig(), nowMS: { nowMS })
+        let result = try await wire.watchWidgetRead(token, original: original, grant: grant,
+            originalDeadline: deadline, isCurrent: { true })
+        #expect(result.projection.mood.value == "groove")
+        let request = try #require(SurfacePushHTTPWire.captured.first)
+        #expect(request.url?.path.hasSuffix("/push/surface/watch-read") == true)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + credential)
+        var otherFrame = frame
+        otherFrame["binding_id"] = "other-watch-binding"
+        SurfacePushHTTPWire.setup(try JSONSerialization.data(withJSONObject: response.merging(["passive_session": otherFrame]) { _, next in next }))
+        await #expect(throws: (any Error).self) {
+            _ = try await wire.watchWidgetRead(token, original: original, grant: grant,
+                originalDeadline: deadline, isCurrent: { true })
+        }
+    }
+
     @Test(.isolatedClientResources) func backgroundReadCannotDispatchAfterWithdrawalOrOriginalExpiry() async throws {
         let raw = try pushHTTPFixture("register")
         let registration = try JSONDecoder().decode(DJConnectSurfacePushResponse.self,from:JSONSerialization.data(withJSONObject:raw["response_body"]!))
