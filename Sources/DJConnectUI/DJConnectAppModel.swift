@@ -3127,6 +3127,7 @@ public final class DJConnectAppModel: ObservableObject {
     private var isStoppingWakeWord = false
     #endif
     private let defaults: UserDefaults
+    private var isRepairingWidgetPairing = false
     private let tokenStore: DJConnectTokenStore
     private let urlSession: URLSession
     private let trustedPairingIssuerBaseURL: URL?
@@ -8738,6 +8739,37 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func recoverFromStalePairing(message: String?) {
+        guard !isRepairingWidgetPairing else { return }
+        guard canRecoverWidgetPairing, let origin = widgetRecoveryOrigin,
+              let originalPair = nativePushConsentPairing else {
+            clearStalePairing(message: message)
+            return
+        }
+        isRepairingWidgetPairing = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { isRepairingWidgetPairing = false }
+            let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
+                self?.nativePushConsentPairing == originalPair && self?.widgetRecoveryOrigin == origin
+            }
+            do {
+                if try await makeClient(baseURL: origin).resumeWidgetPairingRepair(
+                    expectedPairedOrigin: origin, isCurrent: isCurrent
+                ) {
+                    completeWidgetPairingRecovery()
+                    schedulePairedRefresh(reason: "Widget pairing recovered", allowThrottle: false)
+                } else if isCurrent() {
+                    clearStalePairing(message: message)
+                }
+            } catch {
+                // An uncertain authorized repair must not lose the old local
+                // witness needed to reconcile the durable replacement.
+                if isCurrent() { applyConnectionUnavailableState(message: message) }
+            }
+        }
+    }
+
+    private func clearStalePairing(message: String?) {
         pairingTask?.cancel()
         pairingTask = nil
         scheduledPairingTask?.cancel()
@@ -13245,9 +13277,16 @@ public final class DJConnectAppModel: ObservableObject {
 
     private static let suppressPlacedWidgetPushKey = "DJConnectSuppressPlacedWidgetPush"
     private var observedWidgetPlacement: (pairing: String, placed: Bool)?
-    var updatesPlacedWidgets: Bool { !defaults.bool(forKey: Self.suppressPlacedWidgetPushKey) }
+    var updatesPlacedWidgets: Bool {
+        !defaults.bool(forKey: Self.suppressPlacedWidgetPushKey)
+            && (tokenStore as? DJConnectUserDefaultsTokenStore)?.recoveredWidgetNeedsOptIn != true
+    }
 
     func setUpdatesPlacedWidgets(_ enabled: Bool) {
+        if enabled {
+            do { try (tokenStore as? DJConnectUserDefaultsTokenStore)?.allowRecoveredWidgetOptIn() }
+            catch { return }
+        }
         defaults.set(!enabled, forKey: Self.suppressPlacedWidgetPushKey)
         if !enabled { setNativePushAllowed(false, for: .widget) }
         observedWidgetPlacement = nil
@@ -13291,6 +13330,44 @@ public final class DJConnectAppModel: ObservableObject {
             return intent.operationID == generation
         }
         return nativePushConsentGeneration(role) == generation
+    }
+
+    private var widgetRecoveryOrigin: URL? {
+        homeAssistantBaseURLs().first(where: DJConnectHybridTransport.trustedOrigin)
+    }
+
+    var canRecoverWidgetPairing: Bool {
+        identity.clientType == .ios && pairingStatus == .paired && !isDemoMode && widgetRecoveryOrigin != nil
+    }
+
+    func recoverWidgetPairing(ownerQRCode: String) async throws {
+        guard canRecoverWidgetPairing, !isRepairingWidgetPairing, let origin = widgetRecoveryOrigin,
+              let originalPair = nativePushConsentPairing else { throw DJConnectError.invalidResponse }
+        isRepairingWidgetPairing = true
+        defer { isRepairingWidgetPairing = false }
+        let promoted = try await makeClient(baseURL: origin).recoverWidgetPairing(
+            ownerQRCode: ownerQRCode, expectedPairedOrigin: origin,
+            isCurrent: { [weak self] in
+                self?.nativePushConsentPairing == originalPair && self?.widgetRecoveryOrigin == origin
+            }
+        )
+        guard promoted else { return }
+        completeWidgetPairingRecovery()
+    }
+
+    private func completeWidgetPairingRecovery() {
+        defaults.set(true, forKey: Self.suppressPlacedWidgetPushKey)
+        observedWidgetPlacement = nil
+        lastAutomaticPassiveQueryAt = nil
+        retireWidgetFirstKeyTask()
+        confirmedWidgetConsent = nil
+        completedWidgetFirstKeyOperation = nil
+        widgetPreparation = nil
+        saveQueuedWidgetEnableIntent(nil)
+        saveWidgetConsentIntent(nil)
+        nativeWidgetPushOwner.bind(nil)
+        bindNativePushOwners()
+        refreshWidgetConsent(force: true)
     }
 
     func setNativePushAllowed(_ enabled: Bool, for role: DJConnectSurfacePushTaskOwner.Role) {

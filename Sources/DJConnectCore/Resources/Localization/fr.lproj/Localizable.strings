@@ -1975,3 +1975,9 @@
 "ui.live.requested" = "Demandés";
 "ui.live.requested_empty" = "Aucun morceau demandé n’est en attente.";
 "ui.live.requested_scheduled" = "Programmé";
+
+"ui.widget.pairing.repair" = "Réparer la connexion du widget";
+"ui.widget.pairing.repair.scan" = "Scannez le code QR de réparation du widget dans Home Assistant.";
+"ui.widget.pairing.repair.confirm" = "Votre connexion et votre profil sont conservés. Vous pouvez ensuite réactiver les mises à jour du widget.";
+"ui.widget.pairing.repair.complete" = "Connexion réparée. Activez Widget pour reprendre les mises à jour.";
+"ui.widget.pairing.repair.unavailable" = "La connexion n’a pas pu être réparée. Vérifiez Home Assistant et réessayez.";

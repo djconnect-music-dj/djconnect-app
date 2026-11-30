@@ -20,10 +20,21 @@ final class RendezvousRepairKeychainStorage: RendezvousRepairStorage {
     enum Failure: Error { case status(OSStatus), invalidItem }
     private let service: String
     private let account: String
+    private let availableAfterFirstUnlock: Bool
 
-    init(service: String = RendezvousBuildProfile.storageNamespace + ".repair", account: String = "paused-recovery-v1") {
+    init(
+        service: String = RendezvousBuildProfile.storageNamespace + ".repair",
+        account: String = "paused-recovery-v1",
+        availableAfterFirstUnlock: Bool = false
+    ) {
         self.service = service
         self.account = account
+        self.availableAfterFirstUnlock = availableAfterFirstUnlock
+    }
+
+    private var accessibility: CFString {
+        availableAfterFirstUnlock ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     }
 
     private var query: [String: Any] {
@@ -54,7 +65,7 @@ final class RendezvousRepairKeychainStorage: RendezvousRepairStorage {
         guard let attributes = result as? [String: Any],
               let data = attributes[kSecValueData as String] as? Data,
               let accessible = attributes[kSecAttrAccessible as String] as? String,
-              accessible == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String,
+              accessible == accessibility as String,
               (attributes[kSecAttrSynchronizable as String] as? Bool) != true else {
             throw Failure.invalidItem
         }
@@ -64,7 +75,7 @@ final class RendezvousRepairKeychainStorage: RendezvousRepairStorage {
     func write(_ data: Data) throws {
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            kSecAttrAccessible as String: accessibility
         ]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {

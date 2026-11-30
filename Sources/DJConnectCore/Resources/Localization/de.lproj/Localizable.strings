@@ -1975,3 +1975,9 @@
 "ui.live.requested" = "Gewünscht";
 "ui.live.requested_empty" = "Es sind keine Musikwünsche in der Warteschlange.";
 "ui.live.requested_scheduled" = "Eingeplant";
+
+"ui.widget.pairing.repair" = "Widget-Verbindung reparieren";
+"ui.widget.pairing.repair.scan" = "Scanne den QR-Code für die Widget-Reparatur aus Home Assistant.";
+"ui.widget.pairing.repair.confirm" = "Deine bestehende Verbindung und dein Profil bleiben erhalten. Danach kannst du Widget-Updates wieder aktivieren.";
+"ui.widget.pairing.repair.complete" = "Die Verbindung wurde repariert. Aktiviere Widget, um Updates fortzusetzen.";
+"ui.widget.pairing.repair.unavailable" = "Die Verbindung konnte nicht repariert werden. Überprüfe Home Assistant und versuche es erneut.";

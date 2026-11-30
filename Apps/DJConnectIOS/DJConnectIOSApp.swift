@@ -128,7 +128,9 @@ struct DJConnectIOSApp: App {
         }
         #endif
         return DJConnectAppModel(
-            tokenStore: DJConnectUserDefaultsTokenStore(key: "DJConnectIOSDeviceToken")
+            tokenStore: DJConnectUserDefaultsTokenStore(
+                key: "DJConnectIOSDeviceToken", supportsWidgetPairRecovery: true
+            )
         )
     }
 

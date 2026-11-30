@@ -377,6 +377,65 @@ public final class DJConnectClient: Sendable {
         return claim
     }
 
+    /// Explicit repair entered from the existing paired installation's owner QR.
+    public func recoverWidgetPairing(
+        ownerQRCode: String,
+        expectedPairedOrigin: URL,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> Bool {
+        guard identity.clientType == .ios, baseURL == expectedPairedOrigin,
+              DJConnectHybridTransport.trustedOrigin(baseURL), await isCurrent(),
+              let tokenStore = tokenStore as? DJConnectUserDefaultsTokenStore,
+              tokenStore.canPromoteWidgetPairRecovery, ownerQRCode.utf8.count <= 1024,
+              let object = try JSONSerialization.jsonObject(with: Data(ownerQRCode.utf8)) as? [String: Any],
+              Set(object.keys) == ["contract_version", "operation_id", "original_generation", "binding_digest", "challenge"]
+        else { throw DJConnectError.invalidResponse }
+        let confirmation = try JSONDecoder().decode(DJConnectPairRecoveryCredentialStage.OwnerConfirmation.self,
+                                                   from: Data(ownerQRCode.utf8))
+        guard let scope = confirmation.scope else { throw DJConnectError.invalidResponse }
+        let stage = DJConnectPairRecoveryCredentialStage.protected
+        let original = try loadedToken()
+        let source = DJConnectPairRecoveryCredentialStage.PairedSource(origin: baseURL,
+                                                                      deviceID: identity.deviceID, credential: original)
+        let activeGeneration = try tokenStore.activeWidgetPairRecoveryGeneration(scope: scope)
+        let previous = try await stage.attachedStatus(for: scope, source: source, activatedGeneration: activeGeneration)
+        if case .activated(let generation)? = previous {
+            guard await isCurrent(), generation == activeGeneration
+            else { throw DJConnectPairRecoveryCredentialStage.Failure.differentOperation }
+            return false
+        }
+        if previous == nil {
+            _ = try await prepareWidgetPairRecovery(stage: stage, confirmation: confirmation,
+                expectedPairedOrigin: expectedPairedOrigin, isCurrent: isCurrent)
+        }
+        _ = try await commitStagedWidgetPairRecovery(stage: stage, scope: scope,
+            expectedPairedOrigin: expectedPairedOrigin, isCurrent: isCurrent)
+        _ = try await activateWidgetPairRecovery(stage: stage, scope: scope, replacing: original,
+            isCurrent: isCurrent)
+        return true
+    }
+
+    /// Reconcile only an exact, previously staged owner-approved repair.
+    public func resumeWidgetPairingRepair(
+        expectedPairedOrigin: URL,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> Bool {
+        guard identity.clientType == .ios, baseURL == expectedPairedOrigin,
+              DJConnectHybridTransport.trustedOrigin(baseURL), await isCurrent(),
+              let tokenStore = tokenStore as? DJConnectUserDefaultsTokenStore,
+              tokenStore.canPromoteWidgetPairRecovery else { return false }
+        let original = try loadedToken()
+        let source = DJConnectPairRecoveryCredentialStage.PairedSource(origin: baseURL,
+                                                                      deviceID: identity.deviceID, credential: original)
+        let stage = DJConnectPairRecoveryCredentialStage.protected
+        guard let scope = try await stage.resumableScope(for: source) else { return false }
+        _ = try await commitStagedWidgetPairRecovery(stage: stage, scope: scope,
+            expectedPairedOrigin: expectedPairedOrigin, isCurrent: isCurrent)
+        _ = try await activateWidgetPairRecovery(stage: stage, scope: scope, replacing: original,
+            isCurrent: isCurrent)
+        return true
+    }
+
     func prepareWidgetPairRecovery(
         stage: DJConnectPairRecoveryCredentialStage,
         confirmation: DJConnectPairRecoveryCredentialStage.OwnerConfirmation,
@@ -393,7 +452,9 @@ public final class DJConnectClient: Sendable {
             expectedPairedOrigin: expectedPairedOrigin, isCurrent: pairIsCurrent
         )
         guard await pairIsCurrent() else { throw CancellationError() }
-        return try await stage.stagePreparedReply(data, for: scope)
+        let source = DJConnectPairRecoveryCredentialStage.PairedSource(origin: baseURL,
+                                                                      deviceID: identity.deviceID, credential: credential)
+        return try await stage.stagePreparedReply(data, for: scope, source: source)
     }
 
     func confirmWidgetPairRecoveryCommit(
@@ -450,6 +511,22 @@ public final class DJConnectClient: Sendable {
         }
         guard await pairIsCurrent() else { throw CancellationError() }
         return confirmed
+    }
+
+    func activateWidgetPairRecovery(
+        stage: DJConnectPairRecoveryCredentialStage,
+        scope: DJConnectPairRecoveryCredentialStage.Scope,
+        replacing original: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> DJConnectPairRecoveryCredentialStage.Status {
+        guard identity.clientType == .ios,
+              let store = tokenStore as? DJConnectUserDefaultsTokenStore,
+              store.canPromoteWidgetPairRecovery, await isCurrent(), !Task.isCancelled
+        else { throw DJConnectError.invalidResponse }
+        return try await stage.activate(for: scope) { scope, generation, replacement in
+            try store.promoteWidgetPairRecovery(scope: scope, generation: generation,
+                                                replacement: replacement, replacing: original)
+        }
     }
 
     private enum WidgetPairRecoveryAction: String {

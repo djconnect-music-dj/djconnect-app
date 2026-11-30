@@ -208,4 +208,57 @@ import Testing
         }
     }
 
+    @Test func activeStorePromotesOnceAndDoesNotReviveTheOldCredential() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = Storage()
+        let original = "synthetic-original-pair"
+        let other = "synthetic-pair-on-another-entry"
+        let key = "token"
+        let store = DJConnectUserDefaultsTokenStore(defaults: defaults, key: key, protectedStorage: storage)
+        try store.saveToken(original)
+
+        #expect(throws: Stage.Failure.differentOperation) {
+            try store.promoteWidgetPairRecovery(scope: Self.scope, generation: Self.replacement,
+                                                replacement: Self.staged, replacing: other)
+        }
+        #expect(try store.loadToken() == original)
+        storage.loseNextReply()
+        #expect(throws: Storage.Failure.lostWriteReply) {
+            try store.promoteWidgetPairRecovery(scope: Self.scope, generation: Self.replacement,
+                                                replacement: Self.staged, replacing: original)
+        }
+        let reopened = DJConnectUserDefaultsTokenStore(defaults: defaults, key: key, protectedStorage: storage)
+        try reopened.promoteWidgetPairRecovery(scope: Self.scope, generation: Self.replacement,
+                                               replacement: Self.staged, replacing: original)
+        #expect(try reopened.loadToken() == Self.staged)
+        #expect(reopened.recoveredWidgetNeedsOptIn)
+        try reopened.allowRecoveredWidgetOptIn()
+        try reopened.promoteWidgetPairRecovery(scope: Self.scope, generation: Self.replacement,
+                                               replacement: Self.staged, replacing: original)
+        #expect(!reopened.recoveredWidgetNeedsOptIn)
+        #expect(defaults.string(forKey: key) == nil)
+        try reopened.clearToken()
+        defaults.set(original, forKey: key)
+        #expect(try reopened.loadToken() == nil)
+    }
+
+    @Test func stagedRecoveryRejectsAnotherOriginAndChangedPairing() async throws {
+        let stage = Stage(storage: Storage())
+        let source = Stage.PairedSource(origin: URL(string: "https://ha.example")!,
+                                        deviceID: "test-device", credential: "original")
+        let wrongOrigin = Stage.PairedSource(origin: URL(string: "https://elsewhere.example")!,
+                                             deviceID: "test-device", credential: "original")
+        let changedPair = Stage.PairedSource(origin: URL(string: "https://ha.example")!,
+                                             deviceID: "test-device", credential: "changed")
+        _ = try await stage.stage(Self.staged, for: Self.scope, proposedGeneration: Self.replacement, source: source)
+        #expect(try await stage.attachedStatus(for: Self.scope, source: source, activatedGeneration: nil) == .staged)
+        for attempted in [wrongOrigin, changedPair] {
+            await #expect(throws: Stage.Failure.differentOperation) {
+                _ = try await stage.attachedStatus(for: Self.scope, source: attempted, activatedGeneration: nil)
+            }
+        }
+    }
+
 }

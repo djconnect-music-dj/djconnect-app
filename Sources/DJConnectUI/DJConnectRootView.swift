@@ -18146,6 +18146,14 @@ struct SettingsView: View {
     @State private var musicDNAImportPreview: DJConnectMusicDNAImportPreview?
     @State private var musicDNAImportStatus: MusicDNAImportStatus = .ready
 
+    #if os(iOS)
+    @State private var showWidgetRecoveryScanner = false
+    @State private var confirmWidgetRecovery = false
+    @State private var widgetRecoveryQRCode: String?
+    @State private var widgetRecoveryRunning = false
+    @State private var widgetRecoveryResult: String?
+    #endif
+
     private var logLevelSelection: Binding<String> {
         Binding(get: { model.logLevel }, set: { next in
             diagnosticLogClearFailed = false
@@ -18634,6 +18642,29 @@ struct SettingsView: View {
                         nativePushConsentToggle(.liveActivityUpdate, title: "ui.surface.push.activity")
                         #endif
                     }
+                    #if os(iOS)
+                    if model.canRecoverWidgetPairing {
+                        Button {
+                            widgetRecoveryResult = nil
+                            widgetRecoveryQRCode = nil
+                            showWidgetRecoveryScanner = true
+                        } label: {
+                            if widgetRecoveryRunning {
+                                ProgressView()
+                            } else {
+                                Label(localizedKey(model.language, "ui.widget.pairing.repair"), systemImage: "qrcode.viewfinder")
+                            }
+                        }
+                        .disabled(widgetRecoveryRunning)
+                        .accessibilityIdentifier("settings-widget-pairing-repair")
+                        .djCompactSettingsListRow()
+                        if let widgetRecoveryResult {
+                            Text(localizedKey(model.language, widgetRecoveryResult))
+                                .font(.footnote)
+                                .djCompactSettingsListRow()
+                        }
+                    }
+                    #endif
                     PermissionStatusRow(
                         title: localizedKey(model.language, "ui.microphone"),
                         detail: localizedKey(model.language, "ui.needed.for.push.to.talk.voice.requests"),
@@ -18782,6 +18813,40 @@ struct SettingsView: View {
                     DJConnectMainScreenBackground()
                 }
             }
+            #if os(iOS)
+            .sheet(isPresented: $showWidgetRecoveryScanner, onDismiss: {
+                confirmWidgetRecovery = widgetRecoveryQRCode != nil
+            }) {
+                PairingQRScannerView(language: model.language, instructionsKey: "ui.widget.pairing.repair.scan",
+                                     confirmsDetection: false) { code in
+                    widgetRecoveryQRCode = code
+                    showWidgetRecoveryScanner = false
+                }
+                .interactiveDismissDisabled()
+            }
+            .confirmationDialog(localizedKey(model.language, "ui.widget.pairing.repair"),
+                                isPresented: $confirmWidgetRecovery, titleVisibility: .visible) {
+                Button(localizedKey(model.language, "ui.widget.pairing.repair")) {
+                    guard let code = widgetRecoveryQRCode else { return }
+                    widgetRecoveryQRCode = nil
+                    widgetRecoveryRunning = true
+                    Task { @MainActor in
+                        defer { widgetRecoveryRunning = false }
+                        do {
+                            try await model.recoverWidgetPairing(ownerQRCode: code)
+                            widgetRecoveryResult = "ui.widget.pairing.repair.complete"
+                        } catch {
+                            widgetRecoveryResult = "ui.widget.pairing.repair.unavailable"
+                        }
+                    }
+                }
+                Button(localizedKey(model.language, "ui.cancel"), role: .cancel) {
+                    widgetRecoveryQRCode = nil
+                }
+            } message: {
+                Text(localizedKey(model.language, "ui.widget.pairing.repair.confirm"))
+            }
+            #endif
             .fileExporter(
                 isPresented: $isShowingSettingsFileExporter,
                 document: settingsFileExporterDocument,

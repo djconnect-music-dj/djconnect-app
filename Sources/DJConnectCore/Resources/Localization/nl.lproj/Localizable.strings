@@ -1975,3 +1975,9 @@
 "ui.live.requested" = "Aangevraagd";
 "ui.live.requested_empty" = "Er staan nog geen verzoeknummers klaar.";
 "ui.live.requested_scheduled" = "Ingepland";
+
+"ui.widget.pairing.repair" = "Widgetkoppeling herstellen";
+"ui.widget.pairing.repair.scan" = "Scan de QR-code voor widgetherstel uit Home Assistant.";
+"ui.widget.pairing.repair.confirm" = "Je behoudt je bestaande koppeling en profiel. Na herstel kun je widgetupdates weer aanzetten.";
+"ui.widget.pairing.repair.complete" = "De koppeling is hersteld. Zet Widget aan om updates te hervatten.";
+"ui.widget.pairing.repair.unavailable" = "De koppeling kon niet worden hersteld. Controleer Home Assistant en probeer opnieuw.";
