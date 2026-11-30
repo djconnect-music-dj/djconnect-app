@@ -42,6 +42,7 @@ import Foundation
                 ? ["instance_id", "app_bundle_id", "extension_bundle_id", "widget_kind"]
                 : ["instance_id", "app_bundle_id", "activity_id", "attributes_type"]
             guard (16...2048).contains(token.count), ["ios", "ipados", "macos", "watchos"].contains(platform),
+                  role == .widget || DJConnectSurfacePushRequest.matchesLiveActivityTarget(platform: platform, target: target),
                   platform != "watchos" || (role == .widget && target["app_bundle_id"] == "dev.djconnect.ios.watch" &&
                     target["extension_bundle_id"] == DJConnectWatchWidgetPushToken.extensionBundleID &&
                     target["widget_kind"] == DJConnectWatchWidgetPushToken.widgetKind),

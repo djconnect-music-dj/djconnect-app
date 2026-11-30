@@ -281,6 +281,13 @@ extension SurfacePushHTTPTests {
         #expect(request(activity,consent) == nil) // Widget consent never becomes Activity export consent.
         var export = consent; export["locked_display"] = true;export["external_push_content"] = true
         #expect(request(activity,export) != nil) // Wire support only, not admitted operator rights.
+        #expect(request(activity,export,platform:"ipados") != nil)
+        for (key, value) in [("app_bundle_id","dev.djconnect.mac"), ("attributes_type","TrackInsightLiveActivityAttributes")] {
+            var wrong = activity; wrong[key] = value
+            #expect(request(wrong,export) == nil)
+            #expect(DJConnectSurfacePushTaskOwner.Candidate(role:.liveActivityUpdate,token:Data(repeating:1,count:32),
+                platform:"ios",osVersion:"26.0",environment:"sandbox",target:wrong) == nil)
+        }
         var start = activity;start.removeValue(forKey:"activity_id")
         #expect(request(start,export) == nil)
     }

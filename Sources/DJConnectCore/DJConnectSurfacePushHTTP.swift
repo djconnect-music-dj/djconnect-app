@@ -3,6 +3,11 @@ import Foundation
 /// Closed request bytes captured once by the owning registration attempt.
 /// No operation ID, consent, purpose or native token is created here.
 public struct DJConnectSurfacePushRequest: Sendable {
+    static func matchesLiveActivityTarget(platform: String, target: [String: String]) -> Bool {
+        ["ios", "ipados"].contains(platform) && target["app_bundle_id"] == "dev.djconnect.ios"
+            && target["attributes_type"] == "DJConnectSessionLiveActivityAttributes"
+    }
+
     let bytes: Data
     public let deviceID: String
     public let clientType: String
@@ -22,6 +27,7 @@ public struct DJConnectSurfacePushRequest: Sendable {
         guard id(sessionID), id(identity.deviceID), identity.deviceID.hasPrefix(platform == "watchos" ? "djconnect-watchos-" : platform == "macos" ? "djconnect-macos-" : "djconnect-ios-"), let instance = target["instance_id"], id(instance),
               operationID.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", options: .regularExpression) != nil,
               ["ios", "ipados", "macos", "watchos"].contains(platform),
+              role == "widget" || Self.matchesLiveActivityTarget(platform: platform, target: target),
               platform != "watchos" || (role == "widget" && target["app_bundle_id"] == "dev.djconnect.ios.watch" &&
                 target["extension_bundle_id"] == DJConnectWatchWidgetPushToken.extensionBundleID &&
                 target["widget_kind"] == DJConnectWatchWidgetPushToken.widgetKind),

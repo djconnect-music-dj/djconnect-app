@@ -66,7 +66,7 @@ enum DJConnectSessionSurfaceActivityController {
         }
     }
     private static func recordPush(_ token: Data, for activity: Activity<DJConnectSessionLiveActivityAttributes>) {
-        guard activity.activityState == .active || activity.activityState == .stale,
+        guard nativeTargets[activity.id]?.isCurrent == true,
               let pending = DJConnectActivityPushToken(token: token, activityID: activity.id,
                   presentationID: activity.attributes.presentationID) else { return }
         if (try? DJConnectActivityPushToken.recordIfCurrent(pending, in: .standard)) == true {
@@ -102,7 +102,8 @@ enum DJConnectSessionSurfaceActivityController {
         let inventory = Activity<DJConnectSessionLiveActivityAttributes>.activities.filter {
             $0.attributes.presentationID == presentationID && ($0.activityState == .active || $0.activityState == .stale)
         }
-        guard inventory.count == 1, let activity = inventory.first, let token = activity.pushToken,
+        guard inventory.count == 1, let activity = inventory.first,
+              nativeTargets[activity.id]?.isCurrent == true, let token = activity.pushToken,
               DJConnectSessionSurfacePresentation.ownsPushToken(presentationID: presentationID,
                   activityID: activity.id, in: .standard) else { return nil }
         return DJConnectActivityPushToken(token: token, activityID: activity.id, presentationID: presentationID)
