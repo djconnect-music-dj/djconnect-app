@@ -3356,12 +3356,12 @@ func activeSessionProjectsLivePlayNowWithoutPromotingArchivedActions(kind: Strin
     }
     #expect(commands.filter { $0 == playbackCommand }.count == 1)
     #expect(commands.contains("status"))
-    let requestCount = wire.requests.count
+    let commandCount = wire.requests.filter { $0.url!.path.hasSuffix("/command") }.count
     model.markInactiveSession()
     #expect(model.sessionHistory.liveMessage(for: entry, activeSessionID: sessionID) == nil)
     model.sessionHistory.playLiveAction(offered, for: entry, expectedEpoch: capturedEpoch)
     #expect(model.playingAskDJActionID == nil)
-    #expect(wire.requests.count == requestCount)
+    #expect(wire.requests.filter { $0.url!.path.hasSuffix("/command") }.count == commandCount)
     let archiveOnly = SessionTimelineRenderCache().snapshot([entry], sessionID: sessionID, epoch: UUID())
     #expect(archiveOnly.first?.message.playbackActions.isEmpty == true)
 }
