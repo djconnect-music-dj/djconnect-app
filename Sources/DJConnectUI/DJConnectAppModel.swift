@@ -18513,7 +18513,23 @@ public final class DJConnectAppModel: ObservableObject {
         switch request.operation {
         case .status:
             let payload = try decoder.decode(DJConnectStatusPayload.self, from: request.payload ?? Data())
-            let response = try await client.postStatus(payload)
+            let epoch = sessionHistory.responseEpoch, generation = watchProxyPairingGeneration
+            let localRoute = localHomeAssistantURL(), remoteRoute = haRemoteURL
+            let token = defaults.string(forKey: watchProxyDeviceTokenKey)
+            let installation = defaults.string(forKey: watchProxyBootstrapInstallIDKey)
+            var response = try await client.postStatus(payload)
+            // Recover the HTTPS origin for an already paired Watch only when
+            // its own authenticated status confirms this same HA installation.
+            if response.success, response.clientType == .watchos, let token,
+               let installation, !installation.isEmpty, response.haInstallID == installation,
+               defaults.string(forKey: watchProxyBootstrapInstallIDKey) == installation,
+               isWatchPushRegistrationCurrent(epoch: epoch, generation: generation,
+                   localRoute: localRoute, remoteRoute: remoteRoute, watchID: client.identity.deviceID, token: token),
+               let origin = URL(string: remoteRoute), DJConnectHybridTransport.trustedOrigin(origin) {
+                response.haRemoteURL = Self.redactedURL(origin)
+            } else {
+                response.haRemoteURL = nil
+            }
             return try encoder.encode(response)
         case .command:
             let payload = try decoder.decode(DJConnectCommandPayload.self, from: request.payload ?? Data())

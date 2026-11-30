@@ -2132,11 +2132,21 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         isRefreshingStatus = true
         defer { isRefreshingStatus = false }
         appendDiagnosticLog("Status vernieuwen")
+        let pairing = companionPairingIntent
+        let token = try? tokenStore.loadToken()
         do {
             let response: DJConnectEnvelope<DJConnectPlayback> = try await sendCompanionHARequest(
                 .status,
                 payload: statusPayload(screenState: "now_playing")
             )
+            if let pairing, pairing == companionPairingIntent, pairing.deviceID == identity.deviceID,
+               let token, (try? tokenStore.loadToken()) == token, !Task.isCancelled,
+               isAppForeground, canUseBackend, !isDemoMode, response.success, response.clientType == .watchos,
+               let origin = response.haRemoteURL.flatMap(URL.init(string:)),
+               DJConnectHybridTransport.trustedOrigin(origin) {
+                nativePushOrigin = origin.absoluteString
+                nativePushOriginPairing = pairing.identifier
+            }
             applyBackendSummary(response.musicBackendSummary)
             if let playback = response.playback ?? response.data,
                Self.hasMeaningfulPlaybackSnapshot(playback) {
