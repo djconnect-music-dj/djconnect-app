@@ -379,6 +379,10 @@ public enum DJConnectSessionSurfacePresentation {
               activityID == nil || defaults.string(forKey: requestedActivityKey) == activityID else { return }
         defaults.set(presentationID, forKey: dismissedKey)
     }
+    public static func observedSystemEnd(_ presentationID: String, activityID: String, in defaults: UserDefaults) {
+        guard ownsPushToken(presentationID: presentationID, activityID: activityID, in: defaults) else { return }
+        applicationEnded(presentationID, wasDismissed: false, activityID: activityID, in: defaults)
+    }
     public static func applicationEnded(_ presentationID: String, wasDismissed: Bool, activityID: String? = nil, in defaults: UserDefaults) {
         if wasDismissed { userDismissed(presentationID, activityID: activityID, in: defaults) }
         guard activityID == nil || defaults.string(forKey: requestedActivityKey) == activityID else { return }
