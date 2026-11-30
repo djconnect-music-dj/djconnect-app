@@ -9,6 +9,12 @@ on:
       artifact_sha256: {required: true, type: string}
       platform_version: {required: true, type: string}
       release_profile: {required: true, type: choice, options: [INTERNAL_RELEASE]}
+      operation:
+        description: Install the approved app or retain its signed host evidence only.
+        required: true
+        type: choice
+        default: deploy
+        options: [deploy, signed_host_receipt_only]
 
 permissions:
   actions: read
@@ -88,13 +94,19 @@ jobs:
             organization) [ "$ORG_CREDENTIAL_PRESENT" = true ] ;;
             *) echo 'Invalid artifact credential selection.' >&2; exit 1 ;;
           esac
-      - name: Verify physical targets and local signing scope
+      - name: Verify local signing scope and deployment targets
         env:
           MANIFEST_ID: ${{ inputs.manifest_id }}
+          OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
           test -n "$IPHONE_UDID" && test -n "$SIGNING_IDENTITY"
           security find-identity -v -p codesigning | grep -F -- "$SIGNING_IDENTITY" >/dev/null
+          case "$OPERATION" in
+            signed_host_receipt_only) exit 0 ;; # Exact profile/device scope is verified by the signer below.
+            deploy) ;;
+            *) exit 1 ;;
+          esac
           xcrun devicectl list devices --json-output devices.json >/dev/null
           jq -e --arg udid "$IPHONE_UDID" '[.result.devices[] | select(.hardwareProperties.udid == $udid and .hardwareProperties.deviceType == "iPhone" and .hardwareProperties.reality == "physical" and .deviceProperties.developerModeStatus == "enabled")] | length == 1' devices.json >/dev/null
           if [[ "$MANIFEST_ID" != release-apple-internal-4.1.0-40546-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40555-iphone-ipads && "$MANIFEST_ID" != release-apple-internal-4.1.0-40558-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40559-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40560-iphone-only ]]; then
@@ -102,12 +114,13 @@ jobs:
             jq -e --arg udid "$WATCH_UDID" '[.result.devices[] | select(.hardwareProperties.udid == $udid and .hardwareProperties.deviceType == "appleWatch" and .hardwareProperties.reality == "physical" and .deviceProperties.developerModeStatus == "enabled")] | length == 1' devices.json >/dev/null
           fi
       - id: install
-        name: Verify, locally sign and install the approved iOS artifact
+        name: Verify and locally sign the approved iOS artifact
         env:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
           ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
           MANIFEST_ID: ${{ inputs.manifest_id }}
+          OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
           test "$(shasum -a 256 artifact.zip | awk '{print $1}')" = "$ARTIFACT_SHA256"
@@ -122,6 +135,7 @@ jobs:
               echo "signed_host_receipt=$receipt" >> "$GITHUB_OUTPUT"
             else
               echo 'No independently qualified signed-host receipt for this install.'
+              test "$OPERATION" = deploy
             fi
           }
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_bundle/Info.plist")" = dev.djconnect.ios
@@ -135,6 +149,7 @@ jobs:
             Tools/release/resign_internal_ios_bundle.sh "$app_bundle" "$SIGNING_IDENTITY" "$IPHONE_UDID"
             test ! -e "$app_bundle/Watch"
             record_signed_iphone_host
+            if [[ "$OPERATION" = signed_host_receipt_only ]]; then exit 0; fi
             xcrun devicectl device install app --device "$IPHONE_UDID" "$app_bundle"
             exit 0
           fi
@@ -155,9 +170,11 @@ jobs:
           fi
           Tools/release/resign_internal_ios_bundle.sh "$app_bundle" "$SIGNING_IDENTITY" "$IPHONE_UDID" "$WATCH_UDID"
           record_signed_iphone_host
+          if [[ "$OPERATION" = signed_host_receipt_only ]]; then exit 0; fi
           xcrun devicectl device install app --device "$IPHONE_UDID" "$app_bundle"
           xcrun devicectl device install app --device "$WATCH_UDID" "$watch_app_bundle"
       - name: Publish redacted iPhone deployment evidence
+        if: inputs.operation == 'deploy'
         env:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           MANIFEST_ID: ${{ inputs.manifest_id }}
@@ -170,15 +187,17 @@ jobs:
           json.dump({"kind":"apple_private_iphone_deployment","candidate_sha":os.environ["CANDIDATE_SHA"],"manifest_id":os.environ["MANIFEST_ID"],"artifact_id":os.environ["ARTIFACT_ID"],"artifact_sha256":os.environ["ARTIFACT_SHA256"],"target":"apple_private_device","target_device":"iphone","paired_watch_validation":"disabled" if standalone else "required","paired_watch_installation":"skipped" if standalone else "completed","deployment_result":"DEPLOYED_PENDING_SMOKE"}, open("apple-iphone-deployment-evidence.json", "w"), sort_keys=True)
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.operation == 'deploy'
         with:
           name: apple-iphone-deployment-evidence
           path: apple-iphone-deployment-evidence.json
       - name: Retain redacted signed iPhone host receipt
         # Signing evidence is independent of whether either device install succeeds.
         if: ${{ !cancelled() && steps.install.outputs.signed_host_receipt != '' }}
-        continue-on-error: true
+        continue-on-error: ${{ inputs.operation == 'deploy' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apple-iphone-signed-host-receipt
           path: ${{ steps.install.outputs.signed_host_receipt }}
+          if-no-files-found: error
           if-no-files-found: error
