@@ -75,6 +75,10 @@ jobs:
               test "$TARGET_DEVICE" = ipad-mini
               manifest_file=PLATFORM_4_1_APPLE_40561_IPAD_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40561-ipad-pro)
+              test "$TARGET_DEVICE" = ipad
+              manifest_file=PLATFORM_4_1_APPLE_40561_IPAD_PRO_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40555-iphone-ipads) manifest_file=PLATFORM_4_1_APPLE_40555_IPHONE_IPADS_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40556-private-devices) manifest_file=PLATFORM_4_1_APPLE_40556_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
@@ -92,6 +96,9 @@ jobs:
           [[ "$release_identity" != *$'\n'* ]]
           IFS=$'\t' read -r release_version release_build <<< "$release_identity"
           printf '%s' "$release_build" | grep -Eq '^[1-9][0-9]*$'
+          case "$MANIFEST_ID" in
+            release-apple-internal-4.1.0-40561-ipad-mini|release-apple-internal-4.1.0-40561-ipad-pro) test "$release_build" = 40561 ;;
+          esac
           printf '%s' "$release_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
           /usr/bin/python3 Tools/release/private_apple_artifact.py "$manifest" "$TARGET_DEVICE"
           printf 'release_version=%s\nrelease_build=%s\n' "$release_version" "$release_build" >> "$GITHUB_OUTPUT"
