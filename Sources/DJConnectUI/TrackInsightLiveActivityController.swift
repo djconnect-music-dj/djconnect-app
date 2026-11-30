@@ -36,6 +36,11 @@ enum DJConnectSessionSurfaceActivityController {
             let inventory = Activity<DJConnectSessionLiveActivityAttributes>.activities.filter { $0.id == activity.id }
             return inventory.count == 1 && inventory[0].attributes.presentationID == presentationID
         }
+        func update(_ content: ActivityContent<DJConnectSessionSurfaceSnapshot>,
+                    publication: SessionSurfaceNativeCustody.Ticket) async {
+            guard isCurrent, publication.canPublish() else { return }
+            await activity.update(content)
+        }
         func retire() { isRetired = true }
     }
     private static let nativeTargets = SessionSurfaceNativeHandleRegistry<NativeTarget>()
@@ -163,6 +168,14 @@ enum DJConnectSessionSurfaceActivityController {
         let matching = activities.filter { $0.attributes.presentationID == presentationID && $0.activityState != .ended && $0.activityState != .dismissed }
         guard matching.count <= 1 else { return nil } // Ambiguous inventory is never first-match adoption.
         if let current = matching.first {
+            if !canStart {
+                // Background delivery may only update the SDK result retained
+                // by this process for the original presentation. Inventory is
+                // sufficient for cleanup, but cannot grant positive adoption.
+                guard let target = nativeTargets[current.id], target.presentationID == presentationID else { return nil }
+                await target.update(content, publication: publication)
+                return nil
+            }
             guard publication.canPublish() else { return await endCurrentActivities(publication: publication, reason: "snapshot_expired") }
             await current.update(content)
         } else if canStart, publication.canStart, ActivityAuthorizationInfo().areActivitiesEnabled,
