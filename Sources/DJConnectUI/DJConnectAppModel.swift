@@ -12982,7 +12982,7 @@ public final class DJConnectAppModel: ObservableObject {
 
     private func finishAskDJHistoryProjection(_ response: DJConnectAskDJHistoryResponse) {
         liveConversationPresentations = liveConversationPresentations.filter { id, live in
-            askDJMessages.contains(where: { $0.serverID == id && $0.text == live.message.text })
+            askDJMessages.contains(where: { $0.serverID == id && matchesLiveAskDJPresentation(live, message: $0) })
         }
         persistAskDJRevisions(historyRevision: response.historyRevision, clearRevision: response.clearRevision)
         saveAskDJMessages()
@@ -13024,14 +13024,23 @@ public final class DJConnectAppModel: ObservableObject {
             message.trackInsight = nil
         }
         guard let id = message.serverID, let live = liveConversationPresentations[id],
-              live.epoch == sessionHistory.responseEpoch, live.deadline.map({ $0 > Date() }) ?? true,
-              live.message.clientMessageID == message.clientMessageID,
-              live.message.text == message.text else { return message }
+              matchesLiveAskDJPresentation(live, message: message) else { return message }
         var result = message
         result.images = live.message.images; result.links = live.message.links
         result.items = live.message.items; result.trackInsight = live.message.trackInsight
         result.playbackActions = live.message.playbackActions
         return result
+    }
+
+    private func matchesLiveAskDJPresentation(_ live: LiveConversationPresentation, message: DJConnectAskDJMessage) -> Bool {
+        guard live.epoch == sessionHistory.responseEpoch, live.deadline.map({ $0 > Date() }) ?? true,
+              live.message.role == message.role,
+              live.message.clientMessageID == message.clientMessageID else { return false }
+        if live.message.text == message.text { return true }
+        // Core archives the caption while the live response includes numbered rows.
+        // Match only the caption left after removing those exact structured rows.
+        return live.message.textSource == "qualified_catalog_result"
+            && live.message.catalogueTextForDisplay == message.text
     }
 
     private func applyTrackInsightIfNeeded(from response: DJConnectAskDJMessageResponse, open: Bool) {
