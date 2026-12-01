@@ -4486,7 +4486,7 @@ public final class DJConnectAppModel: ObservableObject {
         cancelAutomaticSpeech()
         authenticatedStatusOrigin = nil
         bindProfileDJSettings(active: false)
-        syncSessionSurfaces() // Reconcile the fenced queue without reading or creating a background scope.
+        syncSessionSurfaces(refreshWidgetOnBackground: enteringBackground) // Reconcile only the existing background scope.
         if let hybridTransport { Task { await hybridTransport.lifecycle(foreground: false) } }
         discoveryArtworkRenewalTask?.cancel(); discoveryArtworkRenewalTask = nil
         discoveryResponseGeneration = UUID()
@@ -14081,15 +14081,15 @@ public final class DJConnectAppModel: ObservableObject {
             #if os(iOS) && canImport(ActivityKit)
             if isCurrentNativePushInventory(inventoryAttempt, role: .liveActivityUpdate),
                context.activityUpdatesEnabled {
-                guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-                    setNativePushAllowed(false, for: .liveActivityUpdate)
-                    return
-                }
-                surfaces.insert(.liveActivity)
-                if let native = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: sessionSurfaceIdentity) {
-                    observeActivityPushToken(native, binding: settings.binding, session: sessionID)
+                if ActivityAuthorizationInfo().areActivitiesEnabled {
+                    surfaces.insert(.liveActivity)
+                    if let native = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: sessionSurfaceIdentity) {
+                        observeActivityPushToken(native, binding: settings.binding, session: sessionID)
+                    } else {
+                        observeNativePushToken(nil, role: .liveActivityUpdate, target: [:], binding: settings.binding, session: sessionID)
+                    }
                 } else {
-                    observeNativePushToken(nil, role: .liveActivityUpdate, target: [:], binding: settings.binding, session: sessionID)
+                    setNativePushAllowed(false, for: .liveActivityUpdate)
                 }
             }
             #endif
@@ -14298,7 +14298,8 @@ public final class DJConnectAppModel: ObservableObject {
         let changed: Bool
     }
 
-    private func syncSessionSurfaces(observedSession: Bool = false, refreshPassiveImmediately: Bool = false) {
+    private func syncSessionSurfaces(observedSession: Bool = false, refreshPassiveImmediately: Bool = false,
+                                     refreshWidgetOnBackground: Bool = false) {
         syncDemoWidget()
         reconcileDirectSessionRuntimes()
         // Isolated models reconcile RAM only, without shared storage or OS effects.
@@ -14322,11 +14323,13 @@ public final class DJConnectAppModel: ObservableObject {
         sessionSurfaceSelectedPublication = publication
         guard allowsEffects else { return }
         publishSessionSurfaceEffects(snapshot: snapshot, publication: publication,
-            changedSubject: changedSubject, confirmed: confirmed, at: now)
+            changedSubject: changedSubject, confirmed: confirmed, at: now,
+            refreshWidgetOnBackground: refreshWidgetOnBackground)
     }
 
     private func publishSessionSurfaceEffects(snapshot: DJConnectSessionSurfaceSnapshot?, publication: SessionSurfaceNativeCustody.Ticket,
-                                              changedSubject: Bool, confirmed: Bool, at now: Date) {
+                                              changedSubject: Bool, confirmed: Bool, at now: Date,
+                                              refreshWidgetOnBackground: Bool) {
         let publishedSnapshot = publication.currentSnapshot()
         guard let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) else { return }
         guard let richChanged = publishPassiveSessionCaches(in: shared, publication: publication, at: now) else { return }
@@ -14334,7 +14337,8 @@ public final class DJConnectAppModel: ObservableObject {
         guard let write = writeSessionSurfaceSnapshot(publishedSnapshot, in: shared, publication: publication, at: now) else { return }
         #if canImport(WidgetKit)
         reloadSessionSurfaceWidgetIfNeeded(write: write, palette: palette.value,
-            paletteChanged: palette.changed, richChanged: richChanged, at: now)
+            paletteChanged: palette.changed, richChanged: richChanged, at: now,
+            refreshOnBackground: refreshWidgetOnBackground && confirmed && updatesPlacedWidgets && write.snapshot != nil)
         #endif
         scheduleSessionSurfaceExpiry(write.snapshot)
         #if os(iOS) && canImport(ActivityKit)
@@ -14457,10 +14461,11 @@ public final class DJConnectAppModel: ObservableObject {
 
     #if canImport(WidgetKit)
     private func reloadSessionSurfaceWidgetIfNeeded(write: SessionSurfaceSnapshotWrite, palette: DJConnectWidgetPaletteSnapshot,
-                                                    paletteChanged: Bool, richChanged: Bool, at now: Date) {
+                                                    paletteChanged: Bool, richChanged: Bool, at now: Date,
+                                                    refreshOnBackground: Bool) {
         // No progress-tick reload; the same renewal bound and OS budgets apply.
         let paletteRenewalDue = palette.theme != .brand && lastSessionWidgetReloadAt.map { now.timeIntervalSince($0) >= 60 } != false
-        if richChanged || paletteChanged || paletteRenewalDue || (write.changed && write.snapshot == nil) || DJConnectSessionSurfaceSnapshot.needsWidgetReload(
+        if refreshOnBackground || richChanged || paletteChanged || paletteRenewalDue || (write.changed && write.snapshot == nil) || DJConnectSessionSurfaceSnapshot.needsWidgetReload(
             current: write.snapshot, previous: write.previous, lastReloadAt: lastSessionWidgetReloadAt, at: now) {
             lastSessionWidgetReloadAt = now
             WidgetCenter.shared.reloadTimelines(ofKind: DJConnectSessionSurfaceSnapshot.widgetKind)
