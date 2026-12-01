@@ -13624,7 +13624,21 @@ public final class DJConnectAppModel: ObservableObject {
                 }
                 latest = initial
             } else {
-                guard pending.isAllowedToBindConsentEpoch else { return }
+                guard pending.isAllowedToBindConsentEpoch else {
+                    // A fresh user ON is independent of an older unbound OFF.
+                    // A current active read can pin the new choice without
+                    // transplanting the older write into this lifetime.
+                    if !pending.enabled, pending.canBindConsentEpoch != true,
+                       let epoch = initial?.epoch, var requested = queuedWidgetEnableIntent,
+                       requested.pairing == pending.pairing, requested.canBindConsentEpoch == true,
+                       requested.followsExplicitWidgetOff == true {
+                        requested.expectedConsentEpoch = epoch
+                        saveWidgetConsentIntent(requested)
+                        saveQueuedWidgetEnableIntent(nil)
+                        widgetConsentRetryAfter = nil
+                    }
+                    return
+                }
                 if let initial, !renewing {
                     guard let epoch = initial.epoch else { return }
                     if let expectedEpoch = pending.expectedConsentEpoch, expectedEpoch != epoch {
