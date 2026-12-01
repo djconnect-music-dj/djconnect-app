@@ -1831,7 +1831,7 @@
 "ui.canvas.enabled" = "Show on screens";
 "ui.canvas.choose_screens" = "Choose your screens";
 "ui.canvas.screens" = "Screens";
-"ui.canvas.no_screens" = "No compatible screens found yet.";
+"ui.canvas.no_screens" = "No Music Canvas-compatible devices found.";
 "ui.canvas.provider_required" = "Choose an image generator in Home Assistant to create artwork.";
 "ui.canvas.provider.billing" = "The image generator can’t create artwork. Check that the API account and billing are active with your image provider. Then try Refresh artwork.";
 "ui.canvas.provider.unavailable" = "The image generator couldn’t create artwork. Check the image generator configured in Home Assistant, then try Refresh artwork.";

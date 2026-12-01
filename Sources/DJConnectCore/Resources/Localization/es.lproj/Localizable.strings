@@ -1831,7 +1831,7 @@
 "ui.canvas.enabled" = "Mostrar en pantallas";
 "ui.canvas.choose_screens" = "Elige tus pantallas";
 "ui.canvas.screens" = "Pantallas";
-"ui.canvas.no_screens" = "Aún no se han encontrado pantallas compatibles.";
+"ui.canvas.no_screens" = "No se encontraron dispositivos compatibles con Music Canvas.";
 "ui.canvas.provider_required" = "Elige un generador de imágenes en Home Assistant.";
 "ui.canvas.provider.billing" = "El generador no puede crear obras. Comprueba que la cuenta de API y la facturación estén activas en tu proveedor de imágenes. Después, intenta renovar la obra.";
 "ui.canvas.provider.unavailable" = "El generador no pudo crear la obra. Comprueba el generador de imágenes configurado en Home Assistant e intenta renovar la obra.";
