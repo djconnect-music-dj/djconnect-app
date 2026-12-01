@@ -597,7 +597,7 @@ func sessionHistoryAcceptsCorePublishedNarrationWithoutLosingOtherEntries(basis:
     }
 }
 
-@Test(.isolatedClientResources) @MainActor func sessionHistoryWithdrawalReplacesAcceptedTextWithSameIdentityReceipt() throws {
+@Test(.isolatedClientResources) @MainActor func sessionHistoryWithdrawalRemovesTheContributionFromTheTimeline() throws {
     let receipt = try historyObject("retention-bases-v2")
     let page = try JSONDecoder().decode(DJConnectSessionTimelinePage.self, from: historyData(try #require(receipt["tail_window"])))
     let withdrawn = try JSONDecoder().decode(DJConnectHistoryEntry.self, from: historyData(try #require(receipt["withdrawn_same_identity"])))
@@ -606,11 +606,13 @@ func sessionHistoryAcceptsCorePublishedNarrationWithoutLosingOtherEntries(basis:
     #expect(withdrawn.order == original.order && withdrawn.isContractValid && withdrawn.isPublicationReceipt)
     let cache = SessionTimelineRenderCache()
     let epoch = UUID()
-    _ = cache.snapshot([original], sessionID: original.sessionID, epoch: epoch)
-    let replacement = cache.snapshot([withdrawn], sessionID: original.sessionID, epoch: epoch)
-    #expect(replacement.count == 1 && replacement[0].id == original.id)
-    #expect(replacement[0].entry.text == nil && replacement[0].message.text.isEmpty)
-    #expect(replacement[0].entry.sources == nil && replacement[0].entry.sessionSpeech == nil && replacement[0].entry.sessionMedia == nil)
+    let date = try #require(DJConnectHistoryEntry.date(original.occurredAt))
+    let initial = cache.snapshot([original], sessionID: original.sessionID, epoch: epoch, at: date)
+    #expect(initial.map(\.id) == [original.id])
+    #expect(withdrawn.text == nil && withdrawn.sources == nil && withdrawn.sessionSpeech == nil && withdrawn.sessionMedia == nil)
+    let replacement = cache.snapshot([withdrawn], sessionID: original.sessionID, epoch: epoch, at: date)
+    #expect(replacement.isEmpty)
+    #expect(cache.snapshot([withdrawn], sessionID: original.sessionID, epoch: epoch, at: date).isEmpty)
 }
 
 @Test(.isolatedClientResources) func sessionHistoryPublicationReceiptsCannotSmuggleContentOrSpeech() throws {
