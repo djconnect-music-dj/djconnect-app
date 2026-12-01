@@ -600,9 +600,9 @@ struct NativeSessionMomentsView: View {
                         artworkMedia: result.sessionMedia.first { $0.target == .moment(result.moment.id) }, artworkModel: model,
                         speech: result.speech, contributionQuestion: contributionQuestion,
                         usesCurrentAvatar: true, activity: { role, active in model.askDJMoments.hold(role, active, generation: generation) },
-                        contributionAction: {
+                        contributionAction: { discoversOriginal in
                             guard model.askDJMoments.generation == generation,
-                                  model.sessionHistory.exploreContribution(result.moment, expectedEpoch: epoch) else { return }
+                                  model.sessionHistory.exploreContribution(result.moment, expectedEpoch: epoch, discoversOriginal: discoversOriginal) else { return }
                             onContributionQuestion()
                         })
                         .djContentDeletion(model: model, target: .init(kind: "moment", sessionID: result.moment.sessionID, targetID: result.moment.id)))
@@ -632,9 +632,9 @@ struct NativeSessionMomentsView: View {
                 speech: session.broadcast.sessionSpeech.first { $0.reference == .moment(sessionID: session.id, momentID: moment.id) },
                 contributionQuestion: contributionQuestion,
                 titleAccessibilityIdentifier: "session-current-moment-title",
-                usesCurrentAvatar: true, contributionAction: {
+                usesCurrentAvatar: true, contributionAction: { discoversOriginal in
                     guard let model = playbackModel, let actionEpoch,
-                          model.sessionHistory.exploreContribution(moment, expectedEpoch: actionEpoch) else { return }
+                          model.sessionHistory.exploreContribution(moment, expectedEpoch: actionEpoch, discoversOriginal: discoversOriginal) else { return }
                     DJConnectHaptics.selection(); onContributionQuestion()
                 })
                 .id(moment.id)
@@ -1318,7 +1318,7 @@ struct MomentCard: View {
     var titleAccessibilityIdentifier: String? = nil
     var usesCurrentAvatar = false
     var activity: ((AskDJMomentsPresentation.Hold, Bool) -> Void)? = nil
-    var contributionAction: (() -> Void)? = nil
+    var contributionAction: ((Bool) -> Void)? = nil
     private var spotifyURLs: [URL] {
         let sources = moment.nativeSourceURLs.filter(SessionSourceLinks.isSpotify)
         guard usesThumbnailColumns, scenePhase == .active, let media = artworkMedia,
@@ -1357,19 +1357,18 @@ struct MomentCard: View {
         VStack(alignment: .leading, spacing: 14) {
             if moment.isMusicOriginV1, let origin = moment.musicOrigin {
                 MusicOriginContentView(origin: origin, title: moment.title, story: moment.content, language: language,
-                    discover: artworkModel.flatMap { model in contributionAction.map { begin in
-                        { discoverMusicOrigin(origin, sessionID: moment.sessionID, model: model, begin: begin) }
-                    } })
-                if let contributionAction {
-                    Button(DJConnectLocalization.localized(key: "ui.live_impression.ask", language: language), action: contributionAction).frame(minHeight: 44)
+                    discover: contributionQuestion.flatMap { _ in contributionAction.map { action in { action(true) } } })
+                if contributionQuestion != nil, let contributionAction {
+                    Button(DJConnectLocalization.localized(key: "ui.live_impression.ask", language: language)) { contributionAction(false) }
+                        .buttonStyle(DJConnectButtonStyle(emphasis: .secondary))
                 }
             } else if moment.isLiveImpressionV1, let impression = moment.liveImpression, let model = artworkModel {
                 LiveImpressionContentView(impression: impression, title: moment.title, lead: moment.summary,
                     story: moment.content, language: language, sessionID: moment.sessionID,
                     target: .moment(moment.id), model: model, currentAvatar: currentLiveAvatar, activity: activity)
-                if let contributionAction {
-                    Button(DJConnectLocalization.localized(key: "ui.live_impression.ask", language: language), action: contributionAction)
-                        .frame(minHeight: 44)
+                if contributionQuestion != nil, let contributionAction {
+                    Button(DJConnectLocalization.localized(key: "ui.live_impression.ask", language: language)) { contributionAction(false) }
+                        .buttonStyle(DJConnectButtonStyle(emphasis: .secondary))
                 }
             } else {
             if !usesThumbnailColumns { thumbnail }
@@ -1387,7 +1386,7 @@ struct MomentCard: View {
             }
             if privateHeadlines.isEmpty {
                 Text(moment.content).font(.title3).fixedSize(horizontal: false, vertical: true)
-                    .modifier(ContributionContentAction(question: contributionQuestion, action: contributionAction))
+                    .modifier(ContributionContentAction(question: contributionQuestion, action: contributionAction.map { action in { action(false) } }))
             } else {
                 ForEach(privateHeadlines, id: \.url) { source in
                     if let destination = source.destination {
@@ -1429,7 +1428,7 @@ struct MomentCard: View {
                     let source = moment.isBulletinV1 ? moment.sources.first { $0.destination == url } : nil
                     let liveSource = moment.isLiveImpressionV1 ? moment.liveSources.first { $0.destination == url } : nil
                     let researchSource = moment.researchSources.first { $0["url"] == url.absoluteString }
-                    let researchLabel = researchSource.map { [$0["title"], $0["provider"], $0["license"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
+                    let researchLabel = researchSource.map { [$0["title"], $0["provider"], SessionSourceLinks.displayLicense($0["license"])].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
                     let label = source?.attributionLabel ?? liveSource?.attributionLabel ?? researchLabel ?? moment.sourceAttribution?["provider"] ?? url.host ?? ""
                     Link(label, destination: url)
                         .foregroundStyle(.white)

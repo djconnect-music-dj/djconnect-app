@@ -26,7 +26,10 @@ public struct DJConnectMusicOrigin: Codable, Equatable, Sendable {
             && (relation.target.kind != "media" || relation.direction == "current_to_related")
     }
     public var hasOriginalTarget: Bool {
-        isValid && relation.direction == "current_to_related" && relation.target.kind != "media"
+        supportsOriginalDiscovery && relation.direction == "current_to_related"
+    }
+    public var supportsOriginalDiscovery: Bool {
+        isValid && relation.target.kind != "media"
             && ["sample", "interpolation", "cover", "remake", "remix", "earlier_performance"].contains(relation.kind)
     }
     private static func text(_ value: String, _ limit: Int) -> Bool {

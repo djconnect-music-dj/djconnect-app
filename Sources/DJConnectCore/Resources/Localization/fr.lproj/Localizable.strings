@@ -1809,6 +1809,7 @@
 "ui.music_origin.interpolation.related_to_current" = "a été interpolé par";
 "ui.music_origin.cover.current_to_related" = "est une reprise de";
 "ui.music_origin.cover.related_to_current" = "a été repris par";
+"ui.music_origin.cover.related_version" = "Reprise ou original associé";
 "ui.music_origin.remake.current_to_related" = "est une nouvelle version de";
 "ui.music_origin.remake.related_to_current" = "a été réinterprété par";
 "ui.music_origin.remix.current_to_related" = "est un remix de";
@@ -1822,7 +1823,7 @@
 "ui.music_origin.influence.current_to_related" = "est influencé par";
 "ui.music_origin.influence.related_to_current" = "a influencé";
 "ui.music_origin.discover" = "Découvrir l’original";
-"ui.music_origin.discover_question" = "Que pouvez-vous me dire sur %@ ?";
+"ui.music_origin.discover_question" = "Parle-moi de l’enregistrement original";
 
 // Music Canvas v1
 "ui.canvas.open" = "Afficher la musique en art";
