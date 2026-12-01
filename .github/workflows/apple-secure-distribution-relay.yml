@@ -109,6 +109,10 @@ jobs:
               test "$TARGET_DEVICE" = macmini
               manifest_file=PLATFORM_4_1_APPLE_40562_MAC_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40563-mac-mini)
+              test "$TARGET_DEVICE" = macmini
+              manifest_file=PLATFORM_4_1_APPLE_40563_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40561-macs)
               test "$TARGET_DEVICE" = macbook
               manifest_file=PLATFORM_4_1_APPLE_40561_MACS_OPERATIONAL_MANIFEST.json
@@ -116,6 +120,10 @@ jobs:
             release-apple-internal-4.1.0-40562-macs)
               test "$TARGET_DEVICE" = macbook
               manifest_file=PLATFORM_4_1_APPLE_40562_MACS_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40563-macs)
+              test "$TARGET_DEVICE" = macbook
+              manifest_file=PLATFORM_4_1_APPLE_40563_MACS_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40556-private-devices) manifest_file=PLATFORM_4_1_APPLE_40556_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
@@ -202,6 +210,8 @@ jobs:
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40561
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40562-mac-mini ] || [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40562-macs ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40562
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40563-mac-mini ] || [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40563-macs ]; then
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40563
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40553
           fi
