@@ -1,4 +1,4 @@
-"""Redacted internal signing receipt from the exact staged iPhone app.
+"""Redacted internal signing receipt from the exact staged iOS host app.
 
 The draft canonical tree format hashes a domain prefix and sorted JSON lines.
 Each line records relative path, POSIX mode, type and, for files, byte count
@@ -110,12 +110,21 @@ def signed_launch_pins(app, info):
 
 
 def build_receipt(
-    metadata, info, entitlements, tree_sha256, profile_sha256, executable_sha256
+    metadata, info, entitlements, tree_sha256, profile_sha256, executable_sha256,
+    *, target_device="iphone",
 ):
     require(metadata.get("repository") == REPOSITORY)
     manifest_id = metadata.get("manifest_id", "")
     manifest = MANIFEST.fullmatch(manifest_id) if isinstance(manifest_id, str) else None
     require(manifest is not None)
+    require(target_device in {"iphone", "ipad-mini"})
+    if target_device == "ipad-mini":
+        families = info.get("UIDeviceFamily")
+        require(
+            manifest_id.endswith("-ipad-mini") and isinstance(families, list)
+            and any(type(value) is int and value == 2 for value in families)
+            and info.get("NSSupportsLiveActivities") is True
+        )
     version, build = manifest.groups()
     require(
         info.get("CFBundleIdentifier") == BUNDLE_ID
@@ -163,8 +172,9 @@ def build_receipt(
         )
     }
     payload.update(
-        kind="apple_private_iphone_signed_host_v1",
-        target_device="iphone",
+        kind=("apple_private_ipad_mini_signed_host_v1" if target_device == "ipad-mini"
+              else "apple_private_iphone_signed_host_v1"),
+        target_device=target_device,
         signed_bundle_id=BUNDLE_ID,
         signed_bundle_version=version,
         signed_bundle_build=build,
@@ -206,6 +216,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("app", type=Path)
     parser.add_argument("receipt", type=Path)
+    parser.add_argument("--target-device", choices=("iphone", "ipad-mini"), default="iphone")
     args = parser.parse_args()
     env = os.environ
     try:
@@ -220,18 +231,21 @@ def main():
             "artifact_sha256": env["ARTIFACT_SHA256"],
         }
         info, entitlements = read_signed_host(args.app)
+        if args.target_device == "ipad-mini":
+            require(not (args.app / "Watch").exists())
         receipt = build_receipt(
             metadata,
             info,
             entitlements,
             signed_tree_sha256(args.app),
             *signed_launch_pins(args.app, info),
+            target_device=args.target_device,
         )
         with args.receipt.open("xb") as output:
             output.write(canonical(receipt) + b"\n")
     except (KeyError, ValueError, OSError, RuntimeError, subprocess.SubprocessError):
         # Tool/provisioning diagnostics and paths stay in runner custody.
-        raise SystemExit("Signed iPhone host receipt unavailable") from None
+        raise SystemExit("Signed iOS host receipt unavailable") from None
 
 
 if __name__ == "__main__":
