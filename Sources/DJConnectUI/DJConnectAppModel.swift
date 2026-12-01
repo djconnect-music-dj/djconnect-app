@@ -9069,6 +9069,10 @@ public final class DJConnectAppModel: ObservableObject {
             guard generation == moodCapabilityGeneration, epoch == sessionHistory.responseEpoch, isAppInForeground, pairingStatus == .paired else { return }
             guard !Task.isCancelled else { return }
             applyAcceptedMoodCapabilities(caps)
+            if caps.sharedSettingsAvailable, let sessionID = activeDJSession?.id,
+               profileDJSettings.response?.snapshot.session?.session_id != sessionID {
+                await refreshProfileDJSettings()
+            }
         } catch {
             cancelledRead = handleMoodCapabilityReadFailure(error, generation: generation, epoch: epoch)
         }
@@ -9999,6 +10003,17 @@ public final class DJConnectAppModel: ObservableObject {
         }
     }
 
+    func canChangeActiveSessionMood(sessionID: String, epoch: UUID) -> Bool {
+        guard epoch == sessionHistory.responseEpoch, let session = activeDJSession, session.id == sessionID,
+              !activeMoodPending else { return false }
+        if isDemoMode { return activeMoodAvailable && session.confirmedMoodRevision != nil }
+        guard isAppInForeground, pairingStatus == .paired else { return false }
+        if activeSharedSettingsRequired || profileDJSettings.negotiated {
+            return profileDJSettings.canEdit && profileDJSettings.response?.snapshot.session?.session_id == sessionID
+        }
+        return sessionHistory.hasAuthorizedOwner && activeMoodAvailable && session.confirmedMoodRevision != nil
+    }
+
     public func changeActiveSessionMood(_ mood: String, expectedSessionID: String? = nil, expectedEpoch: UUID? = nil) async {
         guard expectedSessionID == nil || activeDJSession?.id == expectedSessionID,
               expectedEpoch == nil || sessionHistory.responseEpoch == expectedEpoch else { return }
@@ -10009,15 +10024,15 @@ public final class DJConnectAppModel: ObservableObject {
             demo.broadcast.session.selectedMood = mood; demo.broadcast.session.moodRevision = revision
             activeDJSession = demo; return
         }
+        guard let current = activeDJSession, !activeMoodPending, isAppInForeground, pairingStatus == .paired,
+              ["chill", "groove", "energy", "party"].contains(mood) else { return }
         if activeSharedSettingsRequired || profileDJSettings.negotiated {
-            guard profileDJSettings.response?.snapshot.session?.session_id == activeDJSession?.id,
-                  profileDJSettings.canEdit else { return }
+            guard profileDJSettings.canEdit,
+                  profileDJSettings.response?.snapshot.session?.session_id == current.id else { return }
             scheduleProfileDJChoice(.init(mood: mood))
             return
         }
-        guard activeMoodAvailable, !activeMoodPending, isAppInForeground, pairingStatus == .paired,
-              let current = activeDJSession, let revision = current.confirmedMoodRevision,
-              ["chill", "groove", "energy", "party"].contains(mood) else { return }
+        guard activeMoodAvailable, let revision = current.confirmedMoodRevision else { return }
         let epoch = sessionHistory.responseEpoch
         let generation = UUID(); moodOperationGeneration = generation
         activeMoodPending = true; activeMoodError = nil
