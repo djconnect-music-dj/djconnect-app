@@ -58,12 +58,13 @@ struct SessionTimelineRenderEntry: Equatable, Identifiable {
                   at date: Date = Date()) -> [SessionTimelineRenderEntry] {
         if self.sessionID != sessionID || self.epoch != epoch { clear() }
         self.sessionID = sessionID; self.epoch = epoch
-        if sourceSnapshot == source, let validFrom, date >= validFrom,
+        let visible = source.filter { $0.kind != .djPublication }
+        if sourceSnapshot == visible, let validFrom, date >= validFrom,
            validUntil.map({ date < $0 }) ?? true {
             return preparedSnapshot
         }
         var live: [String: SessionTimelineRenderEntry] = [:]
-        let result = source.compactMap { entry -> SessionTimelineRenderEntry? in
+        let result = visible.compactMap { entry -> SessionTimelineRenderEntry? in
             let prepared: SessionTimelineRenderEntry
             if let previous = entries[entry.id], previous.entry == entry {
                 prepared = previous
@@ -84,7 +85,7 @@ struct SessionTimelineRenderEntry: Equatable, Identifiable {
         entries = live // Drop removed/expired values immediately; no durable cache.
         // Cache the whole preparation only while every input row is retained.
         // Do not keep an extra copy of expired/withdrawn input rows here.
-        sourceSnapshot = result.count == source.count ? source : nil
+        sourceSnapshot = result.count == visible.count ? visible : nil
         preparedSnapshot = sourceSnapshot == nil ? [] : result
         validFrom = date
         validUntil = result.flatMap { [$0.deadline, $0.artworkDeadline].compactMap { $0 } }

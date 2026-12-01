@@ -22,7 +22,7 @@ private func liveMedia(_ photo: DJConnectLiveImpression.Photo) -> [String: Any] 
     ["schema_version": 3, "session_id": "test-session", "moment_id": "test-moment", "photo_id": photo.photoID, "revision": "projection-one",
      "artwork": ["state": "ready", "role": "live_impression", "usage_basis": "licensed_event_image_owner_display",
         "subject": ["provider": "public_research", "type": "event_photo", "uri": photo.photoID],
-        "media_revision": photo.revision, "source_url": photo.sourceURL, "width": photo.width, "height": photo.height,
+        "media_revision": photo.revision, "source_url": photo.sourceURL as Any, "width": photo.width, "height": photo.height,
         "captured_at": "2026-11-19T10:00:00Z", "expires_at": "2026-11-19T10:05:00Z", "cache_policy": "no-store",
         "requires_device_auth": true, "crop_allowed": false, "upscale_allowed": false,
         "current_display_allowed": true, "active_flow_display_allowed": true, "historical_display_allowed": false,
@@ -42,14 +42,13 @@ private func liveMedia(_ photo: DJConnectLiveImpression.Photo) -> [String: Any] 
         #expect(fallback.content == moment.content)
         #expect(!fallback.isSupportedNativeType)
     }
-    @Test(arguments: ["bad_digest", "wrong_event_date", "missing_credit", "unknown_version", "duplicate_photo"])
+    @Test(arguments: ["bad_digest", "wrong_event_date", "unknown_version", "duplicate_photo"])
     func malformedOrUnboundOptionalPhotoCannotBecomeLiveImpression(failure: String) throws {
         var value = try liveImpressionFixture()
         var photos = try #require(value["photos"] as? [[String: Any]])
         switch failure {
         case "bad_digest": photos[0]["revision"] = "not-original-bytes"
         case "wrong_event_date": var event = try #require(value["event"] as? [String: Any]); event["date"] = "2020-02-31"; value["event"] = event
-        case "missing_credit": photos[0]["credit"] = ""
         case "unknown_version": value["schema_version"] = 2
         default: photos.append(photos[0])
         }
@@ -57,6 +56,19 @@ private func liveMedia(_ photo: DJConnectLiveImpression.Photo) -> [String: Any] 
         let decoded: DJConnectLiveImpression = try liveDecode(value)
         #expect(!decoded.isValid)
     }
+    @Test func photoStaysUsableWhenOptionalCreditsAreMissing() throws {
+        var value = try liveImpressionFixture()
+        var photos = try #require(value["photos"] as? [[String: Any]])
+        for key in ["credit", "author", "source_url", "license", "license_url"] {
+            photos[0].removeValue(forKey: key)
+        }
+        value["photos"] = photos
+        let decoded: DJConnectLiveImpression = try liveDecode(value)
+        #expect(decoded.isValid)
+        let photo = try #require(decoded.photos.first)
+        #expect(photo.sourceURL == nil && photo.license == nil)
+    }
+
     @Test func imageLeaseMatchesOriginalPhotoAndTargetWithoutChangingNarrativeRights() throws {
         let value: DJConnectLiveImpression = try liveDecode(liveImpressionFixture())
         let photo = try #require(value.photos.first)

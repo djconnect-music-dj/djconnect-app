@@ -62,13 +62,16 @@ struct ContentDeletionPendingNotice: View {
                 if history.contentDeletionBusy {
                     ProgressView(DJConnectLocalization.localized(key: "ui.content.delete.checking", language: model.language))
                         .controlSize(.small)
-                } else if history.canCheckContentDeletionStatus {
-                    Button(DJConnectLocalization.localized(key: history.contentDeletionNeedsReadback
-                        ? "ui.content.delete.refresh" : "ui.content.delete.status", language: model.language)) {
-                        Task { await history.checkContentDeletionStatus() }
-                    }.buttonStyle(.borderless).accessibilityIdentifier("content-deletion-status")
                 }
-            }.accessibilityIdentifier("history-deletion-unconfirmed")
+            }
+            .accessibilityIdentifier("history-deletion-unconfirmed")
+            .task {
+                while history.contentDeletionNeedsReadback && !Task.isCancelled {
+                    if await history.checkContentDeletionStatus() { return }
+                    do { try await Task.sleep(for: .seconds(3)) }
+                    catch { return }
+                }
+            }
         }
     }
 }
@@ -125,7 +128,7 @@ private struct ContentDeletionActions: ViewModifier {
         }
     }
     private var recoveryAction: (@MainActor () -> Void)? {
-        guard history.canCheckContentDeletionStatus, !preparing else { return nil }
+        guard history.canCheckContentDeletionStatus, !history.contentDeletionNeedsReadback, !preparing else { return nil }
         let epoch = history.responseEpoch
         return {
             Task { @MainActor in
@@ -142,8 +145,7 @@ private struct ContentDeletionActions: ViewModifier {
     func body(content: Content) -> some View {
         Group {
             if target.kind == "moment", history.contentMomentWasWithdrawn(sessionID: target.session_id, momentID: target.target_id) {
-                Text(text("ui.session.history.contribution_unavailable"))
-                    .fixedSize(horizontal: false, vertical: true)
+                EmptyView()
             } else { content }
         }
             // Keep the menu item mounted while eligibility changes; begin() still
