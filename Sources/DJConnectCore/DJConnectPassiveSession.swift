@@ -437,6 +437,8 @@ public struct DJConnectPassiveActivityContent: Codable, Equatable, Hashable, Sen
     /// Negotiated foreground projection; independent of the direct-local codec.
     public let foregroundProjectionVersion: Int?
     public let researchAttribution: DJConnectDirectResearchAttribution?
+    public let directFrameID: String?
+    public let directRenderDeadlines: DJConnectDirectActivityRenderDeadlines?
     public init?(cache: DJConnectPassiveSurfaceCache, at now: Date = Date()) {
         guard cache.projection.surface == .liveActivity, cache.projection.cache_policy.locked_display,
               cache.isCurrent(at: now), let expiry = DJConnectHistoryEntry.date(cache.projection.expires_at) else { return nil }
@@ -449,7 +451,7 @@ public struct DJConnectPassiveActivityContent: Codable, Equatable, Hashable, Sen
         contribution = p.schema_version == 3 && nowPlaying != nil ? nil : p.currentContribution(at: now)
         playbackState = nowPlaying == nil ? nil : p.playback_state
         hasCachedPlaybackArtwork = Self.hasCachedPlaybackArtwork(projection: p, nowPlaying: nowPlaying, cache: cache, at: now)
-        directLocalVersion = nil; researchAttribution = nil
+        directLocalVersion = nil; researchAttribution = nil; directFrameID = nil; directRenderDeadlines = nil
         foregroundProjectionVersion = p.schema_version == 3 ? 3 : nil
         expiresAt = p.schema_version == 3 && nowPlaying != nil ? expiry : (p.deadlines.min() ?? expiry)
         guard contribution != nil || nowPlaying != nil,
@@ -467,16 +469,23 @@ public struct DJConnectPassiveActivityContent: Codable, Equatable, Hashable, Sen
     init(directLocalBinding binding: String, generation: String, sequence: Int,
          receivedAt: Date, receivedUptime: TimeInterval, expiresAt: Date,
          contribution: DJConnectPassiveSession.Contribution?, nowPlaying: DJConnectPassiveSession.NowPlaying?,
-         playbackState: String?, researchAttribution: DJConnectDirectResearchAttribution?) {
+         playbackState: String?, researchAttribution: DJConnectDirectResearchAttribution?,
+         directFrameID: String? = nil, directRenderDeadlines: DJConnectDirectActivityRenderDeadlines? = nil) {
         bindingID = binding; self.generation = generation; self.sequence = sequence
         self.receivedAt = receivedAt; self.receivedUptime = receivedUptime; self.expiresAt = expiresAt
         self.contribution = contribution; self.nowPlaying = nowPlaying; self.playbackState = playbackState
         hasCachedPlaybackArtwork = nil
         directLocalVersion = 2; self.researchAttribution = researchAttribution
+        self.directFrameID = directFrameID; self.directRenderDeadlines = directRenderDeadlines
         foregroundProjectionVersion = nil
     }
     public func isCurrent(at now: Date, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        now >= receivedAt && now < expiresAt && uptime >= receivedUptime &&
+        if directFrameID != nil || directRenderDeadlines != nil {
+            guard directLocalVersion == 2, DirectRichRequest.matches(directFrameID, "[a-f0-9]{64}"),
+                  directRenderDeadlines?.isCurrent(.frame) == true else { return false }
+            return now >= receivedAt && now < expiresAt
+        }
+        return now >= receivedAt && now < expiresAt && uptime >= receivedUptime &&
             uptime - receivedUptime < expiresAt.timeIntervalSince(receivedAt)
     }
 }

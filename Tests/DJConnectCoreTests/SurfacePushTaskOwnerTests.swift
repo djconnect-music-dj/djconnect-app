@@ -504,6 +504,28 @@ extension SurfacePushTaskOwnerTests {
     #expect(!restored.nativePushAllowed(.widget))
 }
 
+@Test @MainActor func persistedWidgetEpochNeverRebindsAnOlderIntentToASuccessor() throws {
+    typealias Intent = DJConnectAppModel.WidgetConsentIntent
+    let old = String(repeating: "a", count: 64), successor = String(repeating: "b", count: 64)
+    let legacy = Intent(pairing: "paired", enabled: false, expectedRevision: 1)
+    var restoredLegacy = try JSONDecoder().decode(Intent.self, from: JSONEncoder().encode(legacy))
+    let legacyAcceptedSuccessor = restoredLegacy.pinActiveConsentEpoch(successor, revision: 1)
+    #expect(!legacyAcceptedSuccessor)
+
+    var fresh = Intent(pairing: "paired", enabled: false, canBindConsentEpoch: true)
+    let freshAcceptedOriginal = fresh.pinActiveConsentEpoch(old, revision: 1)
+    #expect(freshAcceptedOriginal)
+    var restored = try JSONDecoder().decode(Intent.self, from: JSONEncoder().encode(fresh))
+    let restoredAcceptedSuccessor = restored.pinActiveConsentEpoch(successor, revision: 1)
+    #expect(!restoredAcceptedSuccessor)
+    let restoredAcceptedOriginal = restored.pinActiveConsentEpoch(old, revision: 2)
+    #expect(restoredAcceptedOriginal)
+    #expect(restored.operationID == fresh.operationID && restored.expectedRevision == 1)
+    restored.consentEpochSuperseded = true
+    let supersededAcceptedOriginal = restored.pinActiveConsentEpoch(old, revision: 1)
+    #expect(!supersededAcceptedOriginal)
+}
+
 @Test @MainActor func widgetTerminalRevocationKeepsOnlyFreshExplicitOptInAfterWithdrawal() throws {
     typealias Intent = DJConnectAppModel.WidgetConsentIntent
     let withdrawal = Intent(pairing: "paired", enabled: false)

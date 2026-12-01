@@ -39,7 +39,8 @@ enum DJConnectDirectLocalPresentationV2 {
             let downgraded = DJConnectPassiveActivityContent(directLocalBinding: rich.bindingID,
                 generation: rich.generation, sequence: rich.sequence, receivedAt: rich.receivedAt,
                 receivedUptime: rich.receivedUptime, expiresAt: rich.expiresAt, contribution: nil,
-                nowPlaying: rich.nowPlaying, playbackState: rich.playbackState, researchAttribution: nil)
+                nowPlaying: rich.nowPlaying, playbackState: rich.playbackState, researchAttribution: nil,
+                directFrameID: rich.directFrameID, directRenderDeadlines: rich.directRenderDeadlines)
             let state = DJConnectSessionSurfaceSnapshot(preserving: snapshot, replacingRich: downgraded)
             let value = try preflight(attributes: attributes, state: encoder().encode(state))
             return Value(attributes: value.attributes, contentState: value.contentState, snapshot: value.snapshot, contributionOmitted: true)

@@ -481,6 +481,31 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             request.httpBody = bytes
         }
         let count = lock.withLock { calls.append(request); return calls.count }
+        if scenario.hasPrefix("epoch") {
+            let post = request.httpMethod == "POST"
+            let current = String(repeating: "a", count: 64)
+            let successor = String(repeating: "b", count: 64)
+            if scenario == "epochBareRetired" {
+                return (409, Data(#"{"error":"native_widget_registration_revoked"}"#.utf8))
+            }
+            if scenario == "epochV1" {
+                return (200, Data(#"{"contract_version":1,"enabled":false,"revision":0}"#.utf8))
+            }
+            if count == 1, scenario == "epochRenewal" || scenario == "epochRetiredUnknownField" {
+                var terminal: [String: Any] = ["error": "native_widget_registration_revoked",
+                    "contract_version": 2, "consent_epoch": current]
+                if scenario == "epochRetiredUnknownField" { terminal["unexpected"] = true }
+                return (409, try JSONSerialization.data(withJSONObject: terminal))
+            }
+            if post, scenario == "epochConflict" {
+                return (409, Data(#"{"error":"native_widget_consent_epoch_changed"}"#.utf8))
+            }
+            let epoch = scenario == "epochRenewal" || (scenario == "epochChangedReadback" && count > 2) ? successor : current
+            var response: [String: Any] = ["contract_version": 2, "enabled": count > 1, "revision": count == 1 ? 0 : 1,
+                "consent_epoch": epoch]
+            if post { response["operation_id"] = operation.uuidString.lowercased() }
+            return (200, try JSONSerialization.data(withJSONObject: response))
+        }
         if scenario == "ordinaryInstall" {
             if count == 1 { return (428, Data()) }
             if count == 2 { return (409, Data()) }
@@ -493,6 +518,12 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
         if scenario == "conflict", request.httpMethod == "POST" { return (409, Data()) }
         let post = request.httpMethod == "POST"
         let readback = !post && count > 1
+        if (post && scenario == "terminalPOST") || (readback && scenario == "terminalReadback") {
+            return (409, Data(#"{"error":"native_widget_registration_revoked"}"#.utf8))
+        }
+        if (post && scenario == "temporaryPOST") || (readback && scenario == "temporaryReadback") {
+            return (503, Data(#"{"error":"rich_unavailable"}"#.utf8))
+        }
         var payload: [String: Any] = ["contract_version": 1, "enabled": count > 1, "revision": count == 1 ? 0 : 1]
         if post { payload["operation_id"] = operation.uuidString.lowercased() }
         if readback && ["withdrawn", "conflict"].contains(scenario) { payload["enabled"] = false; payload["revision"] = 2 }
@@ -543,6 +574,76 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
     }
     #expect(proofs == [nil, proof, nil, nil])
 }
+@Test(.isolatedClientResources, arguments: ["epochOrdinary", "epochRenewal", "epochChangedReadback", "epochConflict"])
+@MainActor func widgetEpochWriteRequiresOriginalEpochAndIndependentReadback(_ scenario: String) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let client = fixture.client(), renewing = scenario == "epochRenewal"
+    let current: @MainActor @Sendable () -> Bool = { fixture.current }
+    let old = String(repeating: "a", count: 64), new = String(repeating: "b", count: 64)
+    do {
+        let initial = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
+        #expect(!renewing && initial.epoch == old && initial.revision == 0)
+    } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
+        #expect(renewing && terminal.epoch == old)
+    }
+    do {
+        let result = try await client.confirmWidgetPushConsentEpoch(enabled: true,
+            operationID: fixture.operation, expectedRevision: 0, expectedEpoch: old,
+            renewingRetiredEpoch: renewing, isCurrent: current)
+        #expect(["epochOrdinary", "epochRenewal"].contains(scenario))
+        #expect(result.epoch == (renewing ? new : old) && result.enabled && result.revision == 1)
+    } catch is DJConnectClient.WidgetPushConsentEpochChanged {
+        #expect(["epochChangedReadback", "epochConflict"].contains(scenario))
+    }
+    let requests = fixture.requests
+    #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "X-DJConnect-Widget-Consent-Contract") == "2" })
+    #expect(requests.map(\.httpMethod) == (scenario == "epochConflict" ? ["GET", "POST"] : ["GET", "POST", "GET"]))
+    let post = try #require(requests.first { $0.httpMethod == "POST" }?.httpBody)
+    let body = try #require(JSONSerialization.jsonObject(with: post) as? [String: Any])
+    #expect(body["contract_version"] as? Int == 2 && body["expected_epoch"] as? String == old)
+    #expect(body["expected_revision"] as? Int == 0 && body["operation_id"] as? String == fixture.operation.uuidString.lowercased())
+}
+
+@Test(.isolatedClientResources, arguments: ["epochV1", "epochBareRetired", "epochRetiredUnknownField"])
+@MainActor func widgetEpochDiscoveryRecognizesOnlyKnownReadEnvelopes(_ scenario: String) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    do {
+        let result = try await fixture.client().readWidgetPushConsent(negotiatingEpoch: true, isCurrent: { true })
+        #expect(scenario == "epochV1" && result.epoch == nil)
+    } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
+        #expect(scenario == "epochBareRetired" && terminal.epoch == nil)
+    } catch {
+        #expect(scenario == "epochRetiredUnknownField")
+    }
+    #expect(fixture.requests.map(\.httpMethod) == ["GET"])
+}
+
+@Test(.isolatedClientResources, arguments: ["terminalPOST", "terminalReadback", "temporaryPOST", "temporaryReadback"])
+@MainActor func onlyExactTerminalWidgetConsentResponseCarriesRevocationAcrossBothPhases(_ scenario: String) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let client = fixture.client()
+    let current: @MainActor @Sendable () -> Bool = { fixture.current }
+    let initial = try await client.readWidgetPushConsent(isCurrent: current)
+    var authoritativeRevocation = false
+    do {
+        _ = try await client.confirmWidgetPushConsent(enabled: true, operationID: fixture.operation,
+            expectedRevision: initial.revision, isCurrent: current)
+        Issue.record("Expected the fixture response to refuse consent")
+    } catch is DJConnectClient.WidgetPushRegistrationRevoked {
+        authoritativeRevocation = true
+    } catch {
+        // Temporary backend failures retain the current local choice.
+    }
+    #expect(authoritativeRevocation == scenario.hasPrefix("terminal"))
+    #expect(fixture.requests.map(\.httpMethod) == (scenario.hasSuffix("POST") ? ["GET", "POST"] : ["GET", "POST", "GET"]))
+}
+
 @Test(.isolatedClientResources, arguments: ["committed", "withdrawn", "mismatch", "conflict", "auth", "owner", "lost"])
 @MainActor func ordinaryWidgetConsentRequiresIndependentCurrentReadback(_ scenario: String) async throws {
     let fixture = OrdinaryWidgetConsentFixture(scenario)

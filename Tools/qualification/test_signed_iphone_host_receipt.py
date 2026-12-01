@@ -122,6 +122,27 @@ class SignedIPhoneHostReceiptTests(unittest.TestCase):
                     metadata, info, entitlements, "4" * 64, "5" * 64, "6" * 64
                 )
 
+    def test_mini_receipt_requires_mini_manifest_and_signed_activity_support(self):
+        metadata = {**METADATA, "manifest_id": METADATA["manifest_id"].replace("iphone-only", "ipad-mini")}
+        info = {**INFO, "UIDeviceFamily": [1, 2], "NSSupportsLiveActivities": True}
+        pins = ("4" * 64, "5" * 64, "6" * 64)
+        built = receipt.build_receipt(metadata, info, ENTITLEMENTS, *pins, target_device="ipad-mini")
+        payload = built["payload"]
+        iphone = receipt.build_receipt(METADATA, INFO, ENTITLEMENTS, *pins)["payload"]
+        self.assertEqual(payload.keys(), iphone.keys())
+        self.assertEqual(payload["target_device"], "ipad-mini")
+        self.assertEqual(payload["kind"], "apple_private_ipad_mini_signed_host_v1")
+        self.assertEqual(built["signed_environment_receipt_sha256"], hashlib.sha256(receipt.canonical(payload)).hexdigest())
+        self.assertNotIn("synthetic-physical-serial", json.dumps(built))
+        for candidate, signed_info, entitlements in (
+            (METADATA, info, ENTITLEMENTS),
+            (metadata, {**info, "UIDeviceFamily": [1, "2"]}, ENTITLEMENTS),
+            (metadata, {**info, "NSSupportsLiveActivities": False}, ENTITLEMENTS),
+            (metadata, info, {**ENTITLEMENTS, receipt.APP_ATTEST: None}),
+        ):
+            with self.subTest(candidate=candidate, signed_info=signed_info), self.assertRaises(receipt.InvalidReceipt):
+                receipt.build_receipt(candidate, signed_info, entitlements, *pins, target_device="ipad-mini")
+
     def test_tree_is_location_independent_but_seals_bytes_links_and_mode(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

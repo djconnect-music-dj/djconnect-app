@@ -28,6 +28,50 @@ import Testing
         try CoreHostWakeProxyChannel(testOrigin: wire.origin, session: wire.session(), tokenStore: store, identity: identity)
     }
 
+    private func activityHandoff() throws -> CoreHostWakeHandoffRequest {
+        var fields = try request(.prepare).fields
+        fields["surface"] = .string("live_activity")
+        fields["native_key_id_b64"] = .string(Data(repeating: 3, count: 32).base64EncodedString())
+        let prepare = try CoreHostWakeProxyRequest(operation: .prepare, originalBody: DirectRichWireJSON.object(fields).canonicalData())
+        return try .init(id: "11111111-1111-4111-8111-111111111111", prepare: prepare)
+    }
+
+    @Test func activityHandoffAcceptsOnlyTheExactOriginalReadyReply() throws {
+        let handoff = try activityHandoff()
+        func response(_ state: String, id: String, digest: String) throws -> Data {
+            try DirectRichWireJSON.object(["contract_version": .integer(1), "handoff_id": .string(id),
+                "prepare_request_sha256": .string(digest), "state": .string(state)]).canonicalData()
+        }
+        let ready = try response("role_ready", id: handoff.id, digest: handoff.prepare.sha256)
+        let pending = try response("pending", id: handoff.id, digest: handoff.prepare.sha256)
+        if case .roleReady = try handoff.decode(ready, status: 200) {} else { Issue.record("Exact role rejected") }
+        if case .pending = try handoff.decode(pending, status: 200) {} else { Issue.record("Pending could select prepare") }
+        #expect(throws: (any Error).self) { _ = try handoff.decode(ready, status: 503) }
+        #expect(throws: (any Error).self) { _ = try handoff.decode(response("role_ready", id: "wrong", digest: handoff.prepare.sha256), status: 200) }
+        #expect(throws: (any Error).self) { _ = try handoff.decode(response("role_ready", id: handoff.id, digest: "wrong"), status: 200) }
+        let operation = try #require(handoff.prepare.fields["operation_id"]?.string)
+        #expect(throws: (any Error).self) { _ = try CoreHostWakeHandoffRequest(id: operation, prepare: handoff.prepare) }
+        var widget = handoff.prepare.fields; widget["surface"] = .string("widget")
+        let otherRole = try CoreHostWakeProxyRequest(operation: .prepare, originalBody: DirectRichWireJSON.object(widget).canonicalData())
+        #expect(throws: (any Error).self) { _ = try CoreHostWakeHandoffRequest(id: handoff.id, prepare: otherRole) }
+    }
+
+    @Test func activityHandoffUsesTheOriginalPairAndDoesNotReplayPending() async throws {
+        let handoff = try activityHandoff()
+        let wait = try DirectRichWireJSON.object(["contract_version": .integer(1), "handoff_id": .string(handoff.id),
+            "prepare_request_sha256": .string(handoff.prepare.sha256), "state": .string("pending")]).canonicalData()
+        let wire = CoreProxyWireFixture(body: wait); defer { wire.close() }
+        let reply = try await channel(wire).send(handoff, beforeDispatch: {}, isCurrent: { true })
+        if case .pending = try handoff.decode(reply.body, status: reply.status) {} else { Issue.record("Pending looked ready") }
+        let captured = try #require(wire.requests.first)
+        let body = try #require(DirectRichWireJSON.parse(handoff.body, maximumBytes: 16_384).object)
+        #expect(body["prepare"]?.object == handoff.prepare.fields)
+        #expect(body["prepare"]?.object?["native_token_b64"] == nil)
+        #expect(captured.url?.path == CoreHostWakeHandoffRequest.path && captured.httpBody == handoff.body)
+        #expect(captured.value(forHTTPHeaderField: "Authorization") == "Bearer original-paired-token")
+        #expect(wire.requests.count == 1)
+    }
+
     @Test func sevenOriginalCoreRequestPreimagesMatchAndRoutesCannotAlias() throws {
         let values = try vectors(); #expect(values.count == 7)
         for v in values {
@@ -132,7 +176,7 @@ private final class CoreProxyWireFixture: @unchecked Sendable {
     var requests: [URLRequest] { lock.withLock { recorded } }
     var isCurrent: Bool { lock.withLock { current } }
     func invalidate() { lock.withLock { current = false } }
-    init(hold: Bool = false, variant: String = "") {
+    init(hold: Bool = false, variant: String = "", body: Data? = nil) {
         held = hold
         var h = ["Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"]
         if variant == "cache" { h.removeValue(forKey: "Cache-Control") }
@@ -140,7 +184,8 @@ private final class CoreProxyWireFixture: @unchecked Sendable {
         if variant == "encoding" { h["Content-Encoding"] = "gzip" }
         if variant == "size" { h["Content-Length"] = "16385" }
         headers = h; status = variant == "status" ? 302 : 200
-        bytes = variant == "duplicate" ? Data(#"{"success":true,"success":true}"#.utf8) : variant == "utf8" ? Data([0xff]) : Data(#"{"success":true}"#.utf8)
+        bytes = body ?? (variant == "duplicate" ? Data(#"{"success":true,"success":true}"#.utf8)
+            : variant == "utf8" ? Data([0xff]) : Data(#"{"success":true}"#.utf8))
         CoreProxyWire.install(self)
     }
     func accept(_ request: URLRequest, deliver: @escaping @Sendable () -> Void) {

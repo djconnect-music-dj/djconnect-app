@@ -348,10 +348,17 @@ struct DJConnectSessionActivityWidget: Widget {
 /// Reuse only the exact live-activity observation and its own admitted pixels.
 private func currentActivityCache(_ snapshot: DJConnectSessionSurfaceSnapshot, at now: Date) -> DJConnectPassiveSurfaceCache? {
     guard !privateSurfaceFieldsSuppressed, snapshot.isCurrent(at: now), let rich = snapshot.rich,
-          rich.isCurrent(at: now) else { return nil }
+          rich.directFrameID == nil, rich.isCurrent(at: now) else { return nil }
     return UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier)
         .flatMap { DJConnectPassiveSurfaceCache.load(surface: .liveActivity, from: $0, at: now) }
         .flatMap { cache in activityCacheMatches(cache, observation: rich) ? cache : nil }
+}
+private func currentDirectActivityArtwork(_ snapshot: DJConnectSessionSurfaceSnapshot, at now: Date)
+    -> (DJConnectDirectActivityArtworkCache, DJConnectPassiveActivityContent)? {
+    guard !privateSurfaceFieldsSuppressed, snapshot.isCurrent(at: now), let rich = snapshot.rich,
+          rich.directFrameID != nil, rich.isCurrent(at: now),
+          let cache = DJConnectDirectActivityArtworkCache.load(for: rich) else { return nil }
+    return (cache, rich)
 }
 private func activityCacheMatches(_ cache: DJConnectPassiveSurfaceCache, observation rich: DJConnectPassiveActivityContent) -> Bool {
     cache.projection.binding_id == rich.bindingID && cache.projection.generation == rich.generation &&
@@ -367,7 +374,13 @@ private struct ActivityArtworkIdentity: View {
     let side: CGFloat
     var body: some View {
         let now = Date()
-        if !stale, let cache = currentActivityCache(snapshot, at: now),
+        if !stale, let (cache, content) = currentDirectActivityArtwork(snapshot, at: now),
+           let pixels = cache.cover(slot: "now_playing", for: content,
+                                   language: DJConnectLocalization.defaultDisplayLanguageCode(), at: now),
+           let image = decodeSurfaceCover(pixels.bytes, side: side) {
+            Image(decorative: image, scale: 1).resizable().scaledToFit()
+                .frame(width: side, height: side).accessibilityLabel(Text(pixels.label))
+        } else if !stale, let cache = currentActivityCache(snapshot, at: now),
            let playback = cache.projection.currentPlayback(at: now),
            cache.projection.currentArtwork(slot: "now_playing", at: now) != nil,
            cache.pixels["now_playing"] != nil {
@@ -504,6 +517,8 @@ private struct PassiveSessionContentView: View {
     var showsWidgetBrandFallback = false
     var theme: DJConnectSessionMoodTheme = .brand
     var researchAttribution: DJConnectDirectResearchAttribution? = nil
+    var directArtwork: (DJConnectDirectActivityArtworkCache, DJConnectPassiveActivityContent)? = nil
+    var showsDirectContribution = false
     var watchActivity = false
     let date: Date
     private var hasResearchCredit: Bool {
@@ -648,7 +663,7 @@ private struct PassiveSessionContentView: View {
                     credit(playback.attribution)
                 }
             }
-            if let contribution, !suppressContribution && (!activity || playback == nil || hasResearchCredit) {
+            if let contribution, !suppressContribution && (!activity || playback == nil || hasResearchCredit || showsDirectContribution) {
                 contributionContent(contribution)
             }
             if (contribution == nil || suppressContribution) && playback == nil {
@@ -672,7 +687,9 @@ private struct PassiveSessionContentView: View {
             spaciousPlayback(playback, artworkSide: artworkSide)
         } else {
             HStack(alignment: .top, spacing: geometry.playbackSpacing) {
-                if cache?.projection.currentArtwork(slot: "now_playing", at: date) != nil {
+                if directArtwork != nil, let pixels = decodedCover(slot: "now_playing", side: geometry.coverSide) {
+                    cover(pixels).frame(width: geometry.coverSide, height: geometry.coverSide)
+                } else if cache?.projection.currentArtwork(slot: "now_playing", at: date) != nil {
                     cover(slot: "now_playing").frame(width: geometry.coverSide, height: geometry.coverSide)
                 }
                 playbackDetails(playback)
@@ -714,7 +731,9 @@ private struct PassiveSessionContentView: View {
     @ViewBuilder private func contributionContent(_ contribution: DJConnectPassiveSession.Contribution) -> some View {
         if playback != nil { Divider().overlay(.white.opacity(0.15)) }
         HStack(alignment: .top, spacing: 10) {
-            if !compact, cache?.projection.currentArtwork(slot: "contribution", at: date) != nil {
+            if !compact, directArtwork != nil, let pixels = decodedCover(slot: "contribution", side: 56) {
+                cover(pixels).frame(width: 56, height: 56)
+            } else if !compact, cache?.projection.currentArtwork(slot: "contribution", at: date) != nil {
                 cover(slot: "contribution").frame(width: 56, height: 56)
             }
             Text(contribution.text).font(compact ? .caption : .subheadline.weight(.medium))
@@ -813,27 +832,40 @@ private struct PassiveSessionContentView: View {
     }
     @ViewBuilder private func cover(slot: String) -> some View {
         if let cover = decodedCover(slot: slot, side: activity ? 64 : large ? 104 : compact ? 32 : 56) {
-            Image(cover.image, scale: 3, label: Text(cover.label))
-                .resizable().widgetAccentedRenderingMode(.fullColor).scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .padding(4)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(.white.opacity(0.28), lineWidth: 0.7) }
+            self.cover(cover)
         }
     }
+    private func cover(_ artwork: (image: CGImage, label: String)) -> some View {
+        Image(artwork.image, scale: 3, label: Text(artwork.label))
+            .resizable().widgetAccentedRenderingMode(.fullColor).scaledToFit()
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(4)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(.white.opacity(0.28), lineWidth: 0.7) }
+    }
     private func decodedCover(slot: String, side: CGFloat) -> (image: CGImage, label: String)? {
+        if let (cache, content) = directArtwork {
+            guard let cover = cache.cover(slot: slot, for: content,
+                language: DJConnectLocalization.defaultDisplayLanguageCode(), at: date),
+                let image = decodeSurfaceCover(cover.bytes, side: side) else { return nil }
+            return (image, cover.label)
+        }
         guard let cache, cache.isCurrent(at: date),
               let artwork = cache.projection.currentArtwork(slot: slot, at: date), let data = cache.pixels[slot],
-              data.count <= DJConnectPassiveSurfaceCache.maximumImageBytes,
-              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetCount(source) == 1,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: Int(side * 3)
-              ] as CFDictionary) else { return nil }
+              let image = decodeSurfaceCover(data, side: side) else { return nil }
         return (image, artwork.alt_text[DJConnectLocalization.defaultDisplayLanguageCode()] ?? artwork.alt_text["en"] ?? "")
     }
+}
+
+private func decodeSurfaceCover(_ data: Data, side: CGFloat) -> CGImage? {
+    guard data.count <= DJConnectPassiveSurfaceCache.maximumImageBytes,
+          let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+          CGImageSourceGetCount(source) == 1 else { return nil }
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: Int(side * 3)
+    ] as CFDictionary)
 }
 
 #if os(iOS) && canImport(ActivityKit)
@@ -855,7 +887,9 @@ private struct PassiveActivityBody: View {
             PassiveSessionContentView(contribution: contribution, playback: playback, cache: cache,
                                       activity: true, playbackState: playback == nil ? nil : rich.playbackState,
                                       showsSpotifyCredit: showsSpotifyCredit, showsHeader: showsHeader && playback == nil,
-                                      theme: snapshot.renderingTheme(at: now), researchAttribution: rich.currentResearchAttribution(at: now), date: now)
+                                      theme: snapshot.renderingTheme(at: now), researchAttribution: rich.currentResearchAttribution(at: now),
+                                      directArtwork: currentDirectActivityArtwork(snapshot, at: now), showsDirectContribution: rich.directFrameID != nil,
+                                      date: now)
         } else if !showsHeader {
             // The expanded Island already supplies its small leading header.
             // Keep the fallback within its bottom region instead of inserting
