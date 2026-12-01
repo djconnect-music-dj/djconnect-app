@@ -13859,7 +13859,9 @@ public final class DJConnectAppModel: ObservableObject {
         let platform = "macos"
         #else
         #if canImport(UIKit)
-        let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        // The WidgetKit issuer binds the iPhone and iPad extension to the same
+        // attested iOS application family. ActivityKit keeps its platform.
+        let platform = role == .widget || UIDevice.current.userInterfaceIdiom != .pad ? "ios" : "ipados"
         #else
         let platform = "ios"
         #endif
