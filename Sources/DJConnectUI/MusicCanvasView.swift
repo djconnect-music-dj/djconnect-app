@@ -345,6 +345,7 @@ struct MusicCanvasView: View {
     ) -> some View {
         settingRow(text("show_track_title")) {
             Toggle(text("show_track_title"), isOn: Binding(get: { enabled }, set: update))
+                .toggleStyle(SwitchToggleStyle(tint: DJConnectGlassAppearance.toggleTint))
                 .labelsHidden()
                 .accessibilityIdentifier(identifier)
         }
@@ -387,14 +388,29 @@ struct MusicCanvasView: View {
             .accessibilityElement(children: .combine)
             screenPreview(target, finish: snapshot.preferences.presentation(for: target).frame_finish)
             if snapshot.preferences.presentation_overrides != nil {
-                DisclosureGroup(isExpanded: $presentationSettingsExpanded) {
-                    presentationSettings(target, snapshot: snapshot)
-                        .padding(.top, 12)
+                Button {
+                    withAnimation {
+                        presentationSettingsExpanded.toggle()
+                    }
                 } label: {
-                    Text(DJConnectLocalization.localized(key: "ui.settings", language: model.language))
-                        .font(.headline)
+                    HStack(spacing: 12) {
+                        Text(DJConnectLocalization.localized(key: "ui.settings", language: model.language))
+                            .font(.headline)
+                        Spacer(minLength: 0)
+                        Image(systemName: presentationSettingsExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("music-canvas-presentation-settings")
+
+                if presentationSettingsExpanded {
+                    presentationSettings(target, snapshot: snapshot)
+                }
             }
             if snapshot.can_manage_devices,
                target.state == "canvas_manual_takeover" || target.state == "discovered" || needsScreenGeometry(target) {
