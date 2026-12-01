@@ -200,4 +200,3 @@ jobs:
           name: apple-iphone-signed-host-receipt
           path: ${{ steps.install.outputs.signed_host_receipt }}
           if-no-files-found: error
-          if-no-files-found: error

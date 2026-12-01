@@ -40,15 +40,30 @@ import Foundation
     func send(_ intention: CoreHostWakeProxyRequest,
               beforeDispatch: @escaping @MainActor @Sendable () throws -> Void,
               isCurrent: @escaping @Sendable () -> Bool) async throws -> Reply {
+        try await send(path: intention.operation.path, body: intention.body, identityFields: intention.fields,
+                       beforeDispatch: beforeDispatch, isCurrent: isCurrent)
+    }
+
+    func send(_ handoff: CoreHostWakeHandoffRequest,
+              beforeDispatch: @escaping @MainActor @Sendable () throws -> Void,
+              isCurrent: @escaping @Sendable () -> Bool) async throws -> Reply {
+        try await send(path: CoreHostWakeHandoffRequest.path, body: handoff.body, identityFields: handoff.prepare.fields,
+                       timeout: 30, beforeDispatch: beforeDispatch, isCurrent: isCurrent)
+    }
+
+    private func send(path: String, body: Data, identityFields: [String: DirectRichWireJSON], timeout: TimeInterval? = nil,
+                      beforeDispatch: @escaping @MainActor @Sendable () throws -> Void,
+                      isCurrent: @escaping @Sendable () -> Bool) async throws -> Reply {
         try Task.checkCancellation()
-        guard isCurrent(), intention.fields["device_id"] == .string(identity.deviceID),
-              intention.fields["client_type"] == .string(identity.clientType.rawValue),
+        guard isCurrent(), identityFields["device_id"] == .string(identity.deviceID),
+              identityFields["client_type"] == .string(identity.clientType.rawValue),
               try tokenStore.loadToken() == originalToken else { throw CancellationError() }
-        var request = URLRequest(url: origin.appendingPathComponent(String(intention.operation.path.dropFirst())))
-        request.httpMethod = "POST"; request.httpBody = intention.body
+        var request = URLRequest(url: origin.appendingPathComponent(String(path.dropFirst())))
+        request.httpMethod = "POST"; request.httpBody = body
+        if let timeout { request.timeoutInterval = timeout }
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer " + originalToken, forHTTPHeaderField: "Authorization")
-        request.setValue(intention.fields["device_id"]!.string!, forHTTPHeaderField: "X-DJConnect-Device-ID")
+        request.setValue(identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
         request.setValue("ios", forHTTPHeaderField: "X-DJConnect-Client-Type")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
