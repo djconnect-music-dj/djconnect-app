@@ -10024,14 +10024,15 @@ public final class DJConnectAppModel: ObservableObject {
             demo.broadcast.session.selectedMood = mood; demo.broadcast.session.moodRevision = revision
             activeDJSession = demo; return
         }
-        guard let current = activeDJSession,
-              canChangeActiveSessionMood(sessionID: current.id, epoch: sessionHistory.responseEpoch),
+        guard let current = activeDJSession, !activeMoodPending, isAppInForeground, pairingStatus == .paired,
               ["chill", "groove", "energy", "party"].contains(mood) else { return }
         if activeSharedSettingsRequired || profileDJSettings.negotiated {
+            guard profileDJSettings.canEdit,
+                  profileDJSettings.response?.snapshot.session?.session_id == current.id else { return }
             scheduleProfileDJChoice(.init(mood: mood))
             return
         }
-        guard let revision = current.confirmedMoodRevision else { return }
+        guard activeMoodAvailable, let revision = current.confirmedMoodRevision else { return }
         let epoch = sessionHistory.responseEpoch
         let generation = UUID(); moodOperationGeneration = generation
         activeMoodPending = true; activeMoodError = nil
