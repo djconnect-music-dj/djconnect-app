@@ -561,7 +561,7 @@ local-only: the Apple client posts to the local Home Assistant
 `/api/djconnect/v1/pair` endpoint and stores the returned DJConnect bearer token,
 `ha_local_url`, optional `ha_remote_url`, remote support flag, API
 paths/capabilities, and music-backend summary. Remote URLs are never used for
-first pairing. For development, `https://*.ngrok-free.dev` is whitelisted as a
+first pairing. For development, `https://ha-dev.djconnect.dev` is whitelisted as a
 tunnel URL; other remote HTTPS URLs are rejected for first pairing.
 
 The pairing flow is two-phase. A successful pair response stores the returned

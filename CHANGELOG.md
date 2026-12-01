@@ -589,7 +589,7 @@ All notable changes to DJConnect App are documented here.
 
 ### Added
 
-- Added pairing coverage for ngrok development tunnels, URL syntax validation,
+- Added pairing coverage for HTTPS tunnel development tunnels, URL syntax validation,
   two-phase Home Assistant setup completion, and `client_type_mismatch`.
 - Added regression coverage for Track Insight `client_type`, Ask DJ history
   sync preserving fresh exchanges, and stale Music DNA profile refreshes.
@@ -599,7 +599,7 @@ All notable changes to DJConnect App are documented here.
 - Matched Music DNA outline-heart iconography across Watch, iOS, and macOS.
 - Restyled iOS/macOS output-device choices to feel closer to the Apple Watch
   selector.
-- Improved pairing copy and validation for local URLs, local-development ngrok
+- Improved pairing copy and validation for local URLs, local-development HTTPS tunnel
   URLs, invalid pairing codes, and wrong Home Assistant app-type selections.
 
 ### Fixed

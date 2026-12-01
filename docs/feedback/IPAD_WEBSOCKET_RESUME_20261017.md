@@ -12,7 +12,7 @@ This is a fresh readback, not acceptance of the outstanding flow matrix in
   permission dialog is still open, over the ordinary app's crash-report sheet.
   No permission button was pressed by automation. Owner was asked to tap Allow.
 - Read only the app's persisted route settings. Base, local and remote URL slots
-  all still contain `https://victory-curvy-refold.ngrok-free.dev`; the old mode
+  all still contain `the previous external hostname`; the old mode
   preference is `local`. This preference is not evidence of an actual local route.
   Temporary raw preferences were deleted immediately after URL extraction.
 - Fresh authenticated HA-dev `/api/config` and HA management WebSocket readback

@@ -498,7 +498,7 @@ public actor DJConnectHybridTransport {
         report?(diagnostics)
     }
     private func canUseActions(_ route: Route) -> Bool {
-        route.local
+        route.local || DJConnectPairingURLPolicy.isWhitelistedDevelopmentTunnelURL(route.url)
     }
     /// Returns the original handler body/status. Receipt-only acceptance is a typed outcome,
     /// never decoded as a second answer or converted to another execute request.

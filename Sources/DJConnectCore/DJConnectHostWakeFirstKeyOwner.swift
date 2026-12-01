@@ -59,13 +59,14 @@ import DeviceCheck
     public var originalSurfaceData: DJConnectPassiveSurface? { selection?.surfaces.first }
     public var originalSurfacesData: [DJConnectPassiveSurface] { selection?.surfaces ?? [] }
 
-    /// The actual app's explicit local Button is the only production callsite.
-    /// A future concrete selection must be reviewed before this can become live.
+    /// The app supplies its current local intent for the selected signed host.
+    /// A concrete signed selection remains independently reviewed.
     /// An unbound request is negative only; it cannot initialize any effect.
     public func operatorRequestsFirstKey() { closeOriginalOperation() }
 
-    public func operatorRequestsFirstKey(runtimes: [DJConnectDirectSessionRuntime]) {
-        guard state == .available, task == nil, let selection else { return }
+    public func operatorRequestsFirstKey(runtimes: [DJConnectDirectSessionRuntime],
+        intentIsCurrent: @escaping @MainActor () -> Bool = { true }) {
+        guard state == .available, task == nil, let selection, intentIsCurrent() else { return }
         state = .running // Latch and capture BEFORE any Task/authorize/queue await.
         let window = HostWakeFirstKeyWindow()
         let preparation: HostWakeFirstKeyPreparation<HostWakeFirstKeyRuntimeSource>
@@ -74,8 +75,11 @@ import DeviceCheck
             actual = try ActualHost.capture()
             guard actual.bundleID == selection.bundleID, actual.build == selection.build,
                   actual.profileSHA256 == selection.profileSHA256 else { throw HostWakeFirstKeyAttempt.Failure.closed }
-            preparation = .init(sources: try runtimes.map { try HostWakeFirstKeyRuntimeSource(runtime: $0, hostIsCurrent: { actual.isStillCurrent }) },
-                                expected: selection.surfaces, window: window)
+            preparation = .init(sources: try runtimes.map { runtime in
+                try HostWakeFirstKeyRuntimeSource(
+                    runtime: runtime, hostIsCurrent: { intentIsCurrent() && actual.isStillCurrent }
+                )
+            }, expected: selection.surfaces, window: window)
         } catch { window.close(); state = .unknown; return }
         firstKeyPreparation = preparation
         task = Task { [weak self] in

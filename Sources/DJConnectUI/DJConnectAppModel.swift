@@ -3102,6 +3102,10 @@ public final class DJConnectAppModel: ObservableObject {
     private var hostWakeOriginalAPNSToken: Data?
     private var hostWakeAPNSTokenEpoch = UUID()
     private weak var hostWakePreparingOwner: DJConnectHostWakeFirstKeyOwner?
+    #if os(iOS) && canImport(ActivityKit)
+    private weak var liveActivityEnrollmentOwner: DJConnectHostWakeFirstKeyOwner?
+    private var liveActivityHostTokenRequestedForConsent: UUID?
+    #endif
     private var remoteNotificationRegistrationInProgress = false
     private var pushMutationTail: (id: UUID, task: Task<Void, Never>)?
     private var scheduledPushRegistration: (id: UUID, signature: String)?
@@ -13214,7 +13218,12 @@ public final class DJConnectAppModel: ObservableObject {
     /// The explicit local operator captures the actual retained paired sources
     /// synchronously; remote authorization belongs to the latched Core owner.
     public func operatorRequestsOriginalHostWake(using host: DJConnectHostWakeFirstKeyOwner) {
-        guard host.showsOperatorAction else { return }
+        requestOriginalHostWake(using: host, intentIsCurrent: { true })
+    }
+
+    private func requestOriginalHostWake(using host: DJConnectHostWakeFirstKeyOwner,
+                                         intentIsCurrent: @escaping @MainActor () -> Bool) {
+        guard host.showsOperatorAction, intentIsCurrent() else { return }
         guard isAppInForeground, !isDemoMode, pairingStatus == .paired else { host.closeOriginalOperation(); return }
         do {
             let runtimes = try host.originalSurfacesData.map { surface in
@@ -13232,7 +13241,7 @@ public final class DJConnectAppModel: ObservableObject {
                 #endif
                 return try prepareDirectSessionRuntime(surface: surface, lockedDisplay: surface == .liveActivity)
             }
-            host.operatorRequestsFirstKey(runtimes: runtimes)
+            host.operatorRequestsFirstKey(runtimes: runtimes, intentIsCurrent: intentIsCurrent)
         } catch {
             #if os(iOS) && canImport(ActivityKit)
             directActivityWake = nil
@@ -13460,6 +13469,9 @@ public final class DJConnectAppModel: ObservableObject {
         }
         hasSyncedSessionSurfaceActivity = false
         syncSessionSurfaces()
+        #if os(iOS) && canImport(ActivityKit)
+        if enabled { reconcileIPadLiveActivityEnrollment() }
+        #endif
         objectWillChange.send()
     }
 
@@ -14543,7 +14555,53 @@ public final class DJConnectAppModel: ObservableObject {
         observeActivityPushToken(token, binding: binding, session: session)
     }
 
+    public func attachLiveActivityEnrollmentOwner(_ owner: DJConnectHostWakeFirstKeyOwner) {
+        liveActivityEnrollmentOwner = owner
+        reconcileIPadLiveActivityEnrollment()
+    }
+
+    /// The ordinary device setting can start the independently selected iPad
+    /// host plan once the original Session and actual Activity are both live.
+    /// The content-free wake lane enrolls the host APNs token. An ActivityKit
+    /// token is local evidence of the original Activity, never a host token.
+    private func reconcileIPadLiveActivityEnrollment() {
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              startBackgroundTasks, !isDemoMode, !privateSurfaceFallbackSuppressed,
+              isAppInForeground, pairingStatus == .paired,
+              let owner = liveActivityEnrollmentOwner, owner.showsOperatorAction,
+              owner.originalSurfacesData == [.liveActivity],
+              let consent = nativePushConsentGeneration(.liveActivityUpdate),
+              let session = activeDJSession, session.runtimeState == "active",
+              profileDJSettings.active, let settings = profileDJSettings.response, settings.isValid,
+              let presentation = sessionSurfaceIdentity,
+              let target = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation),
+              let activityToken = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation),
+              activityToken.activityID == target.activityID else { return }
+        guard let hostToken = hostWakeOriginalAPNSToken else {
+            guard liveActivityHostTokenRequestedForConsent != consent else { return }
+            liveActivityHostTokenRequestedForConsent = consent
+            // Obtain the silent wake token even when visible alerts are disabled.
+            registerForSystemRemoteNotifications()
+            return
+        }
+        let sessionID = session.id
+        let binding = settings.binding
+        let tokenEpoch = hostWakeAPNSTokenEpoch
+        requestOriginalHostWake(using: owner, intentIsCurrent: { [weak self, weak target] in
+            guard let self, let target else { return false }
+            return self.isAppInForeground && self.pairingStatus == .paired &&
+                self.activeDJSession?.id == sessionID && self.activeDJSession?.runtimeState == "active" &&
+                self.profileDJSettings.active && self.profileDJSettings.response?.binding == binding &&
+                self.nativePushConsentGeneration(.liveActivityUpdate) == consent &&
+                self.hostWakeAPNSTokenEpoch == tokenEpoch && self.hostWakeOriginalAPNSToken == hostToken &&
+                self.sessionSurfaceIdentity == presentation &&
+                DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation) === target &&
+                DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation) == activityToken
+        })
+    }
+
     private func observeActivityPushToken(_ token: DJConnectActivityPushToken, binding: String, session: String) {
+        reconcileIPadLiveActivityEnrollment()
         let environment: DJConnectPushEnvironment
         switch Self.apsEnvironmentEntitlement?.lowercased() {
         case "production": environment = .production
@@ -16597,9 +16655,15 @@ public final class DJConnectAppModel: ObservableObject {
         defaults.removeObject(forKey: legacyPushTokenKey)
         logPush("received APNs token bytes=\(deviceToken.count) hex_length=\(token.count) push_token_present=true", level: .info)
         registerStoredPushTokenIfPossible()
+        #if os(iOS) && canImport(ActivityKit)
+        reconcileIPadLiveActivityEnrollment()
+        #endif
     }
 
     public func handleRemoteNotificationRegistrationError(_ error: Error) {
+        #if os(iOS) && canImport(ActivityKit)
+        liveActivityHostTokenRequestedForConsent = nil
+        #endif
         recordPushRegistrationFailure("apns_registration_failed")
         logPush("system remote notification registration failed error=\(error.localizedDescription)", level: .warning)
     }
@@ -19541,6 +19605,22 @@ public final class DJConnectAppModel: ObservableObject {
         let remoteURL = Self.normalizedHomeAssistantURL(from: haRemoteURL)
         let tokenStore = DJConnectInMemoryTokenStore(token: token)
         let configuration = transportConfiguration()
+        let watchHybridTransport: DJConnectHybridTransport?
+        if let remoteURL, DJConnectPairingURLPolicy.isWhitelistedDevelopmentTunnelURL(remoteURL),
+           pairingStatus == .paired, watchProxyRegistration?.paired == true,
+           let installation = defaults.string(forKey: haInstallIDKey), !installation.isEmpty {
+            watchHybridTransport = DJConnectHybridTransport(
+                localURL: nil, remoteURL: remoteURL, expectedInstallID: installation,
+                identity: identity, tokenStore: tokenStore, wire: DJConnectHybridURLWire(session: urlSession)
+            )
+        } else {
+            watchHybridTransport = nil
+        }
+        defer {
+            if let watchHybridTransport {
+                Task { await watchHybridTransport.lifecycle(foreground: false) }
+            }
+        }
         let transport = DJConnectHATransportManager(
             localURL: localURL,
             remoteURL: remoteURL,
@@ -19551,6 +19631,7 @@ public final class DJConnectAppModel: ObservableObject {
                     baseURL: baseURL,
                     identity: identity,
                     tokenStore: tokenStore,
+                    hybridTransport: baseURL == remoteURL ? watchHybridTransport : nil,
                     webSocketFastPath: DJConnectFastPathPolicy.makeFastPath(
                         baseURL: baseURL,
                         localURL: localURL,

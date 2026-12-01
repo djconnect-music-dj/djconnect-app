@@ -275,6 +275,25 @@ private func hybridCoordinator(_ wire: any DJConnectHybridWire, local: URL? = ni
     #expect(await coordinator.snapshot().state == .recoveringOffline)
     #expect(await coordinator.snapshot().websocketConnected == false)
 }
+@Test(.isolatedClientResources) func hybridCloudflareRoutePrefersPairedWebSocketForAdvertisedReads() async throws {
+    let socket = HybridTestSocket(.immediateResult)
+    let wire = HybridTestWire(socket: socket)
+    let transport = DJConnectHybridTransport(localURL: nil,
+        remoteURL: URL(string: "https://ha-dev.djconnect.dev"), expectedInstallID: "test-install",
+        identity: hybridIdentity(), tokenStore: DJConnectInMemoryTokenStore(token: "paired-test-token"), wire: wire)
+
+    let url = try #require(URL(string: "https://ha-dev.djconnect.dev/api/djconnect/v1/session/active"))
+    let (_, status) = try await transport.perform(URLRequest(url: url))
+    #expect(status == 200)
+    let opened = try #require(await wire.openedSockets().first)
+    #expect(opened.scheme == "wss")
+    #expect(opened.host == "ha-dev.djconnect.dev")
+    #expect(await socket.messages().map { $0["type"] } == [.string("djconnect/read")])
+    #expect(await wire.recorded().map { $0.url?.path } == ["/api/djconnect/v1/transport/context"])
+    #expect(await transport.snapshot().websocketConnected)
+    await transport.lifecycle(foreground: false)
+}
+
 @Test(.isolatedClientResources) func hybridSocketDemultiplexesOutOfOrderRepliesAndUsesOneReader() async throws {
     let socket = HybridTestSocket(.reverseTwo), wire = HybridTestWire(socket: socket)
     let connection = DJConnectPairedActionConnection(baseURL: URL(string: "https://ha.local")!, expectedInstallID: "test-install",

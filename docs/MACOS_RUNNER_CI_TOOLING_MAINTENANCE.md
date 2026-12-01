@@ -14,7 +14,7 @@ cask independently. It never installs missing packages.
 
 It also maintains the development-network tooling without handling secrets:
 
-- the installed Homebrew `ngrok` cask is upgraded as part of the cask pass;
+- the installed Homebrew `cloudflared` formula is upgraded as part of the formula pass;
   its tunnel, auth token and LaunchAgent configuration are untouched;
 - Tailscale remains on its signed-app auto-update channel. The task verifies
   that automatic update is enabled but never replaces an independently

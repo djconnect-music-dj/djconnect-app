@@ -51,7 +51,8 @@ struct DJConnectIOSApp: App {
             .overlay(alignment: .bottom) {
                 // Source preparation only: the owner has no selected effect plan
                 // in ordinary builds. Focus/URLs/server replies never invoke it.
-                if hostWakeFirstKey.showsOperatorAction {
+                if hostWakeFirstKey.showsOperatorAction &&
+                    !(UIDevice.current.userInterfaceIdiom == .pad && hostWakeFirstKey.originalSurfacesData == [.liveActivity]) {
                     Button(DJConnectLocalization.localized(key: "ui.host.wake.reviewed.device.test")) {
                         model.operatorRequestsOriginalHostWake(using: hostWakeFirstKey)
                     }
@@ -67,6 +68,9 @@ struct DJConnectIOSApp: App {
             }
             .onAppear {
                 appDelegate.model = model
+                #if canImport(ActivityKit)
+                model.attachLiveActivityEnrollmentOwner(hostWakeFirstKey)
+                #endif
                 updateSessionShortcut()
             }
             .onChange(of: model.homeScreenSessionActionTitle) { updateSessionShortcut() }

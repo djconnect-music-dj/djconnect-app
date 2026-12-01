@@ -1772,7 +1772,7 @@ Recommended user flow:
 
 Remote pairing is not allowed. If only the remote URL is reachable during
 pairing, the app must tell the user to complete pairing on the same local
-network as Home Assistant. For development only, `https://*.ngrok-free.dev`
+network as Home Assistant. For development only, `https://ha-dev.djconnect.dev`
 is whitelisted as an allowed tunnel URL during pairing; other remote HTTPS URLs
 remain invalid for first pairing.
 

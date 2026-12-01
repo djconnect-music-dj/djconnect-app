@@ -1,6 +1,6 @@
 # Wi-Fi still selects external HA
 
-Owner screenshot shows authenticated external/ngrok HTTPS route while iPhone is
+Owner screenshot shows authenticated external HTTPS tunnel route while iPhone is
 on home Wi-Fi. The active-origin display intentionally follows qualified Hybrid
 transport, not the Wi-Fi icon or a configured URL.
 
@@ -50,7 +50,7 @@ retry while owner away.
 
 ## Verse iPad/HA-dev-reconciliatie — 17 oktober, na40274
 
-Verse17oktread: gewoneiPad40272 bewaart internhttp://192.168.1.134:8123 en externvictory-curvy-refold.ngrok-free.dev. Zelfde installatie als draaiendeHA-dev; huidigeconfiguration.yaml bevat hetzelfde interneadres. HA-dev177/177integratieblobhashes gelijk aan Coremain0adaef7d5acd9cbe84b97d2f684c6f2e705dc27c. Credentialvrije lokale transport/context geeft426/transport_security_required; direct-local-ingressqualificationbestand ontbreekt. InterneURLsync is in deze observatie correct; veilige lokale ingress/pairedWS blijft open, geen herstel door cosmetische moduswijziging of nieuwepairing.
+Verse17oktread: gewoneiPad40272 bewaart internhttp://192.168.1.134:8123 en externthe previous external hostname. Zelfde installatie als draaiendeHA-dev; huidigeconfiguration.yaml bevat hetzelfde interneadres. HA-dev177/177integratieblobhashes gelijk aan Coremain0adaef7d5acd9cbe84b97d2f684c6f2e705dc27c. Credentialvrije lokale transport/context geeft426/transport_security_required; direct-local-ingressqualificationbestand ontbreekt. InterneURLsync is in deze observatie correct; veilige lokale ingress/pairedWS blijft open, geen herstel door cosmetische moduswijziging of nieuwepairing.
 
 Bestaande Core-/operatorlane moet een werkelijk gekwalificeerde LAN-ingang leveren (vertrouwde lokaleTLS of bewezen direct-local-ingress volgens huidige policy), gevolgd door echteiPad-/WiFi-/resume-/WS/fallbackacceptatie. Geen fabricage van qualificationrecord, lease/TLSdowngrade of client-tokenreset. Native route blijft extern zolang lokaal niet toegelaten wordt.
 
