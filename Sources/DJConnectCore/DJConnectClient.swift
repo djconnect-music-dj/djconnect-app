@@ -382,12 +382,15 @@ public final class DJConnectClient: Sendable {
         public let revision: Int64
         fileprivate let contract_version: Int
         fileprivate let operation_id: String?
+        fileprivate let consent_epoch: String?
+        public var epoch: String? { consent_epoch }
     }
 
     public func readWidgetPushConsent(
+        negotiatingEpoch: Bool = false,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> WidgetPushConsent {
-        let consent = try await widgetPushConsentExchange(body: nil, isCurrent: isCurrent)
+        let consent = try await widgetPushConsentExchange(body: nil, negotiatingEpoch: negotiatingEpoch, isCurrent: isCurrent)
         guard consent.operation_id == nil else { throw DJConnectError.invalidResponse }
         return consent
     }
@@ -420,7 +423,8 @@ public final class DJConnectClient: Sendable {
     /// A committed write receipt is not the current consent decision. The
     /// independent read keeps a later withdrawal from authorizing first trust.
     public struct WidgetPushConsentSuperseded: Error, Sendable {}
-    public struct WidgetPushRegistrationRevoked: Error, Sendable {}
+    public struct WidgetPushRegistrationRevoked: Error, Sendable { public let epoch: String? }
+    public struct WidgetPushConsentEpochChanged: Error, Sendable {}
     public func confirmWidgetPushConsent(enabled: Bool, operationID: UUID, expectedRevision: Int64,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> WidgetPushConsent {
         do {
@@ -439,15 +443,77 @@ public final class DJConnectClient: Sendable {
         return observed
     }
 
+    /// Selected v2 writes carry the exact lifetime, then verify the committed
+    /// result independently. A later lifetime cannot validate an old write.
+    public func confirmWidgetPushConsentEpoch(enabled: Bool, operationID: UUID, expectedRevision: Int64,
+        expectedEpoch: String, renewingRetiredEpoch: Bool,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> WidgetPushConsent {
+        let operation = operationID.uuidString.lowercased()
+        guard Self.isWidgetConsentEpoch(expectedEpoch), (0..<Self.maximumWidgetConsentRevision).contains(expectedRevision),
+              operation.dropFirst(14).first == "4",
+              let variant = operation.dropFirst(19).first, "89ab".contains(variant),
+              !renewingRetiredEpoch || (enabled && expectedRevision == 0) else { throw DJConnectError.invalidResponse }
+        struct Intent: Encodable {
+            let contract_version = 2
+            let enabled: Bool
+            let operation_id: String
+            let expected_revision: Int64
+            let expected_epoch: String
+        }
+        let body = try JSONEncoder().encode(Intent(enabled: enabled, operation_id: operation,
+            expected_revision: expectedRevision, expected_epoch: expectedEpoch))
+        let receipt: WidgetPushConsent
+        do {
+            receipt = try await widgetPushConsentExchange(body: body, negotiatingEpoch: true, isCurrent: isCurrent)
+        } catch DJConnectError.server(statusCode: 409, message: _) where !renewingRetiredEpoch {
+            let observed = try await readWidgetPushConsent(negotiatingEpoch: true, isCurrent: isCurrent)
+            guard let epoch = observed.epoch else { throw DJConnectError.invalidResponse }
+            guard epoch == expectedEpoch else { throw WidgetPushConsentEpochChanged() }
+            if observed.revision > expectedRevision { throw WidgetPushConsentSuperseded() }
+            throw DJConnectError.invalidResponse
+        }
+        guard let epoch = receipt.epoch, receipt.operation_id == operation, receipt.enabled == enabled,
+              receipt.revision == expectedRevision + 1,
+              renewingRetiredEpoch == (epoch != expectedEpoch) else { throw DJConnectError.invalidResponse }
+        let current = try await readWidgetPushConsent(negotiatingEpoch: true, isCurrent: isCurrent)
+        guard let currentEpoch = current.epoch else { throw DJConnectError.invalidResponse }
+        guard currentEpoch == epoch else { throw WidgetPushConsentEpochChanged() }
+        guard current.revision == receipt.revision, current.enabled == enabled else {
+            if current.revision > receipt.revision { throw WidgetPushConsentSuperseded() }
+            throw DJConnectError.invalidResponse
+        }
+        return current
+    }
+
     private static let maximumWidgetConsentRevision: Int64 = 9_007_199_254_740_991
 
+    static func isWidgetConsentEpoch(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
     private func widgetPushConsentExchange(
-        body: Data?, isCurrent: @escaping @MainActor @Sendable () -> Bool
+        body: Data?, negotiatingEpoch: Bool = false, isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> WidgetPushConsent {
-        let data = try await widgetPairExchange(route: "consent/widgetkit", body: body, isCurrent: isCurrent)
+        let data = try await widgetPairExchange(route: "consent/widgetkit", body: body,
+                                                negotiatingWidgetConsentEpoch: negotiatingEpoch, isCurrent: isCurrent)
         let consent = try decoder.decode(WidgetPushConsent.self, from: data)
-        guard consent.contract_version == 1, (0...Self.maximumWidgetConsentRevision).contains(consent.revision),
+        guard (0...Self.maximumWidgetConsentRevision).contains(consent.revision),
               consent.revision != 0 || !consent.enabled else { throw DJConnectError.invalidResponse }
+        if consent.contract_version == 2, negotiatingEpoch {
+            let fields = try RendezvousFlatJSON.parse(data, maximumBytes: 1024)
+            var keys: Set<String> = ["contract_version", "enabled", "revision", "consent_epoch"]
+            if body != nil { keys.insert("operation_id") }
+            guard Set(fields.keys) == keys, let epoch = consent.epoch,
+                  Self.isWidgetConsentEpoch(epoch) else { throw DJConnectError.invalidResponse }
+        } else {
+            guard consent.contract_version == 1, consent.epoch == nil else { throw DJConnectError.invalidResponse }
+            if negotiatingEpoch {
+                let fields = try RendezvousFlatJSON.parse(data, maximumBytes: 1024)
+                guard body == nil, Set(fields.keys) == ["contract_version", "enabled", "revision"] else {
+                    throw DJConnectError.invalidResponse
+                }
+            }
+        }
         return consent
     }
 
@@ -797,6 +863,7 @@ public final class DJConnectClient: Sendable {
 
     private func widgetPairExchange(
         route: String, body: Data?, expectedPairing: Data? = nil, reauthorization: Bool = false,
+        negotiatingWidgetConsentEpoch: Bool = false,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Data {
         #if os(watchOS)
@@ -820,12 +887,23 @@ public final class DJConnectClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
-        let data = try await sessionArtworkTransport.prepare(request, recognizesWidgetRevocation: route == "consent/widgetkit", isCurrent: {
+        if negotiatingWidgetConsentEpoch {
+            request.setValue("2", forHTTPHeaderField: "X-DJConnect-Widget-Consent-Contract")
+        }
+        let current: @MainActor @Sendable () -> Bool = {
             isCurrent() && (try? self.tokenStore.loadToken()) == originalToken
-        })
-        try Task.checkCancellation()
-        guard await isCurrent(), try loadedToken() == originalToken else { throw DJConnectError.invalidResponse }
-        return data
+        }
+        do {
+            let data = try await sessionArtworkTransport.prepare(request, recognizesWidgetRevocation: route == "consent/widgetkit",
+                recognizesWidgetConsentEpoch: negotiatingWidgetConsentEpoch, isCurrent: current)
+            try Task.checkCancellation()
+            guard await current() else { throw CancellationError() }
+            return data
+        } catch {
+            try Task.checkCancellation()
+            guard await current() else { throw CancellationError() }
+            throw error
+        }
     }
 
     public func postStatus(_ payload: DJConnectStatusPayload) async throws -> DJConnectEnvelope<DJConnectPlayback> {
