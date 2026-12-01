@@ -48,22 +48,37 @@ public struct DJConnectWatchWidgetConsent: Codable, Equatable, Sendable {
         public var confirmed: Bool?
         public var superseded: Bool?
         public var revoked: Bool?
-        public let followsWithdrawal: UUID?
+        public var followsWithdrawal: UUID?
+        public let canBindConsentEpoch: Bool?
+        public var expectedConsentEpoch: String?
+        public var confirmedConsentEpoch: String?
+        public var consentEpochSuperseded: Bool?
 
         public init(pairing: String, enabled: Bool, operationID: UUID = UUID(),
-                    expectedRevision: Int64? = nil, revoked: Bool? = nil, followsWithdrawal: UUID? = nil) {
+                    expectedRevision: Int64? = nil, revoked: Bool? = nil, followsWithdrawal: UUID? = nil,
+                    canBindConsentEpoch: Bool? = nil, expectedConsentEpoch: String? = nil) {
             self.pairing = pairing; self.enabled = enabled; self.operationID = operationID
             self.expectedRevision = expectedRevision; self.revoked = revoked
-            self.followsWithdrawal = followsWithdrawal
+            self.followsWithdrawal = followsWithdrawal; self.canBindConsentEpoch = canBindConsentEpoch
+            self.expectedConsentEpoch = expectedConsentEpoch
         }
 
-        public func renewal(afterRevokedWithdrawal withdrawal: Self, displayEnabled: Bool) -> Self? {
+        public mutating func pinActiveConsentEpoch(_ epoch: String, revision: Int64) -> Bool {
+            guard canBindConsentEpoch == true, consentEpochSuperseded != true,
+                  expectedConsentEpoch == epoch || (expectedConsentEpoch == nil && expectedRevision == nil) else { return false }
+            expectedConsentEpoch = epoch
+            expectedRevision = expectedRevision ?? revision
+            return true
+        }
+
+        public func renewal(afterRevokedWithdrawal withdrawal: Self, displayEnabled: Bool, retiredEpoch: String? = nil) -> Self? {
             guard displayEnabled, !withdrawal.enabled, enabled, pairing == withdrawal.pairing,
                   operationID != withdrawal.operationID, followsWithdrawal == withdrawal.operationID,
                   confirmed != true, superseded != true, expectedRevision == nil else { return nil }
             var renewal = self
             renewal.expectedRevision = 0
             renewal.revoked = true
+            renewal.expectedConsentEpoch = retiredEpoch
             return renewal
         }
 

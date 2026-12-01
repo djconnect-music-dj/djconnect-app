@@ -131,8 +131,12 @@ jobs:
           security find-identity -v -p codesigning | grep -F -- "$SIGNING_IDENTITY" >/dev/null
           xcrun devicectl list devices --json-output devices.json >/dev/null
           jq -e --arg udid "$IPAD_UDID" --arg target "$TARGET_DEVICE" '[.result.devices[] | select(.hardwareProperties.udid == $udid and .hardwareProperties.deviceType == "iPad" and .hardwareProperties.reality == "physical" and .deviceProperties.developerModeStatus == "enabled" and ($target != "ipad-mini" or ((.hardwareProperties.marketingName // "") | startswith("iPad mini ("))))] | length == 1' devices.json >/dev/null
-      - name: Verify, locally sign and install the approved iPad artifact
+      - id: install
+        name: Verify, locally sign and install the approved iPad artifact
         env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          MANIFEST_ID: ${{ inputs.manifest_id }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
           ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
           RELEASE_VERSION: ${{ steps.validate.outputs.release_version }}
           RELEASE_BUILD: ${{ steps.validate.outputs.release_build }}
@@ -156,6 +160,12 @@ jobs:
           Tools/release/resign_internal_ios_bundle.sh "$app_bundle" "$SIGNING_IDENTITY" "$IPAD_UDID"
           test ! -e "$app_bundle/Watch"
           echo 'Signed standalone iPad bundle.'
+          if [[ "$TARGET_DEVICE" = ipad-mini ]]; then
+            receipt="apple-ipad-signed-host-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+            if /usr/bin/python3 Tools/release/signed_iphone_host_receipt.py "$app_bundle" "$receipt" --target-device ipad-mini; then
+              printf 'signed_host_receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
+            fi
+          fi
           xcrun devicectl device install app --device "$IPAD_UDID" "$app_bundle"
       - name: Publish redacted iPad deployment evidence
         env:
@@ -166,15 +176,38 @@ jobs:
           PLATFORM_VERSION: ${{ inputs.platform_version }}
           RELEASE_PROFILE: ${{ inputs.release_profile }}
           RELEASE_VERSION: ${{ steps.validate.outputs.release_version }}
+          SIGNED_HOST_RECEIPT: ${{ steps.install.outputs.signed_host_receipt }}
         run: |
           python3 - <<'PY'
           from datetime import UTC, datetime
           import json, os
+          evidence = {"schema_version": 1, "kind": "apple_private_ipad_deployment", "repository": os.environ["GITHUB_REPOSITORY"], "candidate_sha": os.environ["CANDIDATE_SHA"], "manifest_id": os.environ["MANIFEST_ID"], "artifact_id": os.environ["ARTIFACT_ID"], "artifact_sha256": os.environ["ARTIFACT_SHA256"], "target": "apple_private_device", "target_device": os.environ["TARGET_DEVICE"], "paired_watch_validation": "not_applicable", "platform_version": os.environ["PLATFORM_VERSION"], "release_profile": os.environ["RELEASE_PROFILE"], "release_version": os.environ["RELEASE_VERSION"], "installed_bundle_identifier": "dev.djconnect.ios", "signing_scope": "runner_local_apple_development_identity", "deployment_result": "DEPLOYED_PENDING_SMOKE", "timestamp": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")}
+          if evidence["target_device"] == "ipad-mini" and os.environ.get("SIGNED_HOST_RECEIPT"):
+              with open(os.environ["SIGNED_HOST_RECEIPT"], encoding="utf-8") as file:
+                  signed = json.load(file)
+              payload = signed["payload"]
+              same_run = {"run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+                          "relay_source_sha": os.environ["GITHUB_SHA"]}
+              bindings = {key: evidence[key] for key in ("repository", "candidate_sha", "manifest_id", "artifact_id", "artifact_sha256", "target_device")}
+              if payload["kind"] != "apple_private_ipad_mini_signed_host_v1" or any(
+                  payload[key] != value for key, value in (bindings | same_run).items()
+              ):
+                  raise ValueError("iPad mini signed receipt identity mismatch")
+              evidence.update(same_run, signed_artifact_sha256=payload["signed_artifact_sha256"],
+                  signed_environment_receipt_sha256=signed["signed_environment_receipt_sha256"])
           with open("apple-ipad-deployment-evidence.json", "w", encoding="utf-8") as file:
-              json.dump({"schema_version": 1, "kind": "apple_private_ipad_deployment", "repository": os.environ["GITHUB_REPOSITORY"], "candidate_sha": os.environ["CANDIDATE_SHA"], "manifest_id": os.environ["MANIFEST_ID"], "artifact_id": os.environ["ARTIFACT_ID"], "artifact_sha256": os.environ["ARTIFACT_SHA256"], "target": "apple_private_device", "target_device": os.environ["TARGET_DEVICE"], "paired_watch_validation": "not_applicable", "platform_version": os.environ["PLATFORM_VERSION"], "release_profile": os.environ["RELEASE_PROFILE"], "release_version": os.environ["RELEASE_VERSION"], "installed_bundle_identifier": "dev.djconnect.ios", "signing_scope": "runner_local_apple_development_identity", "deployment_result": "DEPLOYED_PENDING_SMOKE", "timestamp": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")}, file, sort_keys=True)
+              json.dump(evidence, file, sort_keys=True)
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apple-ipad-deployment-evidence
           path: apple-ipad-deployment-evidence.json
+          if-no-files-found: error
+      - name: Retain redacted signed iPad mini host receipt after install
+        if: ${{ success() && inputs.target_device == 'ipad-mini' && steps.install.outputs.signed_host_receipt != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple-ipad-signed-host-receipt
+          path: ${{ steps.install.outputs.signed_host_receipt }}
           if-no-files-found: error
