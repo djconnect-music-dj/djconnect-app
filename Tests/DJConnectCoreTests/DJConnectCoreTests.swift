@@ -7463,6 +7463,32 @@ func webSocketCancellationAndAuthoritativeFailuresNeverReplayHTTP(kind: String) 
     #expect(DJConnectAppModel.commandLimit(for: "play") == nil)
 }
 
+@Test(.isolatedClientResources) func aiCostSummaryUsesPairedReadAndPreservesUnknownCosts() async throws {
+    let identity = DJConnectIdentity(deviceID: "djconnect-ios-ABCDEF123456", deviceName: "Test iPad",
+                                     clientType: .ios, firmware: "4.1.0", appVersion: "4.1.0", platform: .ios)
+    let session = mockSession(host: "ai-costs.test") { request in
+        #expect(request.url?.path == "/api/djconnect/v1/ai/usage/costs")
+        #expect(request.httpMethod == "GET")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token")
+        #expect(request.value(forHTTPHeaderField: "X-DJConnect-Device-ID") == identity.deviceID)
+        #expect(request.value(forHTTPHeaderField: "X-DJConnect-Client-Type") == "ios")
+        #expect(request.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+        return (try httpResponse(for: request, statusCode: 200), Data("""
+        {"currency":"EUR","window_days":30,"channels":[
+          {"id":"ask_dj","estimated_cost_eur":2.30,"partial":true},
+          {"id":"stt","estimated_cost_eur":null}
+        ]}
+        """.utf8))
+    }
+    let client = DJConnectClient(baseURL: try #require(URL(string: "https://ai-costs.test")),
+                                 identity: identity, tokenStore: DJConnectInMemoryTokenStore(token: "test-token"),
+                                 session: session)
+    let summary = try await client.aiCostSummary()
+    #expect(summary.channels.first?.estimatedCostEUR == Decimal(string: "2.30"))
+    #expect(summary.channels.first?.partial == true)
+    #expect(summary.channels.last?.estimatedCostEUR == nil)
+}
+
 @Test(.isolatedClientResources) func commandPayloadsDoNotSendRemovedHAOverrideOptions() throws {
     let identity = DJConnectIdentity(
         deviceID: "djconnect-ios-test",

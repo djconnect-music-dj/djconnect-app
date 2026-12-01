@@ -1184,7 +1184,7 @@ public struct DJConnectRootView: View {
             selectedSection = .discovery
         case .playlists:
             selectedSection = .playlists
-        case .about:
+        case .about, .aiCosts:
             selectedSection = .about
         }
         model.clearHomeScreenActionRequest(request)
@@ -19211,6 +19211,17 @@ private struct AboutView: View {
     }
 
     var body: some View {
+        ScrollViewReader { reader in
+            aboutScreen
+                .task(id: model.aboutAICostsNavigationRequest) {
+                    guard let request = model.aboutAICostsNavigationRequest else { return }
+                    reader.scrollTo("about-ai-costs", anchor: .top)
+                    model.clearAboutAICostsNavigationRequest(request)
+                }
+        }
+    }
+
+    private var aboutScreen: some View {
         ZStack {
             DJConnectMainScreenBackground()
             ScrollView {
@@ -19325,6 +19336,9 @@ private struct AboutView: View {
                     .padding(24)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .djSessionFrostedSurface()
+
+                    AboutAICostsSection(model: model, history: model.sessionHistory)
+                        .id("about-ai-costs")
 
                     SettingsSection(title: localizedKey(model.language, "ui.notices"), showsDivider: false) {
                         AboutStackedRow(label: "Copyright") {
@@ -19844,6 +19858,99 @@ private struct SettingsGlassSection<Content: View>: View {
         .padding(djConnectScreenHorizontalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .djSessionFrostedSurface()
+    }
+}
+
+private struct AboutAICostsSection: View {
+    @ObservedObject var model: DJConnectAppModel
+    @ObservedObject var history: DJConnectSessionHistoryModel
+    @State private var response: (scope: Scope, summary: DJConnectAICostSummary)?
+    @State private var failedScope: Scope?
+
+    private struct Scope: Equatable, Sendable {
+        let profile: String
+        let epoch: UUID
+        let device: String
+        let localAddress: String
+        let remoteAddress: String
+
+        @MainActor static func current(model: DJConnectAppModel, history: DJConnectSessionHistoryModel) -> Self? {
+            guard model.canRefreshSessionHistory, model.isConnected, model.isRuntimeCompatible,
+                  !model.isOfflineModeActive, model.actualConnectionMode != .offline,
+                  let profile = history.authorizedProfileID else { return nil }
+            return Self(profile: profile, epoch: history.responseEpoch, device: model.identity.deviceID,
+                        localAddress: model.haLocalURL.isEmpty ? model.homeAssistantURL : model.haLocalURL,
+                        remoteAddress: model.haRemoteURL)
+        }
+    }
+
+    private static let channels = ["ask_dj", "tts", "stt", "music_canvas", "dj_session", "other"]
+
+    private var scope: Scope? { Scope.current(model: model, history: history) }
+
+    var body: some View {
+        let requestedScope = scope
+        SettingsSection(title: text("title"), showsDivider: false) {
+            Text(text("period"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let requestedScope, let response, response.scope == requestedScope {
+                let rows = Self.channels.compactMap { id in response.summary.channels.first(where: { $0.id == id }) }
+                if rows.isEmpty {
+                    Text(text("empty")).foregroundStyle(.secondary)
+                } else {
+                    ForEach(rows) { channel in
+                        AboutStackedRow(label: text("channel." + channel.id)) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                if let amount = channel.estimatedCostEUR {
+                                    Text(amount.formatted(.currency(code: response.summary.currency)
+                                        .locale(Locale(identifier: model.language))))
+                                        .monospacedDigit()
+                                    if channel.partial == true {
+                                        Text(text("partial")).font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                } else {
+                                    Text(text("unknown")).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if requestedScope == nil || failedScope == requestedScope {
+                Text(text("unavailable")).foregroundStyle(.secondary)
+            } else {
+                ProgressView().accessibilityLabel(text("loading"))
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .djSessionFrostedSurface()
+        .accessibilityIdentifier("about-ai-costs-section")
+        .task(id: requestedScope) {
+            response = nil
+            failedScope = nil
+            guard let requestedScope else { return }
+
+            let isCurrent: @MainActor @Sendable () -> Bool = { [model, history] in
+                Scope.current(model: model, history: history) == requestedScope
+            }
+            do {
+                let summary = try await model.withHomeAssistantClient(notifiesTransportFailure: false,
+                                                                       resultIsCurrent: isCurrent) {
+                    try await $0.aiCostSummary()
+                }
+                guard !Task.isCancelled, isCurrent() else { return }
+                response = (requestedScope, summary)
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                failedScope = requestedScope
+            }
+        }
+    }
+
+    private func text(_ key: String) -> String {
+        localizedKey(model.language, "ui.ai_costs." + key)
     }
 }
 

@@ -1976,3 +1976,17 @@
 "ui.live.requested" = "Gewünscht";
 "ui.live.requested_empty" = "Es sind keine Musikwünsche in der Warteschlange.";
 "ui.live.requested_scheduled" = "Eingeplant";
+
+"ui.ai_costs.title" = "KI-Kosten";
+"ui.ai_costs.period" = "Geschätzte Kosten der letzten 30 Tage.";
+"ui.ai_costs.empty" = "Bisher sind keine Kosten erfasst.";
+"ui.ai_costs.unavailable" = "Die KI-Kosten sind derzeit nicht verfügbar.";
+"ui.ai_costs.loading" = "KI-Kosten werden geladen";
+"ui.ai_costs.unknown" = "Unbekannt";
+"ui.ai_costs.partial" = "Teilweise Schätzung";
+"ui.ai_costs.channel.ask_dj" = "Ask DJ";
+"ui.ai_costs.channel.tts" = "Sprachausgabe";
+"ui.ai_costs.channel.stt" = "Spracherkennung";
+"ui.ai_costs.channel.music_canvas" = "Music Canvas";
+"ui.ai_costs.channel.dj_session" = "Beiträge zur DJ-Session";
+"ui.ai_costs.channel.other" = "Weitere KI-Funktionen";

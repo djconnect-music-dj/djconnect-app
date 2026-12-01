@@ -1976,3 +1976,17 @@
 "ui.live.requested" = "Aangevraagd";
 "ui.live.requested_empty" = "Er staan nog geen verzoeknummers klaar.";
 "ui.live.requested_scheduled" = "Ingepland";
+
+"ui.ai_costs.title" = "AI-kosten";
+"ui.ai_costs.period" = "Geschatte kosten over de afgelopen 30 dagen.";
+"ui.ai_costs.empty" = "Er zijn nog geen kosten geregistreerd.";
+"ui.ai_costs.unavailable" = "De AI-kosten zijn momenteel niet beschikbaar.";
+"ui.ai_costs.loading" = "AI-kosten laden";
+"ui.ai_costs.unknown" = "Onbekend";
+"ui.ai_costs.partial" = "Gedeeltelijke schatting";
+"ui.ai_costs.channel.ask_dj" = "Ask DJ";
+"ui.ai_costs.channel.tts" = "Spraaksynthese";
+"ui.ai_costs.channel.stt" = "Spraakherkenning";
+"ui.ai_costs.channel.music_canvas" = "Music Canvas";
+"ui.ai_costs.channel.dj_session" = "DJ-sessiebijdragen";
+"ui.ai_costs.channel.other" = "Overige AI-functies";
