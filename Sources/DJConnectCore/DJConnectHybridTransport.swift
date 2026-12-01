@@ -565,6 +565,63 @@ public actor DJConnectHybridTransport {
         } catch { await observer.stop(); throw error }
     }
 
+    /// Settings3 uses its own operation ID and revision checks in Core.
+    /// A nil result permits the existing HTTPS route only before dispatch.
+    func profileSettingsOnSocket(_ request: URLRequest, legacyOrigin: URL) async throws -> (Data, Int)? {
+        guard inFlight < 8 else { throw DJConnectHybridTransportError.capacity }
+        inFlight += 1
+        defer { inFlight -= 1 }
+        let write = request.httpMethod == "PATCH"
+        let operation: String
+        let command: String
+        let payload: HybridObject
+        switch request.httpMethod {
+        case "GET":
+            operation = "profile/settings"
+            command = "djconnect/read"
+            payload = ["contract_version": .int(3)]
+        case "POST", "PATCH":
+            operation = write ? "profile/settings" : "profile/settings/operation"
+            command = write ? "djconnect/profile/settings/update" : "djconnect/read"
+            guard let body = request.httpBody else { throw DJConnectError.invalidResponse }
+            payload = try JSONDecoder().decode(HybridObject.self, from: body)
+        default:
+            throw DJConnectError.invalidResponse
+        }
+
+        let epoch = generation
+        let selected: Route
+        do {
+            selected = try await readyRoute()
+        } catch DJConnectHybridTransportError.unavailable {
+            try await checkOperationOwner(epoch: epoch, isCurrent: nil)
+            if let observed = legacyContextAbsent[legacyOrigin], timing.now() - observed < 60 { return nil }
+            throw DJConnectHybridTransportError.unavailable
+        }
+        try await checkOperationOwner(epoch: epoch, isCurrent: nil)
+        guard canUseActions(selected),
+              selected.context["read_operations"]?.hybridStrings.contains(operation) == true else { return nil }
+        let socket = try await connection(selected)
+        if write, try await socket.supportsProfileSettingsUpdate() == false {
+            try await checkOperationOwner(epoch: epoch, isCurrent: nil)
+            return nil
+        }
+        try await checkOperationOwner(epoch: epoch, isCurrent: nil)
+        var body: HybridObject = ["payload": .object(payload)]
+        if !write { body["operation"] = .string(operation) }
+        do {
+            let result = try await socket.request(type: command, body: body, timeout: 15)
+            try await checkOperationOwner(epoch: epoch, isCurrent: nil)
+            try checkAuthority(try JSONDecoder().decode(HybridObject.self, from: result.0), status: result.1)
+            diagnostics.websocketConnected = true
+            report?(diagnostics)
+            return result
+        } catch DJConnectHybridTransportError.routeWithdrawn {
+            withdrawOrigin(selected.url)
+            throw DJConnectHybridTransportError.routeWithdrawn
+        }
+    }
+
     public func performPersonaReaction(_ operation: DJConnectPersonaReactionOperation, payload: Data,
                                       onOperationID: (@Sendable (String) -> Void)? = nil) async throws -> (Data, Int) {
         guard payload.count <= 60_000 else { throw DJConnectHybridTransportError.capacity }
