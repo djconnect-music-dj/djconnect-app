@@ -2689,8 +2689,7 @@ private struct SessionMoodPopoverContent: View {
     private func text(_ key: String) -> String { DJConnectLocalization.localized(key: key, language: model.language) }
     private var session: DJConnectSessionRuntime? { model.activeDJSession?.id == sessionID ? model.activeDJSession : nil }
     private var canChange: Bool {
-        epoch == model.sessionHistory.responseEpoch && (model.isDemoMode || model.sessionHistory.hasAuthorizedOwner) &&
-        model.activeMoodAvailable && !model.activeMoodPending && session?.confirmedMoodRevision != nil
+        model.canChangeActiveSessionMood(sessionID: sessionID, epoch: epoch)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2702,7 +2701,7 @@ private struct SessionMoodPopoverContent: View {
                 guard canChange, moods.indices.contains(index) else { return }
                 Task { await model.changeActiveSessionMood(moods[index], expectedSessionID: sessionID, expectedEpoch: epoch) }
             }
-            .disabled(!canChange || (model.profileDJSettings.negotiated && !model.profileDJSettings.canEdit))
+            .disabled(!canChange)
             .accessibilityIdentifier("active-session-mood")
             if let error = model.activeMoodError { Text(error).font(.caption).foregroundStyle(.secondary) }
             else if !canChange && !model.activeMoodPending { Text(text("ui.session.mood.unavailable")).font(.caption).foregroundStyle(.secondary) }
@@ -2917,7 +2916,6 @@ struct ActiveSessionMoodToolbar: View {
     }
     private let moods = ["chill", "groove", "energy", "party"]
     private var selectedIndex: Int { moods.firstIndex(of: session.selectedMood) ?? 0 }
-    private var canChange: Bool { (model.isDemoMode || history.hasAuthorizedOwner) && model.activeMoodAvailable && !model.activeMoodPending && session.confirmedMoodRevision != nil }
     private func text(_ key: String) -> String { DJConnectLocalization.localized(key: key, language: model.language) }
     var body: some View {
         Button {
@@ -2934,6 +2932,7 @@ struct ActiveSessionMoodToolbar: View {
         .sessionIntroductionTarget("toolbar-mood")
         .help(text("ui.session.select_mood"))
         .popover(item: $moodIntent) { intent in
+            let canChange = model.canChangeActiveSessionMood(sessionID: intent.sessionID, epoch: intent.epoch)
             VStack(alignment: .leading, spacing: 12) {
                 SessionGlassChoiceSelector(steps: moods.enumerated().map { (text("ui.session.mood." + $0.element), $0.offset) },
                                          selectedIndex: selectedIndex, language: model.language,
@@ -2942,7 +2941,7 @@ struct ActiveSessionMoodToolbar: View {
                     guard canChange, moods.indices.contains(index) else { return }
                     Task { await model.changeActiveSessionMood(moods[index], expectedSessionID: intent.sessionID, expectedEpoch: intent.epoch) }
                 }
-                .disabled(!canChange || (model.profileDJSettings.negotiated && !model.profileDJSettings.canEdit))
+                .disabled(!canChange)
                 .accessibilityIdentifier("active-session-mood")
                 if let error = model.activeMoodError {
                     Text(error).font(.caption).foregroundStyle(.secondary)

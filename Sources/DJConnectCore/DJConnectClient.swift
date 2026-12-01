@@ -1565,7 +1565,7 @@ public final class DJConnectClient: Sendable {
         request.httpBody = try JSONSerialization.data(withJSONObject: ["contract_version": 3,
             "device_id": identity.deviceID, "client_type": identity.clientType.rawValue,
             "binding": binding, "operation_id": operationID])
-        let (data, status) = try await settingsTransport.read(request)
+        let (data, status) = try await profileDJSettingsData(request)
         if status != 200 {
             if [400, 409, 426].contains(status) { throw try decoder.decode(DJConnectProfileDJSettingsFailure.self, from: data) }
             throw classify(statusCode: status, body: nil) ?? DJConnectError.invalidResponse
@@ -1586,7 +1586,7 @@ public final class DJConnectClient: Sendable {
     }
 
     private func profileDJSettingsResponse(_ request: URLRequest) async throws -> DJConnectProfileDJSettingsResponse {
-        let (data, status) = try await settingsTransport.read(request)
+        let (data, status) = try await profileDJSettingsData(request)
         if status != 200 {
             if [400, 409, 426].contains(status) { throw try decoder.decode(DJConnectProfileDJSettingsFailure.self, from: data) }
             throw classify(statusCode: status, body: nil) ?? DJConnectError.invalidResponse
@@ -1594,6 +1594,18 @@ public final class DJConnectClient: Sendable {
         let response = try decoder.decode(DJConnectProfileDJSettingsResponse.self, from: data)
         guard response.isValid else { throw DJConnectError.invalidResponse }
         return response
+    }
+
+    private func profileDJSettingsData(_ request: URLRequest) async throws -> (Data, Int) {
+        do {
+            if let hybridTransport, let result = try await hybridTransport.profileSettingsOnSocket(request, legacyOrigin: baseURL) {
+                return result
+            }
+        } catch DJConnectHybridTransportError.authority(let code) {
+            if ["unauthorized", "pairing_revoked"].contains(code) { throw DJConnectError.authStale(statusCode: 401, message: code) }
+            throw DJConnectError.profile(code: .profileAccessDenied, statusCode: 403, message: code)
+        }
+        return try await settingsTransport.read(request)
     }
 
     public func prepareSharedDJSpeech(reference: DJConnectSpeechReference, acceptedText: String,

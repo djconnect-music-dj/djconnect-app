@@ -12,7 +12,7 @@ private func hybridContext(install: String = "test-install") -> HybridObject {
      "operation_lifetime_ms": .int(300_000), "requires_authenticated_tls": .bool(true),
      "http_operations": .array(["command", "ask_dj/message", "track_insight", "session/start", "session/end", "session/mood", "session/presence"].map(DJConnectJSONValue.string)),
      "action_operations": .array(["command", "ask_dj/message", "track_insight", "session/mood", "session/presence"].map(DJConnectJSONValue.string)),
-     "read_operations": .array([.string("session/active")])]
+     "read_operations": .array(["session/active", "profile/settings", "profile/settings/operation"].map(DJConnectJSONValue.string))]
 }
 private func hybridReceipt(_ request: HybridObject, available: Bool, phase: String = "confirmed") -> HybridObject {
     ["contract_version": .int(1), "operation_id": request["operation_id"]!, "operation_epoch": request["operation_epoch"]!,
@@ -97,7 +97,9 @@ private actor HybridTestSocket: DJConnectHybridSocket {
     var waiter: CheckedContinuation<Data, Error>?
     var sent: [HybridObject] = []
     var closed = false
-    init(_ mode: Mode, localContext: HybridObject? = nil) {
+    let offersSettingsUpdate: Bool
+    init(_ mode: Mode, localContext: HybridObject? = nil, offersSettingsUpdate: Bool = false) {
+        self.offersSettingsUpdate = offersSettingsUpdate
         self.localContext = localContext
         self.mode = mode
         frames = [try! JSONEncoder().encode(["type": DJConnectJSONValue.string("auth_required"), "protocol_version": .int(1), "audience": .string("paired_owner_actions")])]
@@ -116,7 +118,9 @@ private actor HybridTestSocket: DJConnectHybridSocket {
             context["type"] = .string("auth_ok"); context["protocol_version"] = .int(1)
             context["audience"] = .string("paired_owner_actions"); context["connection_id"] = .string("connection-A")
             context["lease_seconds"] = .int(300)
-            context["commands"] = .array(["djconnect/read", "djconnect/operation/execute", "djconnect/operation/status"].map(DJConnectJSONValue.string))
+            var commands = ["djconnect/read", "djconnect/operation/execute", "djconnect/operation/status"]
+            if offersSettingsUpdate { commands.append("djconnect/profile/settings/update") }
+            context["commands"] = .array(commands.map(DJConnectJSONValue.string))
             try enqueue(context); return
         }
         sent.append(body)
@@ -146,6 +150,39 @@ private actor HybridTestSocket: DJConnectHybridSocket {
 private func hybridCoordinator(_ wire: any DJConnectHybridWire, local: URL? = nil) -> DJConnectHybridTransport {
     DJConnectHybridTransport(localURL: local, remoteURL: URL(string: "https://remote.example"), expectedInstallID: "test-install",
                              identity: hybridIdentity(), tokenStore: DJConnectInMemoryTokenStore(token: "paired-test-token"), wire: wire)
+}
+
+@Test(.isolatedClientResources, arguments: [true, false])
+func hybridSessionMoodUsesPairedWSSOnlyWhenSettingsUpdateIsAdvertised(advertised: Bool) async throws {
+    let socket = HybridTestSocket(.immediateResult, offersSettingsUpdate: advertised)
+    let wire = HybridTestWire(socket: socket)
+    let origin = try #require(URL(string: "https://ha-dev.djconnect.dev"))
+    let transport = DJConnectHybridTransport(localURL: nil, remoteURL: origin, expectedInstallID: "test-install",
+        identity: hybridIdentity(), tokenStore: DJConnectInMemoryTokenStore(token: "paired-test-token"), wire: wire)
+    var request = URLRequest(url: origin.appending(path: "/api/djconnect/v1/profile/settings"))
+    request.httpMethod = "GET"
+    let read = try await transport.profileSettingsOnSocket(request, legacyOrigin: origin)
+    #expect(read?.1 == 200)
+    request.httpMethod = "PATCH"
+    let payload: HybridObject = ["contract_version": .int(3), "patch": .object(["mood": .string("energy")]),
+        "operation_id": .string("c85ec3b8-921d-458b-be95-0b4a317c9caf"),
+        "expected_session": .object(["session_id": .string("active-session"), "generation": .int(1), "revision": .int(4)])]
+    request.httpBody = try JSONEncoder().encode(payload)
+    let result = try await transport.profileSettingsOnSocket(request, legacyOrigin: origin)
+    let frames = await socket.messages()
+    #expect(await wire.openedSockets().map(\.absoluteString) == ["wss://ha-dev.djconnect.dev/api/djconnect/v1/actions/paired"])
+    #expect(await wire.recorded().map { $0.url?.path } == ["/api/djconnect/v1/transport/context"])
+    #expect(frames.first?["type"] == .string("djconnect/read"))
+    #expect(frames.first?["operation"] == .string("profile/settings"))
+    if advertised {
+        #expect(result?.1 == 200)
+        #expect(frames.count == 2)
+        #expect(frames.last?["type"] == .string("djconnect/profile/settings/update"))
+        #expect(frames.last?["payload"] == .object(payload))
+    } else {
+        #expect(result == nil)
+        #expect(frames.count == 1)
+    }
 }
 
 @Test(.isolatedClientResources) func hybridUUIDV7RetainsCreationTimeAndMakesDistinctIntents() {
