@@ -1748,19 +1748,38 @@ public final class DJConnectAppModel: ObservableObject {
         var confirmed = false
         var renewsRevokedRegistration: Bool?
         var followsExplicitWidgetOff: Bool?
+        // Missing on choices persisted before the server exposed a lifetime.
+        var canBindConsentEpoch: Bool?
+        var expectedConsentEpoch: String?
+        var confirmedConsentEpoch: String?
+        var consentEpochSuperseded: Bool?
 
-        func renewal(afterRevocationOf withdrawal: Self, widgetIsEnabled: Bool) -> Self? {
+        var isAllowedToBindConsentEpoch: Bool {
+            canBindConsentEpoch == true && consentEpochSuperseded != true
+        }
+
+        mutating func pinActiveConsentEpoch(_ epoch: String, revision: Int64) -> Bool {
+            guard isAllowedToBindConsentEpoch,
+                  expectedConsentEpoch == epoch || (expectedConsentEpoch == nil && expectedRevision == nil) else { return false }
+            expectedConsentEpoch = epoch
+            expectedRevision = expectedRevision ?? revision
+            return true
+        }
+
+        func renewal(afterRevocationOf withdrawal: Self, widgetIsEnabled: Bool, retiredEpoch: String? = nil) -> Self? {
             guard widgetIsEnabled, !withdrawal.enabled, pairing == withdrawal.pairing,
                   operationID != withdrawal.operationID, followsExplicitWidgetOff == true,
                   enabled, !confirmed, expectedRevision == nil else { return nil }
             var renewal = self
             renewal.expectedRevision = 0
             renewal.renewsRevokedRegistration = true
+            renewal.expectedConsentEpoch = retiredEpoch
             return renewal
         }
     }
     private static let widgetConsentIntentKey = "DJConnectWidgetConsent.v1"
     private static let widgetRevokedPairingKey = "DJConnectWidgetRevokedPairing.v1"
+    private static let widgetRevokedConsentEpochKey = "DJConnectWidgetRevokedConsentEpoch.v2"
     @Published private var widgetConsentIntent: WidgetConsentIntent?
     private var widgetConsentTask: Task<Void, Never>?
     private var widgetFirstKeyTask: Task<Void, Never>?
@@ -3505,6 +3524,7 @@ public final class DJConnectAppModel: ObservableObject {
             Self.syncAppLanguageOverrideToSharedDefaults(normalizedOverride)
             return
         }
+        let previousRequestLocale = currentRequestLocale
         let oldNoOutputName = Self.noOutputName(for: language)
         appLanguageOverrideCode = normalizedOverride
         if normalizedOverride.isEmpty {
@@ -3519,6 +3539,9 @@ public final class DJConnectAppModel: ObservableObject {
         }
         refreshReleaseNotesIfNeeded()
         reloadWidgetTimelinesForLanguageChange()
+        if currentRequestLocale != previousRequestLocale, !visiblePushCategories.isEmpty {
+            registerStoredPushTokenIfPossible()
+        }
     }
 
     private var hasActiveNowPlaying: Bool {
@@ -13324,11 +13347,19 @@ public final class DJConnectAppModel: ObservableObject {
             if defaults.string(forKey: Self.widgetRevokedPairingKey) == pairing {
                 saveQueuedWidgetEnableIntent(nil)
                 saveWidgetConsentIntent(.init(pairing: pairing, enabled: true, expectedRevision: 0,
-                                               renewsRevokedRegistration: true))
+                    renewsRevokedRegistration: true, canBindConsentEpoch: true,
+                    expectedConsentEpoch: defaults.string(forKey: Self.widgetRevokedConsentEpochKey)))
                 widgetConsentRetryAfter = nil
                 refreshWidgetConsent(force: true)
             } else if let withdrawal = widgetConsentIntent, withdrawal.pairing == pairing, !withdrawal.enabled {
-                saveQueuedWidgetEnableIntent(.init(pairing: pairing, enabled: true, followsExplicitWidgetOff: true))
+                let requested = WidgetConsentIntent(pairing: pairing, enabled: true, followsExplicitWidgetOff: true,
+                    canBindConsentEpoch: true)
+                if withdrawal.consentEpochSuperseded == true {
+                    saveQueuedWidgetEnableIntent(nil)
+                    saveWidgetConsentIntent(requested)
+                } else {
+                    saveQueuedWidgetEnableIntent(requested)
+                }
                 widgetConsentRetryAfter = nil
                 refreshWidgetConsent(force: true)
             }
@@ -13369,7 +13400,7 @@ public final class DJConnectAppModel: ObservableObject {
             // The foreground observation is invalidated on suspension. A
             // previously acknowledged choice can only retain, never start,
             // the same already registered read. A pending withdrawal fails.
-            guard let intent = widgetConsentIntent, intent.enabled, intent.confirmed,
+            guard let intent = widgetConsentIntent, intent.enabled, intent.confirmed, intent.confirmedConsentEpoch != nil,
                   intent.pairing == nativePushConsentPairing else { return false }
             return intent.operationID == generation
         }
@@ -13387,14 +13418,22 @@ public final class DJConnectAppModel: ObservableObject {
             bindNativePushOwners()
             if enabled {
                 if widgetConsentIntent?.enabled == false {
-                    if queuedWidgetEnableIntent == nil { saveQueuedWidgetEnableIntent(.init(pairing: pairing, enabled: true)) }
+                    if queuedWidgetEnableIntent == nil {
+                        saveQueuedWidgetEnableIntent(.init(pairing: pairing, enabled: true, canBindConsentEpoch: true))
+                    }
                 } else {
                     guard widgetConsentIntent?.enabled != true else { return }
-                    saveWidgetConsentIntent(.init(pairing: pairing, enabled: true))
+                    saveWidgetConsentIntent(.init(pairing: pairing, enabled: true, canBindConsentEpoch: true))
                 }
             } else {
                 saveQueuedWidgetEnableIntent(nil)
-                if widgetConsentIntent?.enabled != false { saveWidgetConsentIntent(.init(pairing: pairing, enabled: false)) }
+                let previous = widgetConsentIntent
+                if previous?.enabled != false || previous?.canBindConsentEpoch != true || previous?.consentEpochSuperseded == true {
+                    let expectedEpoch = previous?.consentEpochSuperseded == true ? nil
+                        : previous?.confirmedConsentEpoch ?? previous?.expectedConsentEpoch
+                    saveWidgetConsentIntent(.init(pairing: pairing, enabled: false, canBindConsentEpoch: true,
+                        expectedConsentEpoch: expectedEpoch))
+                }
             }
             widgetConsentRetryAfter = nil
             refreshWidgetConsent(force: true)
@@ -13435,11 +13474,16 @@ public final class DJConnectAppModel: ObservableObject {
         widgetPreparation = nil
         defaults.removeObject(forKey: Self.nativePushConsentKey)
         defaults.removeObject(forKey: Self.widgetRevokedPairingKey)
+        defaults.removeObject(forKey: Self.widgetRevokedConsentEpochKey)
     }
 
-    private func deactivateWidgetToggle(pairing: String, revoked: Bool, renewal: WidgetConsentIntent? = nil) {
+    private func deactivateWidgetToggle(pairing: String, revoked: Bool, retiredEpoch: String? = nil,
+                                        renewal: WidgetConsentIntent? = nil) {
         defaults.set(renewal == nil, forKey: Self.suppressPlacedWidgetPushKey)
-        if revoked { defaults.set(pairing, forKey: Self.widgetRevokedPairingKey) }
+        if revoked {
+            defaults.set(pairing, forKey: Self.widgetRevokedPairingKey)
+            defaults.set(retiredEpoch, forKey: Self.widgetRevokedConsentEpochKey)
+        }
         retireWidgetFirstKeyTask()
         confirmedWidgetConsent = nil
         completedWidgetFirstKeyOperation = nil
@@ -13453,6 +13497,29 @@ public final class DJConnectAppModel: ObservableObject {
         nativeWidgetPushOwner.bind(nil)
         syncSessionSurfaces()
         objectWillChange.send()
+    }
+
+    private func acceptWidgetRegistrationRevocation(for intent: WidgetConsentIntent, retiredEpoch: String?) {
+        guard retiredEpoch != nil || (intent.expectedConsentEpoch == nil && intent.confirmedConsentEpoch == nil) else { return }
+        let queued = queuedWidgetEnableIntent?.canBindConsentEpoch == true ? queuedWidgetEnableIntent : nil
+        let renewal = queued?.renewal(afterRevocationOf: intent,
+            widgetIsEnabled: updatesPlacedWidgets, retiredEpoch: retiredEpoch)
+        deactivateWidgetToggle(pairing: intent.pairing, revoked: true, retiredEpoch: retiredEpoch, renewal: renewal)
+    }
+
+    private func invalidateWidgetConsentEffect() {
+        confirmedWidgetConsent = nil
+        completedWidgetFirstKeyOperation = nil
+        retireWidgetFirstKeyTask()
+        nativeWidgetPushOwner.bind(nil)
+    }
+
+    private func markWidgetConsentEpochSuperseded(_ intent: WidgetConsentIntent) {
+        var superseded = intent
+        superseded.confirmed = false
+        superseded.consentEpochSuperseded = true
+        saveWidgetConsentIntent(superseded)
+        invalidateWidgetConsentEffect()
     }
 
     private func saveWidgetConsentIntent(_ intent: WidgetConsentIntent?) {
@@ -13481,10 +13548,10 @@ public final class DJConnectAppModel: ObservableObject {
         }
         if let queued = queuedWidgetEnableIntent, queued.operationID == widgetConsentIntent?.operationID { saveQueuedWidgetEnableIntent(nil) }
     }
-    private func completeWidgetOptOut(_ pairing: String) {
-        if let next = queuedWidgetEnableIntent, next.pairing == pairing {
-            // Preserve the completed withdrawal before this separate, explicit
-            // future opt-in. Never overwrite an unacknowledged opt-out intent.
+    private func completeWidgetOptOut(_ pairing: String, epoch: String) {
+        if var next = queuedWidgetEnableIntent, next.pairing == pairing {
+            // The newer opt-in follows this exact acknowledged lifetime.
+            next.expectedConsentEpoch = epoch
             saveWidgetConsentIntent(next); saveQueuedWidgetEnableIntent(nil)
             widgetConsentRetryAfter = nil
         } else { saveWidgetConsentIntent(nil) }
@@ -13518,6 +13585,9 @@ public final class DJConnectAppModel: ObservableObject {
                 && self.sessionHistory.responseEpoch == ownerEpoch && self.sessionHistory.authorizedProfileID == profileID
                 && self.widgetConsentIntent?.operationID == intent.operationID
         }
+        let actionable: @MainActor @Sendable () -> Bool = { [weak self] in
+            current() && self?.widgetConsentIntent?.consentEpochSuperseded != true
+        }
         do {
             let client = try await withHomeAssistantClient(allowsOperationReplay: false, notifiesTransportFailure: false) { $0 }
             guard current() else { return }
@@ -13527,62 +13597,107 @@ public final class DJConnectAppModel: ObservableObject {
                 && defaults.string(forKey: Self.widgetRevokedPairingKey) == pending.pairing
             let initial: DJConnectClient.WidgetPushConsent?
             do {
-                initial = try await client.readWidgetPushConsent(isCurrent: current)
-            } catch is DJConnectClient.WidgetPushRegistrationRevoked {
+                initial = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
+            } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
                 guard current() else { return }
-                guard renewing else {
-                    let renewal = queuedWidgetEnableIntent?.renewal(afterRevocationOf: pending,
-                                                                     widgetIsEnabled: updatesPlacedWidgets)
-                    deactivateWidgetToggle(pairing: pending.pairing, revoked: true, renewal: renewal)
+                if renewing, pending.canBindConsentEpoch == true {
+                    guard let retiredEpoch = terminal.epoch else { return }
+                    if let expectedEpoch = pending.expectedConsentEpoch, expectedEpoch != retiredEpoch {
+                        acceptWidgetRegistrationRevocation(for: pending, retiredEpoch: retiredEpoch)
+                        return
+                    }
+                    pending.expectedConsentEpoch = retiredEpoch
+                    saveWidgetConsentIntent(pending)
+                } else {
+                    acceptWidgetRegistrationRevocation(for: pending, retiredEpoch: terminal.epoch)
                     return
                 }
                 initial = nil
             }
-            guard current() else { return }
-            if !pending.confirmed, pending.expectedRevision == nil {
-                guard let initial else { return }
-                pending.expectedRevision = initial.revision
-                saveWidgetConsentIntent(pending)
-            }
-            guard let expected = pending.expectedRevision else { return }
+            guard current(), pending.consentEpochSuperseded != true else { return }
             let latest: DJConnectClient.WidgetPushConsent
             if pending.confirmed {
-                guard let initial else { return }
+                guard let initial, let epoch = initial.epoch, let confirmedEpoch = pending.confirmedConsentEpoch else { return }
+                guard epoch == confirmedEpoch else {
+                    markWidgetConsentEpochSuperseded(pending)
+                    return
+                }
                 latest = initial
             } else {
+                guard pending.isAllowedToBindConsentEpoch else {
+                    // A fresh user ON is independent of an older unbound OFF.
+                    // A current active read can pin the new choice without
+                    // transplanting the older write into this lifetime.
+                    if !pending.enabled, pending.canBindConsentEpoch != true,
+                       let epoch = initial?.epoch, var requested = queuedWidgetEnableIntent,
+                       requested.pairing == pending.pairing, requested.canBindConsentEpoch == true,
+                       requested.followsExplicitWidgetOff == true {
+                        requested.expectedConsentEpoch = epoch
+                        saveWidgetConsentIntent(requested)
+                        saveQueuedWidgetEnableIntent(nil)
+                        widgetConsentRetryAfter = nil
+                    }
+                    return
+                }
+                if let initial, !renewing {
+                    guard let epoch = initial.epoch else { return }
+                    if let expectedEpoch = pending.expectedConsentEpoch, expectedEpoch != epoch {
+                        markWidgetConsentEpochSuperseded(pending)
+                        return
+                    }
+                    guard pending.pinActiveConsentEpoch(epoch, revision: initial.revision) else { return }
+                    saveWidgetConsentIntent(pending)
+                }
+                guard let expected = pending.expectedRevision, let epoch = pending.expectedConsentEpoch else { return }
                 do {
-                    latest = try await client.confirmWidgetPushConsent(enabled: pending.enabled, operationID: pending.operationID,
-                        expectedRevision: expected, isCurrent: current)
+                    latest = try await client.confirmWidgetPushConsentEpoch(enabled: pending.enabled, operationID: pending.operationID,
+                        expectedRevision: expected, expectedEpoch: epoch, renewingRetiredEpoch: renewing, isCurrent: actionable)
+                } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
+                    guard current() else { return }
+                    // A lost renewal reply can only be replayed against the
+                    // exact retired epoch that the user chose to replace.
+                    if !renewing || (terminal.epoch != nil && terminal.epoch != epoch) {
+                        acceptWidgetRegistrationRevocation(for: pending, retiredEpoch: terminal.epoch)
+                    }
+                    return
+                } catch is DJConnectClient.WidgetPushConsentEpochChanged {
+                    guard current() else { return }
+                    markWidgetConsentEpochSuperseded(pending)
+                    return
                 } catch is DJConnectClient.WidgetPushConsentSuperseded {
                     guard current() else { return }
-                    // A later authoritative decision defeats an old opt-in.
-                    // Opt-out stays queued as its own fresh revision-fenced intent.
-                    saveWidgetConsentIntent(pending.enabled ? nil : .init(pairing: pending.pairing, enabled: false))
+                    invalidateWidgetConsentEffect()
+                    // Retry a withdrawal only against the same lifetime.
+                    if !pending.enabled {
+                        saveWidgetConsentIntent(.init(pairing: pending.pairing, enabled: false,
+                            canBindConsentEpoch: true, expectedConsentEpoch: epoch))
+                    }
                     return
                 }
             }
-            guard current() else { return }
+            guard actionable(), let expected = pending.expectedRevision, let confirmedEpoch = latest.epoch else { return }
             guard latest.revision == expected + 1, latest.enabled == pending.enabled else {
-                confirmedWidgetConsent = nil
-                nativeWidgetPushOwner.bind(nil)
+                invalidateWidgetConsentEffect()
                 if pending.enabled, pending.confirmed, !latest.enabled, latest.revision > expected {
                     deactivateWidgetToggle(pairing: pending.pairing, revoked: false)
-                } else if latest.revision > expected {
-                    saveWidgetConsentIntent(pending.enabled ? nil : .init(pairing: pending.pairing, enabled: false))
                 }
                 return
             }
             if pending.enabled {
                 pending.confirmed = true
+                pending.confirmedConsentEpoch = confirmedEpoch
                 saveWidgetConsentIntent(pending)
-                if renewing { defaults.removeObject(forKey: Self.widgetRevokedPairingKey) }
+                if renewing {
+                    defaults.removeObject(forKey: Self.widgetRevokedPairingKey)
+                    defaults.removeObject(forKey: Self.widgetRevokedConsentEpochKey)
+                }
                 // This is only the independently read consent fact. It grants
                 // no SDK/key restoration, issuer role or native clock rights.
                 confirmedWidgetConsent = pending.operationID
                 bindNativePushOwners()
                 beginWidgetFirstKeyEnrollment(pending, client: client, isCurrent: current)
             } else {
-                completeWidgetOptOut(pending.pairing)
+                completeWidgetOptOut(pending.pairing, epoch: confirmedEpoch)
             }
         } catch {
             // A missing key/SDK outcome is not a denial of the independently
@@ -13606,7 +13721,8 @@ public final class DJConnectAppModel: ObservableObject {
     /// Opaque once-journal namespace, not an owner/clock/surface permission.
     private func widgetTrustSourceReference(_ intent: WidgetConsentIntent) -> String {
         let fields = [intent.pairing, sessionHistory.authorizedProfileID ?? "", activeDJSession?.id ?? "",
-                      String(intent.expectedRevision ?? -1), intent.operationID.uuidString.lowercased()]
+                      String(intent.expectedRevision ?? -1), intent.confirmedConsentEpoch ?? "",
+                      intent.operationID.uuidString.lowercased()]
         return SHA256.hash(data:Data(fields.map { "\($0.utf8.count):\($0)" }.joined().utf8))
             .map { String(format:"%02x",$0) }.joined()
     }
@@ -13672,11 +13788,15 @@ public final class DJConnectAppModel: ObservableObject {
                     return try Self.validatedIssuerBootstrapProof(response)
                 }, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
-                let observed = try await client.readWidgetPushConsent(isCurrent: isCurrent)
+                let observed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
+                guard let epoch = observed.epoch else { return }
+                guard epoch == intent.confirmedConsentEpoch else {
+                    self.markWidgetConsentEpochSuperseded(intent)
+                    return
+                }
                 guard observed.enabled, observed.revision == (intent.expectedRevision ?? -1) + 1 else {
-                    self.confirmedWidgetConsent = nil; self.completedWidgetFirstKeyOperation = nil
-                    self.nativeWidgetPushOwner.bind(nil); self.saveWidgetConsentIntent(nil)
+                    self.invalidateWidgetConsentEffect()
                     return
                 }
                 if self.widgetPreparation?.source != sourceReference {
@@ -13689,6 +13809,9 @@ public final class DJConnectAppModel: ObservableObject {
                 try await client.prepareNativeWidgetSurface(sessionID: session, operationID: operation, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 self.completedWidgetFirstKeyOperation = sourceReference
+            } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
+                guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
+                self.acceptWidgetRegistrationRevocation(for: intent, retiredEpoch: terminal.epoch)
             } catch {
                 // SDK completion must never hold the pure opt-out writer. Its
                 // original durable phase owns any late key/proof callback.
@@ -14367,6 +14490,12 @@ public final class DJConnectAppModel: ObservableObject {
                 canStart: isAppInForeground) { [weak self] snapshot, identity, canStart, publication in
                 guard let self else { return }
                 let enabled = self.nativePushAllowed(.liveActivityUpdate)
+                // An older foreground snapshot or its expiry cannot overwrite
+                // a separately current registered update on the same Activity.
+                if enabled, confirmed, !changedSubject, !self.isAppInForeground,
+                   let activity = self.directActivityWake, activity.runtime.hasRegisteredHostWakeRead,
+                   self.ownsDirectActivityWake(activity.runtime, activity.target),
+                   activity.target.hasCurrentRegisteredPublication { return }
                 if let status = await DJConnectSessionSurfaceActivityController.sync(
                     snapshot: enabled ? snapshot : nil, presentationID: identity,
                     canStart: enabled && canStart, publication: publication,
@@ -14954,7 +15083,7 @@ public final class DJConnectAppModel: ObservableObject {
         let environment = Self.pushEnvironment
         let tokenHash = Self.pushTokenHash(token)
         let appBundleID = Bundle.main.bundleIdentifier ?? "dev.djconnect.\(identity.clientType.rawValue)"
-        let locale = Locale.current.identifier
+        let locale = currentRequestLocale
         let categories = visiblePushCategories
         let registrationSignature = pushRegistrationSignature(
             pushToken: token,
@@ -15412,7 +15541,7 @@ public final class DJConnectAppModel: ObservableObject {
         return signature == pushRegistrationSignature(
             pushToken: token, pushEnvironment: Self.pushEnvironment,
             appBundleID: Bundle.main.bundleIdentifier ?? "dev.djconnect.\(identity.clientType.rawValue)",
-            locale: Locale.current.identifier
+            locale: currentRequestLocale
         )
     }
 
@@ -16607,9 +16736,11 @@ public final class DJConnectAppModel: ObservableObject {
                         try await activity.runtime.readRegisteredHostWake(whileTargetIsCurrent: { [weak self] in
                             self?.ownsDirectActivityWake(activity.runtime, activity.target) == true
                         })
+                        guard let self, self.ownsDirectActivityWake(activity.runtime, activity.target),
+                              let publication = try await activity.runtime.prepareRegisteredLiveActivity(attributes: activity.target.originalAttributes),
+                              self.ownsDirectActivityWake(activity.runtime, activity.target) else { return false }
+                        return try await activity.target.updateRegistered(publication)
                     } catch { return false }
-                    // The original field-clock policy must qualify native publication.
-                    return false
                 }
             }
             #endif
@@ -19185,7 +19316,15 @@ public final class DJConnectAppModel: ObservableObject {
               before.snapshot.session?.session_id == intent.sessionID, !before.requiresSelection else { throw DJConnectError.invalidResponse }
         let encoded: Data
         if request.operation == .watchWidgetAuthorize {
-            encoded = try encoder.encode(await client.authorizeWatchWidget(sessionID: intent.sessionID, enabled: intent.enabled))
+            if intent.enabled {
+                guard intent.grantID == nil else { throw DJConnectError.invalidResponse }
+                encoded = try encoder.encode(await client.authorizeWatchWidget(sessionID: intent.sessionID))
+            } else {
+                guard let expectedGrant = intent.grantID else { throw DJConnectError.invalidResponse }
+                try await client.disableWatchWidget(sessionID: intent.sessionID, expectedGrantID: expectedGrant,
+                    isCurrent: { watchIsCurrent() })
+                encoded = try encoder.encode(Optional<DJConnectWatchWidgetResponse>.none)
+            }
         } else if request.operation == .watchWidgetRead {
             guard let grant = intent.grantID else { throw DJConnectError.invalidResponse }
             encoded = try encoder.encode(await client.readWatchWidget(sessionID: intent.sessionID, grantID: grant))

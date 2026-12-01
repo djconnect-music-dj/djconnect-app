@@ -24,6 +24,94 @@ import Testing
         return try DirectRichWireJSON.object(fields).canonicalData()
     }
 
+    private func activity(_ name: String, _ operation: DirectRichRequest.Operation,
+                          changes: (inout [String: DirectRichWireJSON]) -> Void = { _ in }) throws -> (DirectRichRequest, Data) {
+        let packet = try fixture()
+        let request = try DirectRichRequest(operation: operation, profile: .activity,
+            fields: try #require(packet["\(name)_request"]?.object))
+        let body = try mutate("\(name)_response") { fields in
+            let frame = try #require(fields["frame"]?.object)
+            let binding = try #require(frame["binding_id"])
+            let generation = try #require(frame["generation"])
+            let operationID = try #require(fields["operation_id"])
+            let anchor = try DirectRichWireJSON.array([.string("DJC-DIRECT-RICH-ACTIVITY-CLOCK-V1"),
+                binding, operationID, generation]).digest()
+            var clock: [String: DirectRichWireJSON] = ["anchor_id": .string(anchor), "purpose_deadline_offset_ms": .integer(28_800_000),
+                "frame_deadline_offset_ms": .integer(120_000), "contribution_deadline_offset_ms": .integer(115_000),
+                "now_playing_deadline_offset_ms": .integer(118_000), "artwork_deadline_offsets": .array([])]
+            changes(&clock)
+            fields["activity_clock"] = .object(clock)
+            fields["contract_version"] = .integer(2)
+            fields["profile_id"] = .string(DirectRichRequest.Profile.activity.rawValue)
+            fields["request_sha256"] = .string(request.sha256)
+        }
+        return (request, body)
+    }
+
+    @Test func activityClockIsTiedToTheSameOriginalAcrossReads() throws {
+        let (authorize, firstBody) = try activity("authorize", .authorize)
+        let first = try DirectRichResponse.active(firstBody, request: authorize)
+        let (read, nextBody) = try activity("read", .read)
+        let next = try DirectRichResponse.active(nextBody, request: read, original: first.original)
+        #expect(next.activityClock?.anchorID == first.activityClock?.anchorID)
+        #expect(next.activityClock?.purposeOffsetMS == 28_800_000)
+        #expect(next.activityClock?.nowPlayingOffsetMS == 118_000)
+        #expect(next.original.profile == .activity)
+        #expect(throws: (any Error).self) {
+            _ = try DirectRichResponse.active(nextBody, request: request("read_request", .read), original: first.original)
+        }
+    }
+
+    @Test func activityRejectsUnknownClockBoundMissingFieldAndAlienArtwork() throws {
+        let invalid: [[String: DirectRichWireJSON]] = [
+            ["anchor_id": .string(String(repeating: "a", count: 64))],
+            ["now_playing_deadline_offset_ms": .null],
+            ["contribution_deadline_offset_ms": .integer(120_001)],
+            ["rho_min": .integer(1)],
+            ["artwork_deadline_offsets": .array([.object(["asset_id": .string("alien-asset"), "deadline_offset_ms": .integer(1000)])])]
+        ]
+        for changes in invalid {
+            let (request, changed) = try activity("authorize", .authorize) { $0.merge(changes) { _, new in new } }
+            #expect(throws: (any Error).self) { _ = try DirectRichResponse.active(changed, request: request) }
+        }
+        let (authorize, firstBody) = try activity("authorize", .authorize)
+        let first = try DirectRichResponse.active(firstBody, request: authorize)
+        let (read, shorterPurpose) = try activity("read", .read) { $0["purpose_deadline_offset_ms"] = .integer(28_799_999) }
+        #expect(throws: (any Error).self) { _ = try DirectRichResponse.active(shorterPurpose, request: read, original: first.original) }
+    }
+
+    @Test func activityProfileCannotEnterWidgetOrManagement() throws {
+        var widget = try #require(fixture()["authorize_request"]?.object)
+        widget["surface"] = .string("widget")
+        #expect(throws: (any Error).self) { _ = try DirectRichRequest(operation: .authorize, profile: .activity, fields: widget) }
+        let status = try #require(fixture()["status_request"]?.object)
+        #expect(throws: (any Error).self) { _ = try DirectRichRequest(operation: .status, profile: .activity, fields: status) }
+    }
+
+    @Test func repeatedObservationsKeepEachEarlierOriginalOffset() throws {
+        let (authorize, firstBody) = try activity("authorize", .authorize) {
+            $0["frame_deadline_offset_ms"] = .integer(100_000)
+            $0["contribution_deadline_offset_ms"] = .integer(98_000)
+            $0["now_playing_deadline_offset_ms"] = .integer(99_000)
+        }
+        let first = try DirectRichResponse.active(firstBody, request: authorize)
+        let (read, laterBody) = try activity("read", .read)
+        let later = try DirectRichResponse.active(laterBody, request: read, original: first.original)
+        var pins: [DirectRichResponse.ActivityField: Int64] = [:]
+        func pin(_ field: DirectRichResponse.ActivityField, _ offset: Int64) -> Int64 {
+            let earlier = min(pins[field] ?? offset, offset)
+            pins[field] = earlier
+            return earlier
+        }
+        var initial = try #require(first.activityClock)
+        var repeated = try #require(later.activityClock)
+        initial.retainEarlierOffsets(for: first.frame, pin: pin)
+        repeated.retainEarlierOffsets(for: later.frame, pin: pin)
+        #expect(repeated.frameOffsetMS == 100_000)
+        #expect(repeated.contributionOffsetMS == 98_000)
+        #expect(repeated.nowPlayingOffsetMS == 99_000)
+    }
+
     @Test func fullResearchGraphAndOriginalBoundsSurviveRead() throws {
         let first = try authorization()
         let next = try DirectRichResponse.active(try #require(fixture()["read_response"]).canonicalData(), request: request("read_request", .read), original: first.original)

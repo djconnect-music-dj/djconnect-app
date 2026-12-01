@@ -51,17 +51,20 @@ import Foundation
             }
             var isCurrent: Bool { candidate.isCurrent && receivingContext.isLive }
             var frame: DirectRichFrame? { isCurrent ? candidate.frame : nil }
+            var activityClock: DirectRichResponse.ActivityClock? { isCurrent ? candidate.activityClock : nil }
         }
         private weak var owner: DirectRichReadCustody?
         private let frameID: String
         private let epoch: UUID
         private let attemptCurrent: @MainActor @Sendable () -> Bool
         let readCapture: DJConnectNativeSurfaceClockCapture
+        fileprivate let activityClock: DirectRichResponse.ActivityClock?
         fileprivate init(owner: DirectRichReadCustody, frameID: String,
                          capture: DJConnectNativeSurfaceClockCapture,
+                         activityClock: DirectRichResponse.ActivityClock?,
                          attemptCurrent: @escaping @MainActor @Sendable () -> Bool) {
             self.owner = owner; self.frameID = frameID; epoch = owner.candidateEpoch
-            readCapture = capture; self.attemptCurrent = attemptCurrent
+            readCapture = capture; self.activityClock = activityClock; self.attemptCurrent = attemptCurrent
         }
         var isCurrent: Bool {
             guard let owner else { return false }
@@ -200,6 +203,7 @@ import Foundation
         }, registered: true)
     }
     private var originalContextCache: OriginalPurposeContext?
+    private var activityOffsetPins: [DirectRichResponse.ActivityField: Int64] = [:]
     private var lastReadWasRegistered = false
     private var proxyCancellation: CoreHostWakeProxyCancellation?
     var originalPurposeContext: OriginalPurposeContext? {
@@ -270,12 +274,14 @@ import Foundation
     /// Booleans below are request intentions only. Source permission comes
     /// exclusively from the guarded original Core exchange, never this init.
     init(client: DJConnectClient, sessionID: String, surface: DJConnectPassiveSurface, lockedDisplay: Bool,
+         profile: DirectRichRequest.Profile = .original,
          pairedIsCurrent: @escaping @MainActor @Sendable () -> Bool,
          ownerIsCurrent: @escaping @MainActor @Sendable () -> Bool,
          captureAttempt: @escaping @MainActor @Sendable () -> (@MainActor @Sendable () -> Bool)) throws {
         originalClientIdentity = client.identity
         channel = try DirectRichHTTPSChannel(pairedHTTPSOrigin: client.baseURL)
-        authorization = try Self.intention(identity: client.identity, sessionID: sessionID, surface: surface, locked: lockedDisplay)
+        authorization = try Self.intention(identity: client.identity, sessionID: sessionID, surface: surface, locked: lockedDisplay,
+                                           profile: profile)
         tokenStore = client.tokenStore
         guard let token = try client.tokenStore.loadToken(), !token.isEmpty else { throw DJConnectError.invalidResponse }
         originalPairedToken = token
@@ -319,7 +325,8 @@ import Foundation
                 original = accepted.original; knownPurpose = accepted.original.purposeID
                 knownBounds = (accepted.original.issuedMS, accepted.original.expiresMS)
                 state = .active; try accept(accepted.frame)
-                let candidate = Candidate(owner: self, frameID: accepted.frame.frame_id, capture: capture, attemptCurrent: current)
+                let candidate = Candidate(owner: self, frameID: accepted.frame.frame_id, capture: capture,
+                    activityClock: try pinActivityClock(accepted), attemptCurrent: current)
                 shared.complete(.success(candidate)); return candidate
             } catch {
                 // A possible/lost authorize reply cannot recover credentials,
@@ -362,13 +369,14 @@ import Foundation
         let task = Task { @MainActor [self] in
             do {
                 guard let original else { throw CancellationError() }
-                let request = try DirectRichRequest(operation: .read, originalBody: DirectRichWireJSON.object([
-                    "contract_version": .integer(1), "purpose_id": .string(original.purposeID)]).canonicalData())
+                let request = try DirectRichRequest(operation: .read, profile: original.profile,
+                    fields: ["purpose_id": .string(original.purposeID)])
                 let reply = try await exchange(request, credential: original.readCredential, attemptCurrent: current)
                 let accepted = try DirectRichResponse.active(reply.bytes, request: request, original: original)
                 guard fence.isLive, self.original != nil, originalLocalResourcesAreCurrent, ownerIsCurrent(), pairCurrent(), current() else { throw CancellationError() }
                 try accept(accepted.frame); lastReadWasRegistered = registered; state = .active
-                let candidate = Candidate(owner: self, frameID: accepted.frame.frame_id, capture: capture, attemptCurrent: current)
+                let candidate = Candidate(owner: self, frameID: accepted.frame.frame_id, capture: capture,
+                    activityClock: try pinActivityClock(accepted), attemptCurrent: current)
                 shared.complete(.success(candidate)); return candidate
             } catch {
                 clearFrame()
@@ -471,6 +479,7 @@ import Foundation
 
     func retire(unknown: Bool = false) {
         registeredRead = nil
+        activityOffsetPins.removeAll()
         originalLocalResources?.close() // Terminal; a later read cannot capture a new C0.
         proxyCancellation?.cancelPositive()
         originalContextCache?.retireProxy()
@@ -483,10 +492,9 @@ import Foundation
     private func asset(_ descriptor: DirectRichFrame.Artwork, frameID: String, purpose: String, credential: String,
                        candidate: Candidate, frameFence: LiveFence) async -> Data? {
         do {
-            guard candidate.belongs(to: self), frameFence.isLive else { return nil }
-            let request = try DirectRichRequest(operation: .asset, originalBody: DirectRichWireJSON.object([
-                "contract_version": .integer(1), "purpose_id": .string(purpose), "frame_id": .string(frameID),
-                "asset_id": .string(descriptor.asset_id)]).canonicalData())
+            guard candidate.belongs(to: self), frameFence.isLive, let original, original.purposeID == purpose else { return nil }
+            let request = try DirectRichRequest(operation: .asset, profile: original.profile,
+                fields: ["purpose_id": .string(purpose), "frame_id": .string(frameID), "asset_id": .string(descriptor.asset_id)])
             let fence = fence
             let reply = try await channel.send(request, credential: credential, beforeDispatch: { [self] in
                 guard candidate.belongs(to: self), pairCurrent(), frameFence.isLive else { throw CancellationError() }
@@ -570,12 +578,27 @@ import Foundation
         artworkResult?.complete(.success([:])); artworkResult = nil
         artworkWork?.cancel(); artworkWork = nil; artworkWorkID = nil
     }
-    private static func intention(identity: DJConnectIdentity, sessionID: String, surface: DJConnectPassiveSurface, locked: Bool) throws -> DirectRichRequest {
-        try DirectRichRequest(operation: .authorize, originalBody: DirectRichWireJSON.object([
-            "contract_version": .integer(1), "operation_id": .string(UUID().uuidString.lowercased()),
+
+    private func pinActivityClock(_ response: DirectRichResponse.Active) throws -> DirectRichResponse.ActivityClock? {
+        guard var clock = response.activityClock else { return nil }
+        try clock.retainEarlierOffsets(for: response.frame) { field, offset in
+            if let previous = activityOffsetPins[field] {
+                let earlier = min(previous, offset)
+                activityOffsetPins[field] = earlier
+                return earlier
+            }
+            guard activityOffsetPins.count < 10_000 else { throw DJConnectError.invalidResponse }
+            activityOffsetPins[field] = offset
+            return offset
+        }
+        return clock
+    }
+    private static func intention(identity: DJConnectIdentity, sessionID: String, surface: DJConnectPassiveSurface, locked: Bool,
+                                  profile: DirectRichRequest.Profile) throws -> DirectRichRequest {
+        try DirectRichRequest(operation: .authorize, profile: profile, fields: ["operation_id": .string(UUID().uuidString.lowercased()),
             "device_id": .string(identity.deviceID), "client_type": .string(identity.clientType.rawValue),
             "session_id": .string(sessionID), "surface": .string(surface.rawValue),
-            "enabled": .bool(true), "os_snapshot_cache": .bool(true), "locked_display": .bool(locked)]).canonicalData())
+            "enabled": .bool(true), "os_snapshot_cache": .bool(true), "locked_display": .bool(locked)])
     }
 }
 
