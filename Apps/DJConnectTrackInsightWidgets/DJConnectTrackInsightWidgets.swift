@@ -284,6 +284,12 @@ struct DJConnectSessionWidgetPushHandler: WidgetPushHandler {
         case "production": return .production
         default: return nil
         }
+        #elseif os(iOS)
+        switch DJConnectPushEnvironment.internalSigningEnvironment {
+        case "development": return .sandbox
+        case "production": return .production
+        default: return nil
+        }
         #else
         return nil
         #endif
