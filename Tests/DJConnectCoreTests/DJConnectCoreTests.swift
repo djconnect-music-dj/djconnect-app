@@ -13509,6 +13509,8 @@ func gamesKeepRoundSpritesAndMapTouchesIntoCenteredBoard(_ size: CGSize) {
     #expect(resigning.contains("Print :aps-environment"))
     #expect(resigning.contains("Add :DJConnectInternalAPNSEnvironment string"))
     #expect(resigning.contains("Print :DJConnectInternalAPNSEnvironment"))
+    let signedTargets = "dev.djconnect.ios|dev.djconnect.ios.track-insight-widget|dev.djconnect.ios.watch|dev.djconnect.ios.watch.complications)"
+    #expect(resigning.components(separatedBy: signedTargets).count == 3)
     #expect(deployment.contains("Verified approved artifact checksum."))
     #expect(deployment.contains("Signed standalone iPad bundle."))
     #expect(smoke.contains("--json-output ipad-apps.json"))

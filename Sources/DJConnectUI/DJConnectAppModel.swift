@@ -14029,6 +14029,20 @@ public final class DJConnectAppModel: ObservableObject {
         default: return nil
         }
     }()
+    #elseif os(iOS)
+    private static let embeddedIOSWidgetPushEnvironment: DJConnectPushEnvironment? = {
+        guard Bundle.main.bundleIdentifier == "dev.djconnect.ios",
+              let plugins = Bundle.main.builtInPlugInsURL,
+              let widget = Bundle(url: plugins.appendingPathComponent("DJConnectWidget.appex")),
+              widget.bundleIdentifier == "dev.djconnect.ios.track-insight-widget",
+              let signedValue = widget.object(forInfoDictionaryKey: "DJConnectInternalAPNSEnvironment") as? String,
+              signedValue == DJConnectPushEnvironment.internalSigningEnvironment else { return nil }
+        switch signedValue {
+        case "development": return .sandbox
+        case "production": return .production
+        default: return nil
+        }
+    }()
     #endif
     #endif
 
@@ -14132,6 +14146,9 @@ public final class DJConnectAppModel: ObservableObject {
                                 .environment(matching: bytes, extensionBundleID: token.extensionBundleID)
                             #if os(macOS) && canImport(Security)
                             let signedEnvironment = callbackEnvironment ?? Self.embeddedMacWidgetPushEnvironment
+                            #elseif os(iOS)
+                            let embedded = Self.embeddedIOSWidgetPushEnvironment
+                            let signedEnvironment = callbackEnvironment == nil || callbackEnvironment == embedded ? embedded : nil
                             #else
                             let signedEnvironment = callbackEnvironment
                             #endif
