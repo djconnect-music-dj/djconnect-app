@@ -12,7 +12,7 @@ private func hybridContext(install: String = "test-install") -> HybridObject {
      "operation_lifetime_ms": .int(300_000), "requires_authenticated_tls": .bool(true),
      "http_operations": .array(["command", "ask_dj/message", "track_insight", "session/start", "session/end", "session/mood", "session/presence"].map(DJConnectJSONValue.string)),
      "action_operations": .array(["command", "ask_dj/message", "track_insight", "session/mood", "session/presence"].map(DJConnectJSONValue.string)),
-     "read_operations": .array(["session/active", "profile/settings", "profile/settings/operation"].map(DJConnectJSONValue.string))]
+     "read_operations": .array(["session/active", "session/forecast", "session/broadcast/recover", "profile/settings", "profile/settings/operation"].map(DJConnectJSONValue.string))]
 }
 private func hybridReceipt(_ request: HybridObject, available: Bool, phase: String = "confirmed") -> HybridObject {
     ["contract_version": .int(1), "operation_id": request["operation_id"]!, "operation_epoch": request["operation_epoch"]!,
@@ -128,7 +128,11 @@ private actor HybridTestSocket: DJConnectHybridSocket {
             try enqueue(["type": .string("auth_invalid"), "code": .string("transport_security_required")]); return
         }
         func result(_ id: DJConnectJSONValue, connection: String = "connection-A") -> HybridObject {
-            ["type": .string("result"), "connection_id": .string(connection), "id": id, "status": .int(200),
+            if body["operation"] == .string("session/broadcast/recover") {
+                return ["type": .string("result"), "connection_id": .string(connection), "id": id, "status": .int(200),
+                        "result": .object(["success": .bool(true), "session_id": .string("session-A"), "recovery": .string("replayed")])]
+            }
+            return ["type": .string("result"), "connection_id": .string(connection), "id": id, "status": .int(200),
              "result": .object(["request": id])]
         }
         if mode == .immediateResult { try enqueue(result(body["id"]!)) }
@@ -183,6 +187,25 @@ func hybridSessionMoodUsesPairedWSSOnlyWhenSettingsUpdateIsAdvertised(advertised
         #expect(result == nil)
         #expect(frames.count == 1)
     }
+}
+
+@Test(.isolatedClientResources)
+func hybridForecastAndRecoveryKeepSessionAndCursorOnPairedWebSocket() async throws {
+    let socket = HybridTestSocket(.immediateResult)
+    let wire = HybridTestWire(socket: socket)
+    let origin = try #require(URL(string: "https://ha-dev.djconnect.dev"))
+    let transport = DJConnectHybridTransport(localURL: nil, remoteURL: origin, expectedInstallID: "test-install",
+        identity: hybridIdentity(), tokenStore: DJConnectInMemoryTokenStore(token: "paired-test-token"), wire: wire)
+    let forecast = try await transport.sessionForecastOnSocket(sessionID: "session-A", legacyOrigin: origin)
+    #expect(forecast?.1 == 200)
+    let recovery = try await transport.broadcastRecovery(sessionID: "session-A", cursor: "original-cursor")
+    #expect(recovery.sessionID == "session-A")
+    let frames = await socket.messages()
+    #expect(frames.map { $0["type"] } == Array(repeating: .string("djconnect/read"), count: 2))
+    #expect(frames.map { $0["operation"] } == [.string("session/forecast"), .string("session/broadcast/recover")])
+    #expect(frames.map { $0["payload"]?.hybridObject?["session_id"] } == [.string("session-A"), .string("session-A")])
+    #expect(frames.last?["payload"]?.hybridObject?["recovery_cursor"] == .string("original-cursor"))
+    #expect(await wire.recorded().map { $0.url?.path } == ["/api/djconnect/v1/transport/context"])
 }
 
 @Test(.isolatedClientResources) func hybridUUIDV7RetainsCreationTimeAndMakesDistinctIntents() {

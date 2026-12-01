@@ -1190,8 +1190,20 @@ public final class DJConnectClient: Sendable {
     }
 
     public func sessionForecast(sessionID: String) async throws -> DJConnectSessionForecast {
-        let response: DJConnectSessionForecastResponse = try await decodedResponse(
-            for: sessionForecastRequest(sessionID: sessionID), using: sessionProjectionSession)
+        let request = try sessionForecastRequest(sessionID: sessionID)
+        let response: DJConnectSessionForecastResponse
+        do {
+            if let hybridTransport,
+               let (data, status) = try await hybridTransport.sessionForecastOnSocket(sessionID: sessionID, legacyOrigin: baseURL) {
+                if let error = classify(statusCode: status, body: data) { throw error }
+                response = try decoder.decode(DJConnectSessionForecastResponse.self, from: data)
+            } else {
+                response = try await decodedResponse(for: request, using: sessionProjectionSession)
+            }
+        } catch DJConnectHybridTransportError.authority(let code) {
+            if ["unauthorized", "pairing_revoked"].contains(code) { throw DJConnectError.authStale(statusCode: 401, message: code) }
+            throw DJConnectError.profile(code: .profileAccessDenied, statusCode: 403, message: code)
+        }
         guard response.success, response.contract_version == 1, response.session_id == sessionID,
               response.forecast.session_id == sessionID, response.forecast.structurallyValid else {
             throw DJConnectError.invalidResponse

@@ -273,11 +273,16 @@ public actor DJConnectHybridTransport {
     public func broadcastRecovery(sessionID: String, cursor: String) async throws -> DJConnectBroadcastRecovery {
         guard !sessionID.isEmpty, !cursor.isEmpty else { throw DJConnectHybridTransportError.invalidFrame }
         let epoch = generation, route = try await readyRoute()
-        let request = try protectedRequest(route.url, path: "/api/djconnect/v1/session/broadcast/recovery",
-            body: ["contract_version": .int(1), "session_id": .string(sessionID), "recovery_cursor": .string(cursor)])
-        let (data, status) = try await wire.http(request)
-        let raw = try JSONDecoder().decode(HybridObject.self, from: data)
-        try checkAuthority(raw, status: status)
+        let payload: HybridObject = ["contract_version": .int(1), "session_id": .string(sessionID),
+                                     "recovery_cursor": .string(cursor)]
+        let data: Data, status: Int
+        if let result = try await pairedProjectionOnSocket("session/broadcast/recover", payload: payload, route: route, epoch: epoch) {
+            (data, status) = result
+        } else {
+            let request = try protectedRequest(route.url, path: "/api/djconnect/v1/session/broadcast/recovery", body: payload)
+            (data, status) = try await wire.http(request)
+            try checkAuthority(try JSONDecoder().decode(HybridObject.self, from: data), status: status)
+        }
         guard epoch == generation, foreground, status == 200 else { throw DJConnectHybridTransportError.unavailable }
         let recovery = try JSONDecoder().decode(DJConnectBroadcastRecovery.self, from: data)
         guard recovery.success, recovery.sessionID == sessionID,
@@ -361,7 +366,7 @@ public actor DJConnectHybridTransport {
                   let command = body["command"]?.hybridString,
                   ["set_output", "play", "play_uris", "pause", "next", "previous", "set_volume", "volume_delta", "save_current_track", "set_current_track_favorite", "toggle_current_track_favorite", "set_shuffle", "set_repeat", "seek_relative", "ask_dj_play_recommendation", "ask_dj_play_recommendation_on_output", "ask_dj_play_request_on_output", "ask_dj_followup_response", "ask_dj_message"].contains(command) else { return nil }
         }
-        return ["command", "ask_dj/message", "track_insight", "session/start", "session/end", "session/mood", "session/presence", "session/speech/play"].contains(name) ? name : nil
+        return ["command", "ask_dj/message", "track_insight", "session/start", "session/end", "session/mood", "session/presence", "session/persona", "session/speech/play"].contains(name) ? name : nil
     }
     public static func isActiveRead(_ request: URLRequest) -> Bool {
         request.httpMethod == "GET" && request.url?.path.hasSuffix("/api/djconnect/v1/session/active") == true
@@ -622,6 +627,34 @@ public actor DJConnectHybridTransport {
         }
     }
 
+    func sessionForecastOnSocket(sessionID: String, legacyOrigin: URL) async throws -> (Data, Int)? {
+        let epoch = generation
+        let selected: Route
+        do {
+            selected = try await readyRoute()
+        } catch DJConnectHybridTransportError.unavailable {
+            try await checkOperationOwner(epoch: epoch, isCurrent: nil)
+            if let observed = legacyContextAbsent[legacyOrigin], timing.now() - observed < 60 { return nil }
+            throw DJConnectHybridTransportError.unavailable
+        }
+        return try await pairedProjectionOnSocket("session/forecast",
+            payload: ["contract_version": .int(1), "session_id": .string(sessionID)], route: selected, epoch: epoch)
+    }
+
+    private func pairedProjectionOnSocket(_ operation: String, payload: HybridObject, route: Route,
+                                          epoch: UUID) async throws -> (Data, Int)? {
+        try await checkOperationOwner(epoch: epoch, isCurrent: nil)
+        guard canUseActions(route), route.context["read_operations"]?.hybridStrings.contains(operation) == true else { return nil }
+        let body: HybridObject = ["operation": .string(operation), "payload": .object(payload)]
+        if let result = try await readOnSocket(route: route, epoch: epoch, body: body, isCurrent: { true }) {
+            diagnostics.websocketConnected = true
+            report?(diagnostics)
+            return result
+        }
+        try await checkOperationOwner(epoch: epoch, isCurrent: nil)
+        return nil
+    }
+
     public func performPersonaReaction(_ operation: DJConnectPersonaReactionOperation, payload: Data,
                                       onOperationID: (@Sendable (String) -> Void)? = nil) async throws -> (Data, Int) {
         guard payload.count <= 60_000 else { throw DJConnectHybridTransportError.capacity }
@@ -642,7 +675,7 @@ public actor DJConnectHybridTransport {
         guard capability.admits(client: identity.clientType) else { throw DJConnectHybridTransportError.unavailable }
         let object = try JSONDecoder().decode(HybridObject.self, from: payload)
         let body: HybridObject = ["contract_version": .int(1), "operation": .string(operation.rawValue), "payload": .object(object)]
-        if canUseActions(route), let result = try await readAskDJMomentsOnSocket(route: route, epoch: epoch,
+        if canUseActions(route), let result = try await readOnSocket(route: route, epoch: epoch,
             body: body, isCurrent: isCurrent) {
             return (result.0, result.1, capability)
         }
@@ -654,7 +687,7 @@ public actor DJConnectHybridTransport {
         return (result.0, result.1, capability)
     }
 
-    private func readAskDJMomentsOnSocket(route: Route, epoch: UUID, body: HybridObject,
+    private func readOnSocket(route: Route, epoch: UUID, body: HybridObject,
                                          isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> (Data, Int)? {
         do {
             let socket = try await connection(route)
