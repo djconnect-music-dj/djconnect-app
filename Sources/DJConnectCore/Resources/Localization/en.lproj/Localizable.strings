@@ -1809,6 +1809,7 @@
 "ui.music_origin.interpolation.related_to_current" = "was interpolated by";
 "ui.music_origin.cover.current_to_related" = "covers";
 "ui.music_origin.cover.related_to_current" = "was covered by";
+"ui.music_origin.cover.related_version" = "Related cover or original";
 "ui.music_origin.remake.current_to_related" = "remakes";
 "ui.music_origin.remake.related_to_current" = "was remade by";
 "ui.music_origin.remix.current_to_related" = "remixes";
@@ -1822,7 +1823,7 @@
 "ui.music_origin.influence.current_to_related" = "may draw influence from";
 "ui.music_origin.influence.related_to_current" = "influenced";
 "ui.music_origin.discover" = "Explore the original";
-"ui.music_origin.discover_question" = "What can you tell me about %@?";
+"ui.music_origin.discover_question" = "Tell me about the original recording";
 
 // Music Canvas v1
 "ui.canvas.open" = "Show music as art";
@@ -1830,7 +1831,7 @@
 "ui.canvas.enabled" = "Show on screens";
 "ui.canvas.choose_screens" = "Choose your screens";
 "ui.canvas.screens" = "Screens";
-"ui.canvas.no_screens" = "No compatible screens found yet.";
+"ui.canvas.no_screens" = "No Music Canvas-compatible devices found.";
 "ui.canvas.provider_required" = "Choose an image generator in Home Assistant to create artwork.";
 "ui.canvas.provider.billing" = "The image generator can’t create artwork. Check that the API account and billing are active with your image provider. Then try Refresh artwork.";
 "ui.canvas.provider.unavailable" = "The image generator couldn’t create artwork. Check the image generator configured in Home Assistant, then try Refresh artwork.";

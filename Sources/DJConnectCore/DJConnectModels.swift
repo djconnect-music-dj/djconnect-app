@@ -586,7 +586,7 @@ public enum DJConnectPairingURLPolicy {
         if scheme == "http", isPlausibleLocalHomeAssistantHost(host) {
             return true
         }
-        return scheme == "https" && isWhitelistedDevelopmentTunnelHost(host)
+        return isWhitelistedDevelopmentTunnelURL(url)
     }
 
     public static func isRemotePairingURL(_ url: URL) -> Bool {
@@ -594,14 +594,8 @@ public enum DJConnectPairingURLPolicy {
     }
 
     public static func isWhitelistedDevelopmentTunnelURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else {
-            return false
-        }
-        return scheme == "https" && isWhitelistedDevelopmentTunnelHost(host)
-    }
-
-    private static func isWhitelistedDevelopmentTunnelHost(_ host: String) -> Bool {
-        host.hasSuffix(".ngrok-free.dev")
+        isRemotePairingURL(url) && (url.port == nil || url.port == 443)
+            && url.host?.lowercased() == "ha-dev.djconnect.dev"
     }
 
     private static func isPlausibleLocalHomeAssistantHost(_ host: String) -> Bool {

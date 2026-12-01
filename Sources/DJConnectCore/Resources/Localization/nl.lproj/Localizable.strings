@@ -1809,6 +1809,7 @@
 "ui.music_origin.interpolation.related_to_current" = "wordt geïnterpoleerd door";
 "ui.music_origin.cover.current_to_related" = "is een cover van";
 "ui.music_origin.cover.related_to_current" = "kreeg een cover door";
+"ui.music_origin.cover.related_version" = "Verwante cover of origineel";
 "ui.music_origin.remake.current_to_related" = "is een remake van";
 "ui.music_origin.remake.related_to_current" = "kreeg een remake door";
 "ui.music_origin.remix.current_to_related" = "is een remix van";
@@ -1822,7 +1823,7 @@
 "ui.music_origin.influence.current_to_related" = "is beïnvloed door";
 "ui.music_origin.influence.related_to_current" = "beïnvloedde";
 "ui.music_origin.discover" = "Ontdek het origineel";
-"ui.music_origin.discover_question" = "Wat kun je vertellen over %@?";
+"ui.music_origin.discover_question" = "Vertel me over de originele opname";
 
 // Music Canvas v1
 "ui.canvas.open" = "Muziek als kunst tonen";
@@ -1830,7 +1831,7 @@
 "ui.canvas.enabled" = "Toon op schermen";
 "ui.canvas.choose_screens" = "Kies je schermen";
 "ui.canvas.screens" = "Schermen";
-"ui.canvas.no_screens" = "Er zijn nog geen geschikte schermen gevonden.";
+"ui.canvas.no_screens" = "Geen Music Canvas ondersteunde apparaten gevonden.";
 "ui.canvas.provider_required" = "Stel in Home Assistant een beeldgenerator in om kunst te maken.";
 "ui.canvas.provider.billing" = "De beeldgenerator kan geen kunst maken. Controleer of het API-account en de facturering actief zijn bij je beeldprovider. Probeer daarna Kunstwerk vernieuwen.";
 "ui.canvas.provider.unavailable" = "De beeldgenerator kon geen kunst maken. Controleer de ingestelde beeldgenerator in Home Assistant en probeer Kunstwerk vernieuwen.";

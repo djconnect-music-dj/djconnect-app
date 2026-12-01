@@ -10017,7 +10017,7 @@ private struct VibeCastDestinationPicker: View {
         default: break
         }
         if !model.legacyCastDevices.isEmpty { return nil }
-        return "ui.vibecast.destinations.scanning"
+        return "ui.vibecast.destinations.empty"
         #else
         if castTarget != nil { return "ui.vibecast.cast.connecting" }
         if castFailed { return "ui.vibecast.cast.failed" }

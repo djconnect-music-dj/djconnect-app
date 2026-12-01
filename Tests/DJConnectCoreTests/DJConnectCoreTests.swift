@@ -1014,7 +1014,7 @@ private func makePairedMusicDNAModel(
     defaults.removePersistentDomain(forName: suiteName)
     let model = DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(), startBackgroundTasks: false)
     model.language = "nl"
-    model.homeAssistantURL = "https://victory-curvy-refold.ngrok-free.dev"
+    model.homeAssistantURL = "https://ha-dev.djconnect.dev"
     model.pairingToken = "503901"
 
     model.applyPairingWait(
@@ -1026,7 +1026,7 @@ private func makePairedMusicDNAModel(
         pairingToken: "503901"
     )
 
-    #expect(model.homeAssistantURL == "https://victory-curvy-refold.ngrok-free.dev")
+    #expect(model.homeAssistantURL == "https://ha-dev.djconnect.dev")
     #expect(model.pairingToken == "503901")
     #expect(model.isPairing == false)
     #expect(model.pairingStatus == .unpaired)
@@ -8863,16 +8863,16 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
     #expect(payload.pairPath == "/api/djconnect/pair")
 }
 
-@Test(.isolatedClientResources) func pairingURLPolicyAllowsNgrokFreeDevelopmentTunnel() throws {
-    let url = try #require(URL(string: "https://victory-curvy-refold.ngrok-free.dev"))
-    let pairingLink = try #require(URL(string: "djconnect://pair?ha_url=https%3A%2F%2Fvictory-curvy-refold.ngrok-free.dev&pair_code=123456&client_type=ios&pair_path=%2Fapi%2Fdjconnect%2Fv1%2Fpair"))
+@Test(.isolatedClientResources) func pairingURLPolicyAllowsCloudflareDevelopmentTunnel() throws {
+    let url = try #require(URL(string: "https://ha-dev.djconnect.dev"))
+    let pairingLink = try #require(URL(string: "djconnect://pair?ha_url=https%3A%2F%2Fha-dev.djconnect.dev&pair_code=123456&client_type=ios&pair_path=%2Fapi%2Fdjconnect%2Fv1%2Fpair"))
 
     #expect(DJConnectPairingURLPolicy.isAllowedPairingURL(url))
     #expect(DJConnectPairingURLPolicy.isWhitelistedDevelopmentTunnelURL(url))
 
     let payload = try DJConnectPairingDeepLink.parse(pairingLink, expectedClientType: .ios)
 
-    #expect(payload.homeAssistantURL == "https://victory-curvy-refold.ngrok-free.dev")
+    #expect(payload.homeAssistantURL == "https://ha-dev.djconnect.dev")
     #expect(payload.pairCode == "123456")
 }
 
@@ -13509,6 +13509,8 @@ func gamesKeepRoundSpritesAndMapTouchesIntoCenteredBoard(_ size: CGSize) {
     #expect(resigning.contains("Print :aps-environment"))
     #expect(resigning.contains("Add :DJConnectInternalAPNSEnvironment string"))
     #expect(resigning.contains("Print :DJConnectInternalAPNSEnvironment"))
+    let signedTargets = "dev.djconnect.ios|dev.djconnect.ios.track-insight-widget|dev.djconnect.ios.watch|dev.djconnect.ios.watch.complications)"
+    #expect(resigning.components(separatedBy: signedTargets).count == 3)
     #expect(deployment.contains("Verified approved artifact checksum."))
     #expect(deployment.contains("Signed standalone iPad bundle."))
     #expect(smoke.contains("--json-output ipad-apps.json"))

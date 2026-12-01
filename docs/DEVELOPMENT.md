@@ -100,7 +100,7 @@ the app resumes. The Home Assistant account needs permission to run the
 DJConnect setup flow, or an administrator can open it and supply the code.
 
 macOS pairing uses the local Home Assistant address. The existing
-`https://*.ngrok-free.dev` development exception is also supported.
+`https://ha-dev.djconnect.dev` development exception is also supported.
 
 If Home Assistant returns `error:"client_type_mismatch"` during pairing, the
 client keeps the entered URL and 6-digit code, stops the current attempt, and
@@ -287,6 +287,11 @@ own original log and exit code; all checks in a phase finish and any failure
 fails the phase. Native coverage follows successful normal main CI in its own
 build/result directory. These software checks do not establish signing,
 installation, backend/provider operation or physical-device acceptance.
+
+Apple clients prefer the authenticated paired WebSocket for operations supported
+by Core at `https://ha-dev.djconnect.dev`. Watch requests use the same Cloudflare
+route through the iPhone companion with the Watch's own pairing credentials.
+Pairing, transport negotiation and HTTP-only endpoints use HTTPS.
 
 Autonomous WebSocket contract e2e:
 

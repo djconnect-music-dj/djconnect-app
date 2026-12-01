@@ -56,7 +56,8 @@ def validate(write=False):
     watch = (ROOT / 'Apps/DJConnectWatch/DJConnectWatchRootView.swift').read_text()
     assert 'localized(key: "brand.tagline")' in launch
     assert 'DJConnectLaunchBanner()' in root
-    assert 'watchLocalizedKey(model.language, "brand.tagline")' in watch
+    assert 'Text(watchLocalizedKey(language, "brand.tagline"))' in watch
+    assert 'DJConnectWatchBrandCard(language: model.language)' in watch
     # Layout/font sizing is covered by the native brand presentation tests.
     # This check owns the shared localized sentence, not an obsolete font style.
     assert re.search(r'private func tagline\(size: CGFloat\).*?Text\(subtitle\)', launch, re.S), 'shared tagline renderer missing'

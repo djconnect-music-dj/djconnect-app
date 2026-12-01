@@ -115,7 +115,7 @@ The iOS app rejects QR/deep-link payloads unless `ha_url` has valid URL syntax,
 `pair_code` is exactly six digits, `client_type` is `ios`, and `pair_path` is
 `/api/djconnect/v1/pair`. Normal pairing should use a local `http` Home Assistant
 URL such as `http://homeassistant.local:8123` or a LAN IP address. For local
-development only, `https://*.ngrok-free.dev` is whitelisted so a developer can
+development only, `https://ha-dev.djconnect.dev` is whitelisted so a developer can
 pair against a tunneled Home Assistant dev instance. Other remote HTTPS URLs,
 including Nabu Casa URLs, are not valid for first pairing.
 

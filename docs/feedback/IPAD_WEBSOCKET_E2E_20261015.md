@@ -10,10 +10,10 @@ acceptance. No transport settings, TLS trust, pairing or server state were chang
 - Existing device log confirms build40068. Screenshot shows the real current
   Session, current album and published DJ contributions behind a crash prompt.
 - Sanitized route readback: HomeAssistantURL, HALocalURL and HARemoteURL all point
-  to https://victory-curvy-refold.ngrok-free.dev. The old persisted connection-mode
+  to the previous external hostname. The old persisted connection-mode
   label says local; the current toolbar globe is consistent with Hybrid remote.
 - The coordinator requires qualified local HTTPS for paired action WSS. Its
-  local-host predicate rejects the ngrok hostname. Therefore actions on this
+  local-host predicate rejects the HTTPS tunnel hostname. Therefore actions on this
   configuration use external HTTPS, not the local action WSS route. A local and
   remote settings slot containing the same public origin does not prove LAN WSS.
 - Broadcast WSS is a separate contract and may operate externally. Visible fresh

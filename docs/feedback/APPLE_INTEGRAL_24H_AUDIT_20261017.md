@@ -28,7 +28,7 @@ geïmplementeerd of als afgerond tellen omdat deze API al in het project voorkom
 - Verbinding/URL/WebSocket: Apple status-URL-sync en ATS-correctie aanwezig. Verse
   no-token LAN-preflight op HA-dev geeft nog426 transport_security_required;
   directe lokale ingress-kwalificatie ontbreekt. Werkelijke Wi-Fi→lokaalWS en
-  mobiel→externHTTPS/ngrok plus resume/reconnect zijn nog niet als complete
+  mobiel→externHTTPS-tunnel plus resume/reconnect zijn nog niet als complete
   fysieke routewisselmatrix opgeleverd. iPad UI-automatisering werd geblokkeerd
   vóór producttest; gebruiker was afwezig. Geen verzoek om dezelfde goedkeuring.
 - HA-dev: geïnstalleerde session_speech.py verschilt op dit auditmoment nog van

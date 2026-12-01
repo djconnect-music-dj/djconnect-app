@@ -628,7 +628,7 @@ unpaired; no token restoration, re-pair, Core source mutation or HA restart here
 
 ## Physical iPad WSS E2E request — preflight only
 
-Fresh route readback shows all three configured URLs use the public ngrok origin.
+Fresh route readback shows all three configured URLs use the public HTTPS tunnel origin.
 The installed Hybrid implementation therefore uses external HTTPS for actions;
 local action WSS is not admitted for this hostname. Screenshot/log access works,
 but CUA initialization fails and one fresh physical XCTest attempt timed out

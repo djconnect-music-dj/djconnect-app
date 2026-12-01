@@ -1464,8 +1464,8 @@ struct SessionTimelineScreen: View {
                 isSelectedMatch: selectedMatchID == entry.id || initialAnchor == entry.id,
                 selected: history.selectedEntry == entry.reference,
                 contributionQuestion: [.djMoment, .playbackObserved, .conversationDJ].contains(entry.kind) ? history.contributionQuestion : nil,
-                contributionAction: {
-                    guard history.exploreContribution(entry, expectedEpoch: actionEpoch) else { return }
+                contributionAction: { discoversOriginal in
+                    guard history.exploreContribution(entry, expectedEpoch: actionEpoch, discoversOriginal: discoversOriginal) else { return }
                     DJConnectHaptics.selection()
                     if activeSession == nil {
                         history.openTarget = nil
@@ -1496,8 +1496,8 @@ struct SessionTimelineScreen: View {
             }
             MomentCard(moment: moment, kind: text("ui.session.moment.dj_bulletin"),
                 presentation: presentation, language: model.language, artworkModel: model, speech: speech,
-                contributionQuestion: history.contributionQuestion, contributionAction: {
-                    guard history.exploreContribution(moment, expectedEpoch: actionEpoch) else { return }
+                contributionQuestion: history.contributionQuestion, contributionAction: { discoversOriginal in
+                    guard history.exploreContribution(moment, expectedEpoch: actionEpoch, discoversOriginal: discoversOriginal) else { return }
                     DJConnectHaptics.selection()
                     if let question = model.askDJMessages.last(where: { $0.role == .user }) {
                         submittedQuestion = SessionSubmittedQuestion(sessionID: sessionID, localID: question.id, clientID: question.clientMessageID)
@@ -1853,7 +1853,7 @@ struct SessionEntryView: View, Equatable {
     var isSelectedMatch = false
     var selected = false
     var contributionQuestion: String? = nil
-    var contributionAction: (() -> Void)? = nil
+    var contributionAction: ((Bool) -> Void)? = nil
     var horizontalInset: CGFloat = 4
     var askAction: () -> Void = {}
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1902,7 +1902,7 @@ struct SessionEntryView: View, Equatable {
                         allowsConversationMenu: opensActiveComposer, allowsSessionPlaybackActions: allowsPlaybackActions,
                         serverHighlights: highlights, contextQuestionAction: askAction,
                         contextQuestionSelected: selected, contextQuestionID: "ask-entry-" + entry.id,
-                        contributionQuestion: contributionQuestion, contributionAction: contributionAction,
+                        contributionQuestion: contributionQuestion, contributionAction: contributionAction.map { action in { action(false) } },
                         sharedSpeechActions: artworkModel.map { model in
                             { AnyView(SharedDJSpeechActions(model: model, speech: entry.sessionSpeech, acceptedText: entry.text ?? "", retainedEntry: entry)) }
                         })
@@ -1915,20 +1915,23 @@ struct SessionEntryView: View, Equatable {
                             } detail: {
                                 VStack(alignment: .leading, spacing: 10) {
                                     MusicOriginContentView(origin: origin, title: entry.title ?? "", story: entry.text ?? "", language: language,
-                                        discover: opensActiveComposer ? artworkModel.map { model in
-                                            { discoverMusicOrigin(origin, sessionID: entry.sessionID, model: model, begin: askAction) }
-                                        } : nil)
+                                        discover: contributionQuestion.flatMap { _ in contributionAction.map { action in { action(true) } } })
                                     if horizontalContribution { entryMetadata(alignedWithText: true) }
                                 }
                             }
-                            Button(DJConnectLocalization.localized(key: "ui.live_impression.ask", language: language), action: askAction).frame(minHeight: 44)
+                            if contributionQuestion != nil, let contributionAction {
+                                Button(text("ui.live_impression.ask")) { contributionAction(false) }
+                                    .buttonStyle(DJConnectButtonStyle(emphasis: .secondary))
+                            }
                         } else if entry.momentType == "live_impression", let impression = entry.liveImpression,
                            impression.isValid, let model = artworkModel {
                             LiveImpressionContentView(impression: impression, title: entry.title ?? "",
                                 lead: entry.summary ?? "", story: entry.text ?? "", language: language,
                                 sessionID: entry.sessionID, target: .entry(entry.id), model: model)
-                            Button(DJConnectLocalization.localized(key: "ui.live_impression.ask", language: language), action: askAction)
-                                .frame(minHeight: 44)
+                            if contributionQuestion != nil, let contributionAction {
+                                Button(text("ui.live_impression.ask")) { contributionAction(false) }
+                                    .buttonStyle(DJConnectButtonStyle(emphasis: .secondary))
+                            }
                         } else if horizontalPlayback || horizontalContribution {
                             SessionContributionColumns(horizontal: true) {
                                 entryArtwork
@@ -2046,7 +2049,7 @@ struct SessionEntryView: View, Equatable {
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     SessionHighlightedText(text: entry.text ?? "", highlights: highlights).font(.title3)
-                        .modifier(ContributionContentAction(question: contributionQuestion, action: contributionAction))
+                        .modifier(ContributionContentAction(question: contributionQuestion, action: contributionAction.map { action in { action(false) } }))
                     if metadataBesideAvatar { entryMetadata(alignedWithText: true) }
                 }
             }
@@ -2090,7 +2093,7 @@ struct SessionEntryView: View, Equatable {
     }
     private func playbackField(_ value: String) -> some View {
         SessionHighlightedText(text: value, highlights: SessionPlaybackHighlights.project(highlights, source: entry.text ?? "", field: value))
-            .modifier(ContributionContentAction(question: contributionQuestion, action: contributionAction))
+            .modifier(ContributionContentAction(question: contributionQuestion, action: contributionAction.map { action in { action(false) } }))
     }
     private var spotifyFooterURL: URL? {
         if let media = entry.sessionMedia,
@@ -2129,7 +2132,7 @@ struct SessionEntryView: View, Equatable {
         guard let source = sourceAttributions.first(where: { [$0["url"], $0["url_previous"], $0["revision_url"]].contains(url.absoluteString) }) else {
             return url.host ?? ""
         }
-        let license = source["license"] == "Spotify metadata display" ? nil : source["license"]
+        let license = SessionSourceLinks.displayLicense(source["license"])
         let label = [source["provider"], license].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         return label
     }
@@ -2138,6 +2141,13 @@ struct SessionEntryView: View, Equatable {
 /// A supplied revision is the precise version of its canonical source, not a
 /// second citation. Keep distinct articles and previous sources independently.
 enum SessionSourceLinks {
+    static func displayLicense(_ license: String?) -> String? {
+        switch license {
+        case "Spotify metadata display", "public_page_short_reference": nil
+        default: license
+        }
+    }
+
     static func isSpotify(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased()) && url.host?.lowercased() == "open.spotify.com"
     }

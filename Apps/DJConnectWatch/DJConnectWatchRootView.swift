@@ -1745,6 +1745,29 @@ private struct DJConnectWatchAskDJNotificationPermissionView: View {
     }
 }
 
+private struct DJConnectWatchBrandCard: View {
+    let language: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            DJConnectWatchGlassBrandIcon(size: 44)
+
+            Text("DJConnect")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(.white)
+
+            Text(watchLocalizedKey(language, "brand.tagline"))
+                .fixedSize(horizontal: false, vertical: true)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.68))
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(watchListItemPadding)
+        .background(DJConnectWatchPanel(cornerRadius: 12))
+    }
+}
+
 private struct DJConnectWatchAboutView: View {
     @EnvironmentObject private var model: DJConnectWatchModel
 
@@ -1757,22 +1780,7 @@ private struct DJConnectWatchAboutView: View {
             DJConnectWatchCanvas()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    VStack(spacing: 10) {
-                        DJConnectWatchGlassBrandIcon(size: 44)
-
-                        Text("DJConnect")
-                            .font(.headline.weight(.bold))
-                            .foregroundStyle(.white)
-
-                        Text(watchLocalizedKey(model.language, "brand.tagline"))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.68))
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(watchListItemPadding)
-                    .background(DJConnectWatchPanel(cornerRadius: 12))
+                    DJConnectWatchBrandCard(language: model.language)
 
                     DJConnectWatchSettingsSection(title: "App") {
                         aboutRow(watchLocalizedKey(model.language, "watch.version"), appVersion)
@@ -1974,6 +1982,8 @@ private struct DJConnectWatchLegalView: View {
             DJConnectWatchCanvas()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    DJConnectWatchBrandCard(language: model.language)
+
                     DJConnectWatchLegalSection(title: watchLocalizedKey(model.language, "watch.legal")) {
                         Text(watchLocalizedKey(model.language, "watch.djconnect.is.not.affiliated.with.endorsed.by.or"))
                         Text(watchLocalizedKey(model.language, "watch.spotify.is.a.trademark.of.spotify.ab.home"))
@@ -2022,6 +2032,8 @@ private struct DJConnectWatchPrivacyView: View {
             DJConnectWatchCanvas()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    DJConnectWatchBrandCard(language: model.language)
+
                     DJConnectWatchLegalSection(title: watchLocalizedKey(model.language, "watch.privacy")) {
                         Text(watchLocalizedKey(model.language, "ui.privacy.connection"))
                         Text(watchLocalizedKey(model.language, "ui.privacy.home-assistant"))

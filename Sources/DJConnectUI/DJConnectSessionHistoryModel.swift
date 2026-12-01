@@ -1413,7 +1413,7 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
     /// The ordinary sender captures current destination/style once. Its separate
     /// selected reference remains the original contribution, including an archive.
     @discardableResult
-    func exploreContribution(_ entry: DJConnectHistoryEntry, expectedEpoch: UUID) -> Bool {
+    func exploreContribution(_ entry: DJConnectHistoryEntry, expectedEpoch: UUID, discoversOriginal: Bool = false) -> Bool {
         guard expectedEpoch == epoch, let question = contributionQuestion,
               entry.isContractValid, entry.isRetained(), !entry.isPublicationReceipt,
               Self.validSelectionIDs([entry.sessionID, entry.id]),
@@ -1422,20 +1422,26 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
               }),
               [.djMoment, .playbackObserved, .conversationDJ].contains(entry.kind),
               timelines[entry.sessionID]?.entries.contains(entry) == true || historicalMatches.values.contains(where: { $0.contains(entry) }) else { return false }
-        return enqueueText(question, context: .init(sessionID: host?.activeDJSession?.sessionID, selectedEntry: entry.reference),
+        return enqueueText(contributionPrompt(question, discoversOriginal: discoversOriginal),
+                           context: .init(sessionID: host?.activeDJSession?.sessionID, selectedEntry: entry.reference),
                            preservingComposer: true, preservingSelection: true)
     }
 
     @discardableResult
-    func exploreContribution(_ moment: DJConnectMoment, expectedEpoch: UUID) -> Bool {
+    func exploreContribution(_ moment: DJConnectMoment, expectedEpoch: UUID, discoversOriginal: Bool = false) -> Bool {
         guard expectedEpoch == epoch, let question = contributionQuestion,
               let host, !host.djSessionIsRecovering, !host.djSessionLiveUnavailable,
               let session = host.activeDJSession, session.id == moment.sessionID, moment.type != "silence",
               Self.validSelectionIDs([moment.sessionID, moment.id]),
               !contentMomentWasWithdrawn(sessionID: session.id, momentID: moment.id),
               (session.broadcast.nativeCurrentMoment(at: Date()) == moment || session.broadcast.nativeFlowMoments(at: Date()).contains(moment) || host.askDJMoments.currentResult?.moment == moment) else { return false }
-        return enqueueText(question, context: .init(sessionID: session.id,
-            selectedMoment: .init(sessionID: moment.sessionID, momentID: moment.id)), preservingComposer: true, preservingSelection: true)
+        return enqueueText(contributionPrompt(question, discoversOriginal: discoversOriginal),
+            context: .init(sessionID: session.id, selectedMoment: .init(sessionID: moment.sessionID, momentID: moment.id)), preservingComposer: true, preservingSelection: true)
+    }
+
+    private func contributionPrompt(_ question: String, discoversOriginal: Bool) -> String {
+        guard discoversOriginal, let host else { return question }
+        return DJConnectLocalization.localized(key: "ui.music_origin.discover_question", language: host.language)
     }
 
     private static func validSelectionIDs(_ values: [String]) -> Bool {
