@@ -45,3 +45,24 @@ class NativeWidgetPushEvidenceTests(unittest.TestCase):
                     self.assertFalse(validator.validate(app, mobile=True, emit_evidence=True))
                     self.assertEqual(evidence.getvalue(), "")
                     self.assertIn("FAIL: widget has APNs entitlement matching parent", checks.getvalue())
+
+    def test_watch_and_stack_require_same_signed_environment_and_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "DJConnect.app"
+            watch = app / "Watch/DJConnectWatch.app"
+            widget = watch / "PlugIns/DJConnectComplications.appex"
+            widget.mkdir(parents=True)
+            selected = {
+                "CFBundleVersion": "40569",
+                "DJConnectInternalAPNSEnvironment": "production",
+            }
+            for bundle, identifier in ((watch, "dev.djconnect.ios.watch"),
+                                       (widget, "dev.djconnect.ios.watch.complications")):
+                (bundle / "Info.plist").write_bytes(plistlib.dumps(selected | {"CFBundleIdentifier": identifier}))
+            rights = {"com.apple.developer.team-identifier": "ABCDE12345", "aps-environment": "production"}
+            with patch.object(validator.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+                with patch.object(validator, "entitlements", return_value=rights):
+                    validator.validate_watch_pair(app, selected, "production", "ABCDE12345")
+                with patch.object(validator, "entitlements", side_effect=[rights, rights | {"aps-environment": "development"}]):
+                    with self.assertRaisesRegex(ValueError, "Watch APNs"):
+                        validator.validate_watch_pair(app, selected, "production", "ABCDE12345")

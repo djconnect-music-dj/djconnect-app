@@ -43,7 +43,23 @@ def push_evidence(app, widget, info, wi, platform, environment):
     }
 
 
-def validate(app, require_widget_push=False, *, mobile=False, emit_evidence=False):
+def validate_watch_pair(app, host_info, environment, team):
+    watch, = (app / "Watch").glob("*.app")
+    extension, = (watch / "PlugIns").glob("*.appex")
+    for bundle, identifier in ((watch, "dev.djconnect.ios.watch"),
+                               (extension, "dev.djconnect.ios.watch.complications")):
+        signature = subprocess.run(["codesign", "--verify", "--strict", str(bundle)], capture_output=True)
+        info = plistlib.loads((bundle / "Info.plist").read_bytes())
+        rights = entitlements(bundle)
+        if (signature.returncode or info.get("CFBundleIdentifier") != identifier
+                or info.get("CFBundleVersion") != host_info.get("CFBundleVersion")
+                or info.get("DJConnectInternalAPNSEnvironment") != environment
+                or rights.get("aps-environment") != environment
+                or rights.get("com.apple.developer.team-identifier") != team):
+            raise ValueError("unqualified Watch APNs signature or metadata")
+
+
+def validate(app, require_widget_push=False, *, mobile=False, emit_evidence=False, require_watch=False):
     root = app if mobile else app / "Contents"
     platform = "iPhoneOS" if mobile else "MacOSX"
     widget = root / "PlugIns/DJConnectWidget.appex"
@@ -78,7 +94,15 @@ def validate(app, require_widget_push=False, *, mobile=False, emit_evidence=Fals
         checks["widget has APNs entitlement matching parent"] = (
             environment in ("development", "production") and environment == parent_rights.get(key)
         )
+        if mobile:
+            checks["sealed mobile APNs metadata matches the actual entitlements"] = all(
+                metadata.get("DJConnectInternalAPNSEnvironment") == environment for metadata in (info, wi)
+            )
         checks["widget and app have matching build"] = bool(wi.get("CFBundleVersion")) and wi.get("CFBundleVersion") == info.get("CFBundleVersion")
+    if require_watch:
+        if not mobile or not all(checks.values()):
+            return False
+        validate_watch_pair(app, info, environment, parent_rights["com.apple.developer.team-identifier"])
     for label, passed in checks.items():
         print(("PASS" if passed else "FAIL") + ": " + label, file=sys.stderr if emit_evidence else sys.stdout)
     if not all(checks.values()):
@@ -94,10 +118,11 @@ if __name__ == "__main__":
     parser.add_argument("--require-widget-push", action="store_true")
     parser.add_argument("--mobile", action="store_true", help="qualify a final signed iPhoneOS app, including its embedded widget")
     parser.add_argument("--push-evidence", action="store_true", help="print JSON evidence only after both signatures verify")
+    parser.add_argument("--require-watch", action="store_true", help="also verify the signed Apple Watch and Smart Stack extension")
     args = parser.parse_args()
     try:
         ok = validate(args.app, require_widget_push=args.require_widget_push,
-                      mobile=args.mobile, emit_evidence=args.push_evidence)
+                      mobile=args.mobile, emit_evidence=args.push_evidence, require_watch=args.require_watch)
     except (KeyError, OSError, ValueError, plistlib.InvalidFileException) as error:
         print("FAIL: widget artifact unqualified: " + str(error), file=sys.stderr)
         ok = False

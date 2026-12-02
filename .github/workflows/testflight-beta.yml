@@ -177,7 +177,7 @@ jobs:
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="Apple Distribution" \
             PROVISIONING_PROFILE_SPECIFIER="$IOS_APP_STORE_PROFILE_NAME" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            DJCONNECT_APNS_SIGNING_ENVIRONMENT=production \
             clean archive
 
       - name: Export IPA
@@ -208,7 +208,7 @@ jobs:
             <key>uploadSymbols</key>
             <true/>
             <key>testFlightInternalTestingOnly</key>
-            <true/>
+            <false/>
           </dict>
           </plist>
           EOF
@@ -241,7 +241,7 @@ jobs:
             echo "Expected exactly one app in the exported IPA." >&2
             exit 1
           fi
-          python3 Tools/qualification/validate_native_mac_widget.py --mobile --push-evidence "${apps[0]}" > "$qualification_dir/widget-push.json"
+          python3 Tools/qualification/validate_native_mac_widget.py --mobile --require-watch --push-evidence "${apps[0]}" > "$qualification_dir/widget-push.json"
           if ! jq -e --arg ipa_sha256 "$ipa_sha256" '
             select(.apns_environment == "production") | . + {ipa_sha256: $ipa_sha256}
           ' "$qualification_dir/widget-push.json" > "$qualification_dir/qualified.json"; then
