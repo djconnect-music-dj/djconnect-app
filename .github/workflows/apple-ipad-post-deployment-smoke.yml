@@ -96,6 +96,14 @@ jobs:
               test "$TARGET_DEVICE" = ipad-mini
               manifest_file=PLATFORM_4_1_APPLE_40568_IPAD_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.1-40569-ipad-mini)
+              test "$TARGET_DEVICE" = ipad-mini
+              manifest_file=PLATFORM_4_1_APPLE_40569_IPAD_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.1 ;;
+            release-apple-internal-4.1.1-40569-ipad-pro)
+              test "$TARGET_DEVICE" = ipad
+              manifest_file=PLATFORM_4_1_APPLE_40569_IPAD_PRO_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.1 ;;
             release-apple-internal-4.1.0-40561-ipad-pro)
               test "$TARGET_DEVICE" = ipad
               manifest_file=PLATFORM_4_1_APPLE_40561_IPAD_PRO_OPERATIONAL_MANIFEST.json
@@ -136,6 +144,7 @@ jobs:
             release-apple-internal-4.1.0-40564-ipad-mini|release-apple-internal-4.1.0-40564-ipad-pro) test "$expected_build" = 40564 ;;
             release-apple-internal-4.1.0-40567-ipad-mini) test "$expected_build" = 40567 ;;
             release-apple-internal-4.1.0-40568-ipad-mini) test "$expected_build" = 40568 ;;
+            release-apple-internal-4.1.1-40569-ipad-mini|release-apple-internal-4.1.1-40569-ipad-pro) test "$expected_build" = 40569 ;;
           esac
           jq -e --arg artifact "$ARTIFACT_ID" --arg checksum "$ARTIFACT_SHA256" --arg target "$TARGET_DEVICE" '.artifact_bindings[] | select(.target == "apple_private_device" and .target_device == $target and .artifact_id == $artifact and .artifact_sha256 == $checksum and .signing == "local_developer_provisioning_required" and (has("paired_watch_validation") | not))' "$manifest" >/dev/null
           xcrun devicectl device info apps --device "$IPAD_UDID" --bundle-id dev.djconnect.ios --json-output ipad-apps.json
