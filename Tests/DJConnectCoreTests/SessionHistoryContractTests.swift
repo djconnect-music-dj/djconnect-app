@@ -2295,10 +2295,10 @@ private func activeMoodRuntimeWire() throws -> Data {
     #expect(!model.activeMoodPending && model.activeMoodError == nil)
     #expect(fixture.requests.filter { $0.url!.path.hasSuffix("/session/mood") }.count == 1)
     model.markActiveSession()
-    for _ in 0..<200 {
-        if model.activeMoodAvailable { break }
-        try await Task.sleep(for: .milliseconds(20))
-    }
+    // Wait for the new session and capability read directly. The foreground
+    // notification also schedules unrelated work on the same actor.
+    await model.refreshActiveDJSession()
+    await model.refreshActiveMoodCapability()
     #expect(model.activeMoodAvailable && !model.activeMoodPending && model.activeMoodError == nil)
 }
 

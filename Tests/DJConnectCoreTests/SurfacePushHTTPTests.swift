@@ -538,6 +538,28 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-ordinary-device-token"), session: URLSession(configuration: configuration))
     }
 }
+@Test(.isolatedClientResources, arguments: ["committed", "withdrawn", "conflict", "auth", "owner"])
+@MainActor func liveActivityConsentUsesOrdinaryPairingAndRequiresCurrentReadback(_ scenario: String) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let client = fixture.client()
+    let current: @MainActor @Sendable () -> Bool = { fixture.current }
+    let initial = try await client.readLiveActivityPushConsent(isCurrent: current)
+    #expect(!initial.enabled && initial.revision == 0)
+    let consent = try? await client.confirmLiveActivityPushConsent(enabled: true, operationID: fixture.operation,
+                                                                   expectedRevision: initial.revision, isCurrent: current)
+    #expect((consent?.enabled == true) == (scenario == "committed"))
+    let calls = fixture.requests
+    #expect(calls.allSatisfy { $0.url?.path == "/api/djconnect/v1/push/native/consent/live-activity" })
+    #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "X-DJConnect-Device-ID") == "djconnect-ios-ABCDEF123456" })
+    #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-ordinary-device-token" })
+    let requestBody = try #require(calls.dropFirst().first?.httpBody)
+    let request = try #require(JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
+    #expect(request["operation_id"] as? String == fixture.operation.uuidString.lowercased())
+    #expect(request["expected_revision"] as? Int == 0)
+}
+
 @Test(.isolatedClientResources)
 @MainActor func macWidgetConsentUsesThePairedMacIdentity() async throws {
     let fixture = OrdinaryWidgetConsentFixture("committed")

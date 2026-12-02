@@ -1741,6 +1741,16 @@ public final class DJConnectAppModel: ObservableObject {
     }
     @Published private var nativePushConsent: [String: NativePushChoice]
     private static let nativePushConsentKey = "DJConnectNativeSurfacePushConsent.v1"
+    private struct LiveActivityConsentIntent: Codable {
+        let pairing: String
+        let enabled: Bool
+        let operationID: UUID
+        var expectedRevision: Int64?
+        var confirmedRevision: Int64?
+    }
+    private static let liveActivityConsentIntentKey = "DJConnectLiveActivityConsentIntent.v1"
+    private var liveActivityConsentTask: Task<Void, Never>?
+    private var nextLiveActivityConsentAttempt: Date?
     struct WidgetConsentIntent: Codable, Equatable {
         let pairing: String
         let enabled: Bool
@@ -4408,6 +4418,7 @@ public final class DJConnectAppModel: ObservableObject {
     public func markActiveSession() {
         endpointStatusRefreshAt = nil
         isAppInForeground = true
+        refreshLiveActivityConsent(force: true)
         refreshWidgetConsent(force: true)
         #if os(iOS) && canImport(WatchConnectivity)
         resumeWatchProxySetupIfNeeded()
@@ -11265,6 +11276,7 @@ public final class DJConnectAppModel: ObservableObject {
         guard isAppInForeground, pairingStatus == .paired, !isDemoMode,
               !isOfflineModeActive, !isRefreshing else { return }
         refreshWidgetConsent()
+        refreshLiveActivityConsent()
         // Session polling continues independently of music. Also rearm the
         // bounded status recovery if metadata or a foreground interruption
         // left the backend unavailable without a live recovery task.
@@ -13502,6 +13514,11 @@ public final class DJConnectAppModel: ObservableObject {
         } else {
             defaults.removeObject(forKey: Self.nativePushConsentKey)
         }
+        if role == .liveActivityUpdate, let pairing = nativePushConsentPairing {
+            let operation = nativePushConsent[role.rawValue]?.generation ?? UUID()
+            saveLiveActivityConsentIntent(.init(pairing: pairing, enabled: enabled, operationID: operation))
+            refreshLiveActivityConsent(force: true)
+        }
         hasSyncedSessionSurfaceActivity = false
         syncSessionSurfaces()
         #if os(iOS) && canImport(ActivityKit)
@@ -13511,6 +13528,9 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func clearNativePushConsent() {
+        liveActivityConsentTask?.cancel()
+        defaults.removeObject(forKey: Self.liveActivityConsentIntentKey)
+        nextLiveActivityConsentAttempt = nil
         retireWidgetFirstKeyTask()
         confirmedWidgetConsent = nil; completedWidgetFirstKeyOperation = nil
         saveQueuedWidgetEnableIntent(nil)
@@ -13602,6 +13622,71 @@ public final class DJConnectAppModel: ObservableObject {
             saveWidgetConsentIntent(next); saveQueuedWidgetEnableIntent(nil)
             widgetConsentRetryAfter = nil
         } else { saveWidgetConsentIntent(nil) }
+    }
+
+    private var liveActivityConsentIntent: LiveActivityConsentIntent? {
+        guard let data = defaults.data(forKey: Self.liveActivityConsentIntentKey) else { return nil }
+        return try? JSONDecoder().decode(LiveActivityConsentIntent.self, from: data)
+    }
+
+    private func saveLiveActivityConsentIntent(_ intent: LiveActivityConsentIntent) {
+        guard let data = try? JSONEncoder().encode(intent) else { return }
+        defaults.set(data, forKey: Self.liveActivityConsentIntentKey)
+    }
+
+    private func refreshLiveActivityConsent(force: Bool = false) {
+        #if os(iOS) && canImport(ActivityKit)
+        guard startBackgroundTasks, isAppInForeground, !privateSurfaceFallbackSuppressed,
+              liveActivityConsentTask == nil, let pairing = nativePushConsentPairing,
+              force || nextLiveActivityConsentAttempt.map({ $0 <= Date() }) != false else { return }
+        if liveActivityConsentIntent == nil,
+           let choice = nativePushConsent[DJConnectSurfacePushTaskOwner.Role.liveActivityUpdate.rawValue],
+           choice.pairing == pairing {
+            // Carry forward the original explicit choice for this exact pairing after an upgrade.
+            saveLiveActivityConsentIntent(.init(pairing: pairing, enabled: true, operationID: choice.generation))
+        }
+        guard let intent = liveActivityConsentIntent, intent.pairing == pairing,
+              intent.confirmedRevision == nil else { return }
+        nextLiveActivityConsentAttempt = Date().addingTimeInterval(30)
+        liveActivityConsentTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                liveActivityConsentTask = nil
+                if let newIntent = liveActivityConsentIntent, newIntent.operationID != intent.operationID {
+                    refreshLiveActivityConsent(force: true)
+                }
+            }
+            await reconcileLiveActivityConsent(intent)
+        }
+        #endif
+    }
+
+    private func reconcileLiveActivityConsent(_ intent: LiveActivityConsentIntent) async {
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && self.isAppInForeground && self.nativePushConsentPairing == intent.pairing
+                && self.liveActivityConsentIntent?.operationID == intent.operationID
+                && self.nativePushAllowed(.liveActivityUpdate) == intent.enabled
+        }
+        do {
+            let client = try await withHomeAssistantClient(allowsOperationReplay: false, notifiesTransportFailure: false) { $0 }
+            guard current() else { return }
+            var pending = intent
+            if pending.expectedRevision == nil {
+                let currentChoice = try await client.readLiveActivityPushConsent(isCurrent: current)
+                guard current() else { return }
+                pending.expectedRevision = currentChoice.revision
+                saveLiveActivityConsentIntent(pending)
+            }
+            guard let revision = pending.expectedRevision, current() else { return }
+            let confirmed = try await client.confirmLiveActivityPushConsent(
+                enabled: pending.enabled, operationID: pending.operationID, expectedRevision: revision, isCurrent: current)
+            guard current() else { return }
+            pending.confirmedRevision = confirmed.revision
+            saveLiveActivityConsentIntent(pending)
+        } catch {
+            // Recover only the same durable operation. A conflict can't authorize a fresh opt-in.
+        }
     }
 
     private func refreshWidgetConsent(force: Bool = false) {

@@ -377,6 +377,61 @@ public final class DJConnectClient: Sendable {
         return claim
     }
 
+    public struct LiveActivityPushConsent: Sendable, Decodable {
+        public let enabled: Bool
+        public let revision: Int64
+        fileprivate let contract_version: Int
+        fileprivate let operation_id: String?
+    }
+
+    public func readLiveActivityPushConsent(
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> LiveActivityPushConsent {
+        let consent = try await liveActivityPushConsentExchange(body: nil, isCurrent: isCurrent)
+        guard consent.operation_id == nil else { throw DJConnectError.invalidResponse }
+        return consent
+    }
+
+    public func confirmLiveActivityPushConsent(
+        enabled: Bool, operationID: UUID, expectedRevision: Int64,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> LiveActivityPushConsent {
+        let operation = operationID.uuidString.lowercased()
+        guard (0..<Self.maximumWidgetConsentRevision).contains(expectedRevision),
+              operation.dropFirst(14).first == "4",
+              let variant = operation.dropFirst(19).first, "89ab".contains(variant) else {
+            throw DJConnectError.invalidResponse
+        }
+        struct Intent: Encodable {
+            let contract_version = 1
+            let enabled: Bool
+            let operation_id: String
+            let expected_revision: Int64
+        }
+        let body = try JSONEncoder().encode(Intent(enabled: enabled, operation_id: operation,
+                                                   expected_revision: expectedRevision))
+        let receipt = try await liveActivityPushConsentExchange(body: body, isCurrent: isCurrent)
+        guard receipt.operation_id == operation, receipt.enabled == enabled,
+              receipt.revision == expectedRevision + 1 else { throw DJConnectError.invalidResponse }
+        // Consent can be withdrawn after the write commits and before its reply reaches the app.
+        let current = try await readLiveActivityPushConsent(isCurrent: isCurrent)
+        guard current.enabled == enabled, current.revision == receipt.revision else {
+            throw DJConnectError.invalidResponse
+        }
+        return current
+    }
+
+    private func liveActivityPushConsentExchange(
+        body: Data?, isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> LiveActivityPushConsent {
+        guard identity.clientType == .ios else { throw DJConnectError.invalidResponse }
+        let data = try await widgetPairExchange(route: "consent/live-activity", body: body, isCurrent: isCurrent)
+        let consent = try JSONDecoder().decode(LiveActivityPushConsent.self, from: data)
+        guard consent.contract_version == 1, (0...Self.maximumWidgetConsentRevision).contains(consent.revision),
+              consent.revision > 0 || !consent.enabled else { throw DJConnectError.invalidResponse }
+        return consent
+    }
+
     public struct WidgetPushConsent: Sendable, Decodable {
         public let enabled: Bool
         public let revision: Int64

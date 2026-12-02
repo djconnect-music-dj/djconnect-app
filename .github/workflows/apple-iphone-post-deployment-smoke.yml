@@ -42,7 +42,7 @@ jobs:
           test "$(jq -r '.artifact_sha256' "$evidence")" = "$ARTIFACT_SHA256"
           watch_validation=required
           watch_installation=completed
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads || "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40559-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40560-iphone-only ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads || "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40559-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40560-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40566-iphone-only ]]; then
             watch_validation=disabled
             watch_installation=skipped
           fi
@@ -59,6 +59,7 @@ jobs:
             release-apple-internal-4.1.0-40558-iphone-only) manifest_file=PLATFORM_4_1_APPLE_40558_IPHONE_ONLY_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40559-iphone-only) manifest_file=PLATFORM_4_1_APPLE_40559_IPHONE_ONLY_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40560-iphone-only) manifest_file=PLATFORM_4_1_APPLE_40560_IPHONE_ONLY_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40566-iphone-only) manifest_file=PLATFORM_4_1_APPLE_40566_IPHONE_ONLY_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40547-private-devices) manifest_file=PLATFORM_4_1_APPLE_40547_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40548-private-devices) manifest_file=PLATFORM_4_1_APPLE_40548_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40549-private-devices) manifest_file=PLATFORM_4_1_APPLE_40549_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
@@ -92,6 +93,7 @@ jobs:
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-only ]; then expected_build=40558; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40559-iphone-only ]; then expected_build=40559; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40560-iphone-only ]; then expected_build=40560; fi
+            if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40566-iphone-only ]; then expected_build=40566; fi
             jq -e --arg build "$expected_build" '[.result.apps[] | select(.bundleIdentifier == "dev.djconnect.ios" and (.bundleVersion | tostring) == $build)] | length == 1' iphone-apps.json >/dev/null
             echo 'paired_watch_result=NOT_APPLICABLE' >> "$GITHUB_OUTPUT"
             exit 0
