@@ -121,6 +121,10 @@ jobs:
               test "$TARGET_DEVICE" = macmini
               manifest_file=PLATFORM_4_1_APPLE_40567_MAC_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40568-mac-mini)
+              test "$TARGET_DEVICE" = macmini
+              manifest_file=PLATFORM_4_1_APPLE_40568_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40561-macs)
               test "$TARGET_DEVICE" = macbook
               manifest_file=PLATFORM_4_1_APPLE_40561_MACS_OPERATIONAL_MANIFEST.json
@@ -228,6 +232,8 @@ jobs:
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40564
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40567-mac-mini ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40567
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40568-mac-mini ]; then
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40568
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40553
           fi
