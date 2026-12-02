@@ -11,10 +11,11 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-    CURRENT_PROJECT_VERSION: "40478"
-    MARKETING_VERSION: "4.1.0"
+    CURRENT_PROJECT_VERSION: "40569"
+    MARKETING_VERSION: "4.1.1"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
+    DJCONNECT_APNS_SIGNING_ENVIRONMENT: development
 packages:
   JOSESwift:
     url: https://github.com/airsidemobile/JOSESwift.git
@@ -111,6 +112,7 @@ targets:
     info:
       path: Apps/DJConnectIOS/Info.plist
       properties:
+        DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         DJConnectTrustedPairingIssuerBaseURL: https://api.djconnect.dev
         CFBundleDisplayName: DJConnect
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -167,6 +169,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.djconnect.ios
+        PROVISIONING_PROFILE_SPECIFIER: $(DJCONNECT_TESTFLIGHT_PROFILE_IOS)
         PRODUCT_NAME: DJConnect
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIconIOSAdaptive
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -247,6 +250,7 @@ targets:
     info:
       path: Apps/DJConnectWatch/Info.plist
       properties:
+        DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         CFBundleDisplayName: DJConnect
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -277,6 +281,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.djconnect.ios.watch
+        PROVISIONING_PROFILE_SPECIFIER: $(DJCONNECT_TESTFLIGHT_PROFILE_WATCH)
         PRODUCT_NAME: DJConnect
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIconWatchAdaptive
         CODE_SIGN_ENTITLEMENTS: Apps/DJConnectWatch/DJConnectWatch.entitlements
@@ -292,6 +297,7 @@ targets:
     info:
       path: Apps/DJConnectWatchComplications/Info.plist
       properties:
+        DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         CFBundleDisplayName: DJConnect
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -300,6 +306,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.djconnect.ios.watch.complications
+        PROVISIONING_PROFILE_SPECIFIER: $(DJCONNECT_TESTFLIGHT_PROFILE_SMART_STACK)
         PRODUCT_NAME: DJConnectComplications
         CODE_SIGN_ENTITLEMENTS: Apps/DJConnectWatchComplications/DJConnectWatchComplications.entitlements
         SKIP_INSTALL: YES
@@ -317,6 +324,7 @@ targets:
     info:
       path: Apps/DJConnectTrackInsightWidgets/Info.plist
       properties:
+        DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         CFBundleDisplayName: DJConnect
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -325,6 +333,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.djconnect.ios.track-insight-widget
+        PROVISIONING_PROFILE_SPECIFIER: $(DJCONNECT_TESTFLIGHT_PROFILE_WIDGET)
         PRODUCT_NAME: DJConnectWidget
         CODE_SIGN_ENTITLEMENTS: Apps/DJConnectTrackInsightWidgets/DJConnectTrackInsightWidgets.entitlements
         SKIP_INSTALL: YES
@@ -341,6 +350,7 @@ targets:
     info:
       path: Apps/DJConnectTrackInsightWidgets/Info.plist
       properties:
+        DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         CFBundleDisplayName: DJConnect
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

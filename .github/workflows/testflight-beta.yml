@@ -36,7 +36,6 @@ jobs:
       contents: read
 
     env:
-      BUNDLE_ID: dev.djconnect.ios
       SCHEME: DJConnectIOS
 
     steps:
@@ -84,7 +83,9 @@ jobs:
           IOS_DISTRIBUTION_CERTIFICATE_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
           IOS_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
           IOS_APP_STORE_PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
-          IOS_APP_STORE_PROFILE_NAME: ${{ secrets.IOS_APP_STORE_PROFILE_NAME }}
+          WIDGET_APP_STORE_PROFILE_BASE64: ${{ secrets.WIDGET_APP_STORE_PROFILE_BASE64 }}
+          WATCH_APP_STORE_PROFILE_BASE64: ${{ secrets.WATCH_APP_STORE_PROFILE_BASE64 }}
+          SMART_STACK_APP_STORE_PROFILE_BASE64: ${{ secrets.SMART_STACK_APP_STORE_PROFILE_BASE64 }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
@@ -95,7 +96,9 @@ jobs:
             IOS_DISTRIBUTION_CERTIFICATE_BASE64
             IOS_DISTRIBUTION_CERTIFICATE_PASSWORD
             IOS_APP_STORE_PROFILE_BASE64
-            IOS_APP_STORE_PROFILE_NAME
+            WIDGET_APP_STORE_PROFILE_BASE64
+            WATCH_APP_STORE_PROFILE_BASE64
+            SMART_STACK_APP_STORE_PROFILE_BASE64
             APP_STORE_CONNECT_API_KEY_ID
             APP_STORE_CONNECT_API_ISSUER_ID
             APP_STORE_CONNECT_API_KEY_BASE64
@@ -116,9 +119,13 @@ jobs:
       - name: Prepare signing assets
         shell: bash
         env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           IOS_DISTRIBUTION_CERTIFICATE_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_BASE64 }}
           IOS_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
           IOS_APP_STORE_PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+          WIDGET_APP_STORE_PROFILE_BASE64: ${{ secrets.WIDGET_APP_STORE_PROFILE_BASE64 }}
+          WATCH_APP_STORE_PROFILE_BASE64: ${{ secrets.WATCH_APP_STORE_PROFILE_BASE64 }}
+          SMART_STACK_APP_STORE_PROFILE_BASE64: ${{ secrets.SMART_STACK_APP_STORE_PROFILE_BASE64 }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
           RUNNER_TEMP_KEYCHAIN_PASSWORD: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -139,14 +146,7 @@ jobs:
             -s -k "$RUNNER_TEMP_KEYCHAIN_PASSWORD" \
             "$RUNNER_TEMP/app-signing.keychain-db"
 
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          echo "$IOS_APP_STORE_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/ios-app-store.mobileprovision"
-          profile_uuid="$(
-            security cms -D -i "$RUNNER_TEMP/ios-app-store.mobileprovision" \
-              | /usr/libexec/PlistBuddy -c 'Print UUID' /dev/stdin
-          )"
-          cp "$RUNNER_TEMP/ios-app-store.mobileprovision" \
-            "$HOME/Library/MobileDevice/Provisioning Profiles/${profile_uuid}.mobileprovision"
+          python3 Tools/qualification/prepare_testflight_profiles.py
 
           mkdir -p "$HOME/.appstoreconnect/private_keys"
           echo "$APP_STORE_CONNECT_API_KEY_BASE64" | base64 --decode \
@@ -162,7 +162,6 @@ jobs:
         shell: bash
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          IOS_APP_STORE_PROFILE_NAME: ${{ secrets.IOS_APP_STORE_PROFILE_NAME }}
         run: |
           set -euo pipefail
           rm -rf .testflight
@@ -176,42 +175,18 @@ jobs:
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="Apple Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="$IOS_APP_STORE_PROFILE_NAME" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            DJCONNECT_APNS_SIGNING_ENVIRONMENT=production \
+            DJCONNECT_TESTFLIGHT_PROFILE_IOS="$DJCONNECT_TESTFLIGHT_PROFILE_IOS" \
+            DJCONNECT_TESTFLIGHT_PROFILE_WIDGET="$DJCONNECT_TESTFLIGHT_PROFILE_WIDGET" \
+            DJCONNECT_TESTFLIGHT_PROFILE_WATCH="$DJCONNECT_TESTFLIGHT_PROFILE_WATCH" \
+            DJCONNECT_TESTFLIGHT_PROFILE_SMART_STACK="$DJCONNECT_TESTFLIGHT_PROFILE_SMART_STACK" \
             clean archive
 
       - name: Export IPA
         shell: bash
-        env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          IOS_APP_STORE_PROFILE_NAME: ${{ secrets.IOS_APP_STORE_PROFILE_NAME }}
         run: |
           set -euo pipefail
-          cat > .testflight/ExportOptions-iOS-TestFlight.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store-connect</string>
-            <key>teamID</key>
-            <string>${APPLE_TEAM_ID}</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>${BUNDLE_ID}</key>
-              <string>${IOS_APP_STORE_PROFILE_NAME}</string>
-            </dict>
-            <key>stripSwiftSymbols</key>
-            <true/>
-            <key>uploadSymbols</key>
-            <true/>
-            <key>testFlightInternalTestingOnly</key>
-            <true/>
-          </dict>
-          </plist>
-          EOF
+          cp "$RUNNER_TEMP/ExportOptions-iOS-TestFlight.plist" .testflight/
 
           xcodebuild -exportArchive \
             -archivePath .testflight/DJConnectIOS.xcarchive \
@@ -241,7 +216,7 @@ jobs:
             echo "Expected exactly one app in the exported IPA." >&2
             exit 1
           fi
-          python3 Tools/qualification/validate_native_mac_widget.py --mobile --push-evidence "${apps[0]}" > "$qualification_dir/widget-push.json"
+          python3 Tools/qualification/validate_native_mac_widget.py --mobile --require-watch --push-evidence "${apps[0]}" > "$qualification_dir/widget-push.json"
           if ! jq -e --arg ipa_sha256 "$ipa_sha256" '
             select(.apns_environment == "production") | . + {ipa_sha256: $ipa_sha256}
           ' "$qualification_dir/widget-push.json" > "$qualification_dir/qualified.json"; then

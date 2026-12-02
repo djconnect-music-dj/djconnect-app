@@ -123,5 +123,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>DJConnectInternalAPNSEnvironment</key>
+	<string>$(DJCONNECT_APNS_SIGNING_ENVIRONMENT)</string>
 </dict>
 </plist>

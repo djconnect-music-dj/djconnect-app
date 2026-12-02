@@ -151,6 +151,15 @@ git diff --check
 ./cleanup_old_releases.sh --keep 1 --keep-workflow-runs 1 --execute
 ```
 
+### Apple release numbering
+
+Advance the Apple app patch version and the integer bundle build number once
+per new qualified build. Use the latest staged Apple build as the starting
+point. For example, 4.1.0 build 40568 is followed by 4.1.1 build 40569 and
+4.1.2 build 40570. Keep both values identical across the Apple targets and
+update the project settings before building. The DJConnect transport protocol
+retains its own version and only changes when the protocol contract changes.
+
 ### Every Release: iOS/iPadOS App Store Or TestFlight
 
 - Open `DJConnectApp.xcodeproj` in Xcode.
@@ -692,8 +701,10 @@ the requested tag, confirms `project.yml` `MARKETING_VERSION` matches the
 requested version, runs Swift tests, archives `DJConnectIOS`, exports an App
 Store Connect IPA, and uploads it to TestFlight. It does not submit for App
 Review, assign testers, promote a build, or retain the signed IPA as an
-artifact. The export sets `testFlightInternalTestingOnly` so CI-created beta
-builds cannot be used for external TestFlight or App Store distribution.
+artifact. The export is eligible for external TestFlight after the separate
+App Store Connect beta review and tester assignment. The archive and export
+use individual production provisioning profiles for the phone app, iOS widget,
+Watch app and Smart Stack extension.
 
 Required GitHub Actions secrets for TestFlight beta upload:
 
@@ -702,7 +713,9 @@ APPLE_TEAM_ID
 IOS_DISTRIBUTION_CERTIFICATE_BASE64
 IOS_DISTRIBUTION_CERTIFICATE_PASSWORD
 IOS_APP_STORE_PROFILE_BASE64
-IOS_APP_STORE_PROFILE_NAME
+WIDGET_APP_STORE_PROFILE_BASE64
+WATCH_APP_STORE_PROFILE_BASE64
+SMART_STACK_APP_STORE_PROFILE_BASE64
 APP_STORE_CONNECT_API_KEY_ID
 APP_STORE_CONNECT_API_ISSUER_ID
 APP_STORE_CONNECT_API_KEY_BASE64

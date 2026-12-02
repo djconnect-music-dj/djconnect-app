@@ -3247,7 +3247,10 @@ struct SessionConnectionPopoverContent: View {
                 #else
                 SetupStatusView(model: model, openAbout: openAbout, rePair: requestRePair)
                 #endif
-                LLMBackendConnectionStatus(model: model)
+                LLMBackendConnectionStatus(model: model) {
+                    dismiss()
+                    model.performHomeScreenAction(.aiCosts)
+                }
             }
         }
         #if os(iOS)
@@ -3283,22 +3286,35 @@ struct SessionConnectionPopoverContent: View {
 
 private struct LLMBackendConnectionStatus: View {
     @ObservedObject var model: DJConnectAppModel
+    let openCosts: () -> Void
 
     var body: some View {
         if model.pairingStatus == .paired {
             let status = model.currentLLMBackendStatus
             let attention = status == .billing || status == .configurationRequired || status == .unavailable
-            Label {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(localized("title")).font(.subheadline.weight(.semibold))
-                    Text(localized(status?.rawValue ?? "unknown")).font(.footnote)
+            HStack(spacing: 8) {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(localized("title")).font(.subheadline.weight(.semibold))
+                        Text(localized(status?.rawValue ?? "unknown")).font(.footnote)
+                    }
+                } icon: {
+                    Image(systemName: attention ? "exclamationmark.triangle" : "sparkles")
+                        .foregroundStyle(.white)
                 }
-            } icon: {
-                Image(systemName: attention ? "exclamationmark.triangle" : "sparkles")
-                    .foregroundStyle(.white)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("connection-llm-backend-status")
+                Spacer(minLength: 0)
+                Button(action: openCosts) {
+                    Image(systemName: "info.circle")
+                        .font(.headline)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(DJConnectLocalization.localized(key: "ui.ai_costs.title", language: model.language))
+                .accessibilityIdentifier("connection-ai-costs-link")
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("connection-llm-backend-status")
             .task {
                 guard model.canRefreshSessionHistory else { return }
                 try? await model.withHomeAssistantClient(notifiesTransportFailure: false) {
