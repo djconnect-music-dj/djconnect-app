@@ -99,10 +99,18 @@ jobs:
               test "$TARGET_DEVICE" = ipad-mini
               manifest_file=PLATFORM_4_1_APPLE_40569_IPAD_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.1 ;;
+            release-apple-internal-4.1.2-40570-ipad-mini)
+              test "$TARGET_DEVICE" = ipad-mini
+              manifest_file=PLATFORM_4_1_APPLE_40570_IPAD_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.2 ;;
             release-apple-internal-4.1.1-40569-ipad-pro)
               test "$TARGET_DEVICE" = ipad
               manifest_file=PLATFORM_4_1_APPLE_40569_IPAD_PRO_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.1 ;;
+            release-apple-internal-4.1.2-40570-ipad-pro)
+              test "$TARGET_DEVICE" = ipad
+              manifest_file=PLATFORM_4_1_APPLE_40570_IPAD_PRO_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.2 ;;
             release-apple-internal-4.1.0-40561-ipad-pro)
               test "$TARGET_DEVICE" = ipad
               manifest_file=PLATFORM_4_1_APPLE_40561_IPAD_PRO_OPERATIONAL_MANIFEST.json
@@ -144,6 +152,7 @@ jobs:
             release-apple-internal-4.1.0-40567-ipad-mini) test "$release_build" = 40567 ;;
             release-apple-internal-4.1.0-40568-ipad-mini) test "$release_build" = 40568 ;;
             release-apple-internal-4.1.1-40569-ipad-mini|release-apple-internal-4.1.1-40569-ipad-pro) test "$release_build" = 40569 ;;
+            release-apple-internal-4.1.2-40570-ipad-mini|release-apple-internal-4.1.2-40570-ipad-pro) test "$release_build" = 40570 ;;
           esac
           printf '%s' "$release_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
           /usr/bin/python3 Tools/release/private_apple_artifact.py "$manifest" "$TARGET_DEVICE"
