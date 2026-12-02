@@ -67,6 +67,7 @@ class PrivateAppleArtifactTests(unittest.TestCase):
             "release-apple-internal-4.1.0-40559-iphone-only",
             "release-apple-internal-4.1.0-40560-iphone-only",
             "release-apple-internal-4.1.0-40566-iphone-only",
+            "release-apple-internal-4.1.2-40570-iphone-only",
         ):
             with self.subTest(manifest_id=manifest_id):
                 fixture = self.fixture("iphone")
