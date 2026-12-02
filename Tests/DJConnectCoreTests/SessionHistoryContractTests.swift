@@ -1330,9 +1330,15 @@ private final class HistoryAuthorityGate: @unchecked Sendable {
     #expect(fixture.requests.allSatisfy { $0.httpMethod != "POST" })
     #expect(model.sessionHistory.pendingTurns.isEmpty && model.askDJMessages.isEmpty)
     #expect(!model.sessionHistory.hasAuthorizedOwner && !model.isSendingAskDJText)
+    let previousHistoryReads = fixture.requests.filter { $0.url?.path.hasSuffix("/ask_dj/history") == true }.count
     model.markActiveSession()
-    await model.sessionHistory.prepare()
-    #expect(model.sessionHistory.hasAuthorizedOwner)
+    for _ in 0..<100 {
+        if model.canUseAskDJFeatures { break }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(model.sessionHistory.hasAuthorizedOwner && model.canUseAskDJFeatures)
+    #expect(fixture.requests.filter { $0.url?.path.hasSuffix("/ask_dj/history") == true }.count == previousHistoryReads + 1)
+    #expect(fixture.requests.allSatisfy { $0.url?.path.hasSuffix("/ask_dj/message") != true })
 }
 
 @Test(.isolatedClientResources) @MainActor func pairedProfileRecoveryCannotReadSessionAfterBackgroundDuringPreparation() async throws {
