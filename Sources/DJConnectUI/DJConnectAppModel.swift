@@ -13638,9 +13638,15 @@ public final class DJConnectAppModel: ObservableObject {
         #if os(iOS) && canImport(ActivityKit)
         guard startBackgroundTasks, isAppInForeground, !privateSurfaceFallbackSuppressed,
               liveActivityConsentTask == nil, let pairing = nativePushConsentPairing,
-              let intent = liveActivityConsentIntent, intent.pairing == pairing,
-              intent.confirmedRevision == nil,
               force || nextLiveActivityConsentAttempt.map({ $0 <= Date() }) != false else { return }
+        if liveActivityConsentIntent == nil,
+           let choice = nativePushConsent[DJConnectSurfacePushTaskOwner.Role.liveActivityUpdate.rawValue],
+           choice.pairing == pairing {
+            // Carry forward the original explicit choice for this exact pairing after an upgrade.
+            saveLiveActivityConsentIntent(.init(pairing: pairing, enabled: true, operationID: choice.generation))
+        }
+        guard let intent = liveActivityConsentIntent, intent.pairing == pairing,
+              intent.confirmedRevision == nil else { return }
         nextLiveActivityConsentAttempt = Date().addingTimeInterval(30)
         liveActivityConsentTask = Task { [weak self] in
             guard let self else { return }
