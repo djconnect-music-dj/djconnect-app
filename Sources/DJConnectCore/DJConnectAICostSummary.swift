@@ -12,6 +12,7 @@ public struct DJConnectAICostSummary: Decodable, Sendable {
         }
     }
 
+    let profileID: String
     public let currency: String
     public let windowDays: Int
     public let channels: [Channel]
@@ -26,6 +27,6 @@ public struct DJConnectAICostSummary: Decodable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case currency, windowDays = "window_days", channels
+        case profileID = "profile_id", currency, windowDays = "window_days", channels
     }
 }

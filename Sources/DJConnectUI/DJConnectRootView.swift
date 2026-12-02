@@ -19861,13 +19861,12 @@ private struct SettingsGlassSection<Content: View>: View {
     }
 }
 
-private struct AboutAICostsSection: View {
-    @ObservedObject var model: DJConnectAppModel
-    @ObservedObject var history: DJConnectSessionHistoryModel
-    @State private var response: (scope: Scope, summary: DJConnectAICostSummary)?
-    @State private var failedScope: Scope?
+@MainActor
+final class AboutAICostsObservation: ObservableObject {
+    @Published private var response: (scope: Scope, summary: DJConnectAICostSummary)?
+    @Published private(set) var failedScope: Scope?
 
-    private struct Scope: Equatable, Sendable {
+    struct Scope: Equatable, Sendable {
         let profile: String
         let epoch: UUID
         let device: String
@@ -19884,6 +19883,36 @@ private struct AboutAICostsSection: View {
         }
     }
 
+    func summary(for scope: Scope) -> DJConnectAICostSummary? {
+        response?.scope == scope ? response?.summary : nil
+    }
+
+    func refresh(scope: Scope?, currentScope: @escaping @MainActor @Sendable () -> Scope?,
+                 fetch: (Scope, @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectAICostSummary) async {
+        let isCurrent: @MainActor @Sendable () -> Bool = { !Task.isCancelled && currentScope() == scope }
+        guard isCurrent() else { return }
+        response = nil
+        failedScope = nil
+        guard let scope else { return }
+
+        do {
+            let summary = try await fetch(scope, isCurrent)
+            guard isCurrent() else { return }
+            response = (scope, summary)
+        } catch {
+            guard isCurrent() else { return }
+            failedScope = scope
+        }
+    }
+}
+
+private struct AboutAICostsSection: View {
+    @ObservedObject var model: DJConnectAppModel
+    @ObservedObject var history: DJConnectSessionHistoryModel
+    @StateObject private var observation = AboutAICostsObservation()
+
+    private typealias Scope = AboutAICostsObservation.Scope
+
     private static let channels = ["ask_dj", "tts", "stt", "music_canvas", "dj_session", "other"]
 
     private var scope: Scope? { Scope.current(model: model, history: history) }
@@ -19895,8 +19924,8 @@ private struct AboutAICostsSection: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let requestedScope, let response, response.scope == requestedScope {
-                let rows = Self.channels.compactMap { id in response.summary.channels.first(where: { $0.id == id }) }
+            if let requestedScope, let summary = observation.summary(for: requestedScope) {
+                let rows = Self.channels.compactMap { id in summary.channels.first(where: { $0.id == id }) }
                 if rows.isEmpty {
                     Text(text("empty")).foregroundStyle(.secondary)
                 } else {
@@ -19904,7 +19933,7 @@ private struct AboutAICostsSection: View {
                         AboutStackedRow(label: text("channel." + channel.id)) {
                             VStack(alignment: .leading, spacing: 2) {
                                 if let amount = channel.estimatedCostEUR {
-                                    Text(amount.formatted(.currency(code: response.summary.currency)
+                                    Text(amount.formatted(.currency(code: summary.currency)
                                         .locale(Locale(identifier: model.language))))
                                         .monospacedDigit()
                                     if channel.partial == true {
@@ -19917,7 +19946,7 @@ private struct AboutAICostsSection: View {
                         }
                     }
                 }
-            } else if requestedScope == nil || failedScope == requestedScope {
+            } else if requestedScope == nil || observation.failedScope == requestedScope {
                 Text(text("unavailable")).foregroundStyle(.secondary)
             } else {
                 ProgressView().accessibilityLabel(text("loading"))
@@ -19928,23 +19957,12 @@ private struct AboutAICostsSection: View {
         .djSessionFrostedSurface()
         .accessibilityIdentifier("about-ai-costs-section")
         .task(id: requestedScope) {
-            response = nil
-            failedScope = nil
-            guard let requestedScope else { return }
-
-            let isCurrent: @MainActor @Sendable () -> Bool = { [model, history] in
-                Scope.current(model: model, history: history) == requestedScope
-            }
-            do {
-                let summary = try await model.withHomeAssistantClient(notifiesTransportFailure: false,
-                                                                       resultIsCurrent: isCurrent) {
-                    try await $0.aiCostSummary()
+            await observation.refresh(scope: requestedScope, currentScope: { [model, history] in
+                Scope.current(model: model, history: history)
+            }) { scope, isCurrent in
+                try await model.withHomeAssistantClient(notifiesTransportFailure: false, resultIsCurrent: isCurrent) {
+                    try await $0.aiCostSummary(expectedProfileID: scope.profile)
                 }
-                guard !Task.isCancelled, isCurrent() else { return }
-                response = (requestedScope, summary)
-            } catch {
-                guard !Task.isCancelled, isCurrent() else { return }
-                failedScope = requestedScope
             }
         }
     }

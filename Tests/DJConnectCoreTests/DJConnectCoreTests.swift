@@ -7473,8 +7473,10 @@ func webSocketCancellationAndAuthoritativeFailuresNeverReplayHTTP(kind: String) 
         #expect(request.value(forHTTPHeaderField: "X-DJConnect-Device-ID") == identity.deviceID)
         #expect(request.value(forHTTPHeaderField: "X-DJConnect-Client-Type") == "ios")
         #expect(request.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+        #expect(request.value(forHTTPHeaderField: "X-DJConnect-Profile-ID") == "profile-a")
+        #expect(request.url?.query == nil)
         return (try httpResponse(for: request, statusCode: 200), Data("""
-        {"currency":"EUR","window_days":30,"channels":[
+        {"profile_id":"profile-a","currency":"EUR","window_days":30,"channels":[
           {"id":"ask_dj","estimated_cost_eur":2.30,"partial":true},
           {"id":"stt","estimated_cost_eur":null}
         ]}
@@ -7483,10 +7485,97 @@ func webSocketCancellationAndAuthoritativeFailuresNeverReplayHTTP(kind: String) 
     let client = DJConnectClient(baseURL: try #require(URL(string: "https://ai-costs.test")),
                                  identity: identity, tokenStore: DJConnectInMemoryTokenStore(token: "test-token"),
                                  session: session)
-    let summary = try await client.aiCostSummary()
+    let summary = try await client.aiCostSummary(expectedProfileID: "profile-a")
     #expect(summary.channels.first?.estimatedCostEUR == Decimal(string: "2.30"))
     #expect(summary.channels.first?.partial == true)
     #expect(summary.channels.last?.estimatedCostEUR == nil)
+}
+
+@Test(.isolatedClientResources)
+func aiCostSummaryRejectsOtherAndUnboundProfileReplies() async throws {
+    let identity = DJConnectIdentity(deviceID: "djconnect-ios-ABCDEF123456", deviceName: "Test iPad",
+                                     clientType: .ios, firmware: "4.1.0", appVersion: "4.1.0", platform: .ios)
+    let session = mockSession(host: "ai-costs-binding.test") { request in
+        let actualOwner: String
+        switch request.value(forHTTPHeaderField: "X-DJConnect-Profile-ID") {
+        case "profile-a": actualOwner = #""profile_id":"profile-b","#
+        default: actualOwner = ""
+        }
+        let body = "{\(actualOwner)\"currency\":\"EUR\",\"window_days\":30,\"channels\":[]}"
+        return (try httpResponse(for: request, statusCode: 200), Data(body.utf8))
+    }
+    let client = DJConnectClient(baseURL: try #require(URL(string: "https://ai-costs-binding.test")),
+                                 identity: identity, tokenStore: DJConnectInMemoryTokenStore(token: "test-token"),
+                                 session: session)
+    await #expect(throws: DJConnectError.invalidResponse) {
+        try await client.aiCostSummary(expectedProfileID: "profile-a")
+    }
+    await #expect(throws: DJConnectError.self) {
+        try await client.aiCostSummary(expectedProfileID: "legacy-core")
+    }
+}
+
+@MainActor
+private final class AICostScopeHolder {
+    var scope: AboutAICostsObservation.Scope?
+
+    init(scope: AboutAICostsObservation.Scope?) {
+        self.scope = scope
+    }
+}
+
+@MainActor
+@Test(.isolatedClientResources)
+func aiCostObservationClearsOnProfileChangeAndDiscardsAnInFlightReply() async throws {
+    func scope(_ profile: String) -> AboutAICostsObservation.Scope {
+        .init(profile: profile, epoch: UUID(), device: "device", localAddress: "http://ha.local:8123",
+              remoteAddress: "https://ha.example.test")
+    }
+    func summary(_ profile: String, cost: Int) throws -> DJConnectAICostSummary {
+        try JSONDecoder().decode(DJConnectAICostSummary.self, from: Data("""
+        {"profile_id":"\(profile)","currency":"EUR","window_days":30,"channels":[
+          {"id":"ask_dj","estimated_cost_eur":\(cost)}
+        ]}
+        """.utf8))
+    }
+    let previousProfile = scope("profile-a")
+    let nextProfile = scope("profile-b")
+    let scopeHolder = AICostScopeHolder(scope: previousProfile)
+    let currentScope: @MainActor @Sendable () -> AboutAICostsObservation.Scope? = { scopeHolder.scope }
+    let projection = AboutAICostsObservation()
+    let previousAmount = try summary("profile-a", cost: 31)
+    let currentAmount = try summary("profile-b", cost: 7)
+    await projection.refresh(scope: previousProfile, currentScope: currentScope) { _, _ in previousAmount }
+    #expect(projection.summary(for: previousProfile)?.channels.first?.estimatedCostEUR == 31)
+    #expect(projection.summary(for: nextProfile) == nil)
+
+    let gate = PushReplyGate()
+    let previousRefresh = Task {
+        await projection.refresh(scope: previousProfile, currentScope: currentScope) { requestedScope, isCurrent in
+            #expect(requestedScope == previousProfile)
+            #expect(isCurrent())
+            await withCheckedContinuation { continuation in
+                gate.install { continuation.resume() }
+            }
+            #expect(!isCurrent())
+            return previousAmount
+        }
+    }
+    defer { gate.release() }
+    try await gate.waitForRequest()
+    scopeHolder.scope = nextProfile
+    #expect(projection.summary(for: nextProfile) == nil)
+    await projection.refresh(scope: nextProfile, currentScope: currentScope) { requestedScope, isCurrent in
+        #expect(requestedScope == nextProfile)
+        #expect(isCurrent())
+        return currentAmount
+    }
+
+    gate.release()
+    await previousRefresh.value
+    #expect(projection.summary(for: previousProfile) == nil)
+    #expect(projection.summary(for: nextProfile)?.channels.first?.estimatedCostEUR == 7)
+    #expect(projection.failedScope == nil)
 }
 
 @Test(.isolatedClientResources) func commandPayloadsDoNotSendRemovedHAOverrideOptions() throws {
