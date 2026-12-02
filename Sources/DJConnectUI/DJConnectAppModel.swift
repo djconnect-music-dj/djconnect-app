@@ -4448,6 +4448,10 @@ public final class DJConnectAppModel: ObservableObject {
     private func resumeForegroundSessionOwners() async {
         if let hybridTransport { await hybridTransport.lifecycle(foreground: true) }
         guard isAppInForeground, !Task.isCancelled else { return }
+        if sessionHistory.profileScopeActive && !sessionHistory.hasAuthorizedOwner {
+            await sessionHistory.prepare()
+        }
+        guard isAppInForeground, !Task.isCancelled else { return }
         await refreshProfileDJSettings()
         guard isAppInForeground, !Task.isCancelled else { return }
         await refreshActiveDJSession()
