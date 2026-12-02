@@ -14173,6 +14173,9 @@ public final class DJConnectAppModel: ObservableObject {
                     let wantsWidgetPush = surfaces.contains(.widget)
                     if wantsWidgetPush != nativePushAllowed(.widget) {
                         setNativePushAllowed(wantsWidgetPush, for: .widget)
+                    } else if wantsWidgetPush {
+                        // Placement may arrive after the initial Session and consent read.
+                        refreshWidgetConsent(force: true)
                     }
                 }
                 // Installation-local WidgetKit token, separate from app APNs.

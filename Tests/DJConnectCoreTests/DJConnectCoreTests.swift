@@ -1194,6 +1194,17 @@ private func makePairedMusicDNAModel(
     #expect(watchAboutSource.contains("DJConnectApplicationVersion.releaseVersion"))
 }
 
+@Test(.isolatedClientResources) func currentWidgetPlacementReconcilesExistingConsentWhenItArrivesLast() throws {
+    let source = try loadRepositoryText("Sources/DJConnectUI/DJConnectAppModel.swift")
+    let observation = try #require(source.range(of: "observedWidgetPlacement = (pairing, hasPlacedWidget)"))
+    let tokenRead = try #require(source.range(of: "let observedBytes = await Self.currentWidgetPushTokenBytes()",
+                                              range: observation.upperBound..<source.endIndex))
+    let placement = source[observation.lowerBound..<tokenRead.lowerBound]
+    #expect(placement.contains("if wantsWidgetPush != nativePushAllowed(.widget)"))
+    #expect(placement.contains("else if wantsWidgetPush"))
+    #expect(placement.contains("refreshWidgetConsent(force: true)"))
+}
+
 @Test(.isolatedClientResources) func platformFourOneReleaseUsesMatchingPublicAndProtocolMetadata() {
     #expect(DJConnectApplicationVersion.publicReleaseIdentity == "4.1.0")
     #expect(DJConnectProtocolVersion.current == "4.1.0")
