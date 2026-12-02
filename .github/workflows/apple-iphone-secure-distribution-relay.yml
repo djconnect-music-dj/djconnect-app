@@ -61,6 +61,7 @@ jobs:
             release-apple-internal-4.1.0-40559-iphone-only) manifest_file=PLATFORM_4_1_APPLE_40559_IPHONE_ONLY_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40560-iphone-only) manifest_file=PLATFORM_4_1_APPLE_40560_IPHONE_ONLY_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40566-iphone-only) manifest_file=PLATFORM_4_1_APPLE_40566_IPHONE_ONLY_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.2-40570-iphone-only) manifest_file=PLATFORM_4_1_APPLE_40570_IPHONE_ONLY_OPERATIONAL_MANIFEST.json; manifest_version=4.1.2 ;;
             release-apple-internal-4.1.0-40547-private-devices) manifest_file=PLATFORM_4_1_APPLE_40547_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40548-private-devices) manifest_file=PLATFORM_4_1_APPLE_40548_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40549-private-devices) manifest_file=PLATFORM_4_1_APPLE_40549_PRIVATE_DEVICES_OPERATIONAL_MANIFEST.json; manifest_version=4.1.0 ;;
@@ -114,7 +115,7 @@ jobs:
           esac
           xcrun devicectl list devices --json-output devices.json >/dev/null
           jq -e --arg udid "$IPHONE_UDID" '[.result.devices[] | select(.hardwareProperties.udid == $udid and .hardwareProperties.deviceType == "iPhone" and .hardwareProperties.reality == "physical" and .deviceProperties.developerModeStatus == "enabled")] | length == 1' devices.json >/dev/null
-          if [[ "$MANIFEST_ID" != release-apple-internal-4.1.0-40546-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40555-iphone-ipads && "$MANIFEST_ID" != release-apple-internal-4.1.0-40558-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40559-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40560-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40566-iphone-only ]]; then
+          if [[ "$MANIFEST_ID" != release-apple-internal-4.1.0-40546-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40555-iphone-ipads && "$MANIFEST_ID" != release-apple-internal-4.1.0-40558-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40559-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40560-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40566-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.2-40570-iphone-only ]]; then
             test -n "$WATCH_UDID"
             jq -e --arg udid "$WATCH_UDID" '[.result.devices[] | select(.hardwareProperties.udid == $udid and .hardwareProperties.deviceType == "appleWatch" and .hardwareProperties.reality == "physical" and .deviceProperties.developerModeStatus == "enabled")] | length == 1' devices.json >/dev/null
           fi
@@ -144,13 +145,14 @@ jobs:
             fi
           }
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_bundle/Info.plist")" = dev.djconnect.ios
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads || "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40559-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40560-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40566-iphone-only ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads || "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40559-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40560-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40566-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.2-40570-iphone-only ]]; then
             expected_build=40546
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads ]; then expected_build=40555; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-only ]; then expected_build=40558; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40559-iphone-only ]; then expected_build=40559; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40560-iphone-only ]; then expected_build=40560; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40566-iphone-only ]; then expected_build=40566; fi
+            if [ "$MANIFEST_ID" = release-apple-internal-4.1.2-40570-iphone-only ]; then expected_build=40570; fi
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Info.plist")" = "$expected_build"
             Tools/release/resign_internal_ios_bundle.sh "$app_bundle" "$SIGNING_IDENTITY" "$IPHONE_UDID"
             test ! -e "$app_bundle/Watch"
@@ -193,7 +195,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os
-          standalone = os.environ["MANIFEST_ID"] in {"release-apple-internal-4.1.0-40546-iphone-only", "release-apple-internal-4.1.0-40555-iphone-ipads", "release-apple-internal-4.1.0-40558-iphone-only", "release-apple-internal-4.1.0-40559-iphone-only", "release-apple-internal-4.1.0-40560-iphone-only", "release-apple-internal-4.1.0-40566-iphone-only"}
+          standalone = os.environ["MANIFEST_ID"] in {"release-apple-internal-4.1.0-40546-iphone-only", "release-apple-internal-4.1.0-40555-iphone-ipads", "release-apple-internal-4.1.0-40558-iphone-only", "release-apple-internal-4.1.0-40559-iphone-only", "release-apple-internal-4.1.0-40560-iphone-only", "release-apple-internal-4.1.0-40566-iphone-only", "release-apple-internal-4.1.2-40570-iphone-only"}
           json.dump({"kind":"apple_private_iphone_deployment","candidate_sha":os.environ["CANDIDATE_SHA"],"manifest_id":os.environ["MANIFEST_ID"],"artifact_id":os.environ["ARTIFACT_ID"],"artifact_sha256":os.environ["ARTIFACT_SHA256"],"target":"apple_private_device","target_device":"iphone","paired_watch_validation":"disabled" if standalone else "required","paired_watch_installation":"skipped" if standalone else "completed","deployment_result":"DEPLOYED_PENDING_SMOKE"}, open("apple-iphone-deployment-evidence.json", "w"), sort_keys=True)
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
