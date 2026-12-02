@@ -701,8 +701,10 @@ the requested tag, confirms `project.yml` `MARKETING_VERSION` matches the
 requested version, runs Swift tests, archives `DJConnectIOS`, exports an App
 Store Connect IPA, and uploads it to TestFlight. It does not submit for App
 Review, assign testers, promote a build, or retain the signed IPA as an
-artifact. The export sets `testFlightInternalTestingOnly` so CI-created beta
-builds cannot be used for external TestFlight or App Store distribution.
+artifact. The export is eligible for external TestFlight after the separate
+App Store Connect beta review and tester assignment. The archive and export
+use individual production provisioning profiles for the phone app, iOS widget,
+Watch app and Smart Stack extension.
 
 Required GitHub Actions secrets for TestFlight beta upload:
 
@@ -711,7 +713,9 @@ APPLE_TEAM_ID
 IOS_DISTRIBUTION_CERTIFICATE_BASE64
 IOS_DISTRIBUTION_CERTIFICATE_PASSWORD
 IOS_APP_STORE_PROFILE_BASE64
-IOS_APP_STORE_PROFILE_NAME
+WIDGET_APP_STORE_PROFILE_BASE64
+WATCH_APP_STORE_PROFILE_BASE64
+SMART_STACK_APP_STORE_PROFILE_BASE64
 APP_STORE_CONNECT_API_KEY_ID
 APP_STORE_CONNECT_API_ISSUER_ID
 APP_STORE_CONNECT_API_KEY_BASE64
