@@ -95,6 +95,10 @@ jobs:
               test "$TARGET_DEVICE" = ipad-mini
               manifest_file=PLATFORM_4_1_APPLE_40568_IPAD_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.1-40569-ipad-mini)
+              test "$TARGET_DEVICE" = ipad-mini
+              manifest_file=PLATFORM_4_1_APPLE_40569_IPAD_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.1 ;;
             release-apple-internal-4.1.0-40561-ipad-pro)
               test "$TARGET_DEVICE" = ipad
               manifest_file=PLATFORM_4_1_APPLE_40561_IPAD_PRO_OPERATIONAL_MANIFEST.json
@@ -135,6 +139,7 @@ jobs:
             release-apple-internal-4.1.0-40564-ipad-mini|release-apple-internal-4.1.0-40564-ipad-pro) test "$release_build" = 40564 ;;
             release-apple-internal-4.1.0-40567-ipad-mini) test "$release_build" = 40567 ;;
             release-apple-internal-4.1.0-40568-ipad-mini) test "$release_build" = 40568 ;;
+            release-apple-internal-4.1.1-40569-ipad-mini) test "$release_build" = 40569 ;;
           esac
           printf '%s' "$release_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
           /usr/bin/python3 Tools/release/private_apple_artifact.py "$manifest" "$TARGET_DEVICE"
@@ -188,6 +193,9 @@ jobs:
           Tools/release/resign_internal_ios_bundle.sh "$app_bundle" "$SIGNING_IDENTITY" "$IPAD_UDID"
           test ! -e "$app_bundle/Watch"
           echo 'Signed standalone iPad bundle.'
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.1-40569-ipad-mini ]]; then
+            [[ "$(shasum -a 256 "$app_bundle/embedded.mobileprovision" | awk '{print $1}')" = "8cba7e7dbb3bb2fe16526c9155d3b416a672f8d42ca80a7001450b5d274e50ef" ]]
+          fi
           if [[ "$TARGET_DEVICE" = ipad-mini ]]; then
             receipt="apple-ipad-signed-host-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
             if /usr/bin/python3 Tools/release/signed_iphone_host_receipt.py "$app_bundle" "$receipt" --target-device ipad-mini; then
