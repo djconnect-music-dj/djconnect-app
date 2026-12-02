@@ -3586,6 +3586,7 @@
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.djconnect.ios;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DJCONNECT_TESTFLIGHT_PROFILE_IOS)";
 				PRODUCT_NAME = DJConnect;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -3644,6 +3645,7 @@
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.djconnect.ios;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DJCONNECT_TESTFLIGHT_PROFILE_IOS)";
 				PRODUCT_NAME = DJConnect;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -4054,6 +4056,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.djconnect.ios.watch.complications;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DJCONNECT_TESTFLIGHT_PROFILE_SMART_STACK)";
 				PRODUCT_NAME = DJConnectComplications;
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -4085,6 +4088,7 @@
 				CODE_SIGN_ENTITLEMENTS = Apps/DJConnectWatch/DJConnectWatch.entitlements;
 				INFOPLIST_FILE = Apps/DJConnectWatch/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.djconnect.ios.watch;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DJCONNECT_TESTFLIGHT_PROFILE_WATCH)";
 				PRODUCT_NAME = DJConnect;
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -4157,6 +4161,7 @@
 				CODE_SIGN_ENTITLEMENTS = Apps/DJConnectWatch/DJConnectWatch.entitlements;
 				INFOPLIST_FILE = Apps/DJConnectWatch/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.djconnect.ios.watch;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DJCONNECT_TESTFLIGHT_PROFILE_WATCH)";
 				PRODUCT_NAME = DJConnect;
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -4191,6 +4196,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.djconnect.ios.watch.complications;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DJCONNECT_TESTFLIGHT_PROFILE_SMART_STACK)";
 				PRODUCT_NAME = DJConnectComplications;
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -4209,6 +4215,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "dev.djconnect.ios.track-insight-widget";
+				PROVISIONING_PROFILE_SPECIFIER = "$(DJCONNECT_TESTFLIGHT_PROFILE_WIDGET)";
 				PRODUCT_NAME = DJConnectWidget;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -4227,6 +4234,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "dev.djconnect.ios.track-insight-widget";
+				PROVISIONING_PROFILE_SPECIFIER = "$(DJCONNECT_TESTFLIGHT_PROFILE_WIDGET)";
 				PRODUCT_NAME = DJConnectWidget;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
