@@ -15,6 +15,7 @@ settings:
     MARKETING_VERSION: "4.1.1"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
+    DJCONNECT_APNS_SIGNING_ENVIRONMENT: development
 packages:
   JOSESwift:
     url: https://github.com/airsidemobile/JOSESwift.git
@@ -111,6 +112,7 @@ targets:
     info:
       path: Apps/DJConnectIOS/Info.plist
       properties:
+        DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         DJConnectTrustedPairingIssuerBaseURL: https://api.djconnect.dev
         CFBundleDisplayName: DJConnect
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -247,6 +249,7 @@ targets:
     info:
       path: Apps/DJConnectWatch/Info.plist
       properties:
+        DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         CFBundleDisplayName: DJConnect
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -292,6 +295,7 @@ targets:
     info:
       path: Apps/DJConnectWatchComplications/Info.plist
       properties:
+        DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         CFBundleDisplayName: DJConnect
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -317,6 +321,7 @@ targets:
     info:
       path: Apps/DJConnectTrackInsightWidgets/Info.plist
       properties:
+        DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         CFBundleDisplayName: DJConnect
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -341,6 +346,7 @@ targets:
     info:
       path: Apps/DJConnectTrackInsightWidgets/Info.plist
       properties:
+        DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         CFBundleDisplayName: DJConnect
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
