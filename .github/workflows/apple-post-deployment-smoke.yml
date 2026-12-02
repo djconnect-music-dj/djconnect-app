@@ -97,6 +97,10 @@ jobs:
               test "$TARGET_DEVICE" = macmini
               manifest_file=PLATFORM_4_1_APPLE_40564_MAC_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.0 ;;
+            release-apple-internal-4.1.0-40567-mac-mini)
+              test "$TARGET_DEVICE" = macmini
+              manifest_file=PLATFORM_4_1_APPLE_40567_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.0 ;;
             release-apple-internal-4.1.0-40561-macs)
               test "$TARGET_DEVICE" = macbook
               manifest_file=PLATFORM_4_1_APPLE_40561_MACS_OPERATIONAL_MANIFEST.json
@@ -195,6 +199,8 @@ jobs:
             expected_build=40563
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40564-mac-mini ] || [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40564-macs ]; then
             expected_build=40564
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40567-mac-mini ]; then
+            expected_build=40567
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
             expected_build=40553
           fi
