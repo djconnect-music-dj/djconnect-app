@@ -1205,8 +1205,16 @@ private func makePairedMusicDNAModel(
     #expect(placement.contains("refreshWidgetConsent(force: true)"))
 }
 
-@Test(.isolatedClientResources) func platformFourOneReleaseUsesMatchingPublicAndProtocolMetadata() {
-    #expect(DJConnectApplicationVersion.publicReleaseIdentity == "4.1.0")
+@Test(.isolatedClientResources) func appleReleaseIdentityMatchesBothProjectConfigurations() throws {
+    let source = try loadRepositoryText("project.yml")
+    let generated = try loadRepositoryText("DJConnectApp.xcodeproj/project.pbxproj")
+    let release = DJConnectApplicationVersion.publicReleaseIdentity
+    let buildSetting = try #require(source.split(separator: "\n").first { $0.contains("CURRENT_PROJECT_VERSION:") })
+    let build = try #require(buildSetting.split(separator: "\"").dropFirst().first)
+    #expect((Int(build) ?? 0) > 0)
+    #expect(source.contains("MARKETING_VERSION: \"\(release)\""))
+    #expect(generated.components(separatedBy: "MARKETING_VERSION = \(release);").count == 3)
+    #expect(generated.components(separatedBy: "CURRENT_PROJECT_VERSION = \(build);").count == 3)
     #expect(DJConnectProtocolVersion.current == "4.1.0")
 }
 

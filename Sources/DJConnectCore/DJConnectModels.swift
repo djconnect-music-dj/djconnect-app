@@ -2,8 +2,8 @@ import Foundation
 import CoreFoundation
 
 public enum DJConnectApplicationVersion {
-    /// Public identity aligned with the native 4.1.0 package and HA contract line.
-    public static let publicReleaseIdentity = "4.1.0"
+    /// Public app version declared by the Apple project. The protocol is versioned independently.
+    public static let publicReleaseIdentity = "4.1.1"
 
     public static var releaseVersion: String {
         bundleValue(for: "CFBundleShortVersionString")

@@ -151,6 +151,15 @@ git diff --check
 ./cleanup_old_releases.sh --keep 1 --keep-workflow-runs 1 --execute
 ```
 
+### Apple release numbering
+
+Advance the Apple app patch version and the integer bundle build number once
+per new qualified build. Use the latest staged Apple build as the starting
+point. For example, 4.1.0 build 40568 is followed by 4.1.1 build 40569 and
+4.1.2 build 40570. Keep both values identical across the Apple targets and
+update the project settings before building. The DJConnect transport protocol
+retains its own version and only changes when the protocol contract changes.
+
 ### Every Release: iOS/iPadOS App Store Or TestFlight
 
 - Open `DJConnectApp.xcodeproj` in Xcode.
