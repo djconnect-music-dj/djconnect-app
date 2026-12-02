@@ -3967,6 +3967,65 @@ func outputSelectionImmediatelyReadsConfirmedDevicesAfterAcceptance(acceptanceIn
 }
 
 
+@Test(.isolatedClientResources, arguments: ["caption", "different-text", "different-request", "expired"])
+@MainActor func firstCatalogueAnswerKeepsClickableRowsAfterHistoryRefresh(_ scenario: String) async throws {
+    let receipt = try historyObject()
+    let profile = try historyData(try #require(receipt["later_historical_answer"]))
+    let caps = Data(#"{"capabilities":{"session_conversation_history":true},"contract_versions":{"session_conversation_history":1}}"#.utf8)
+    let fixture = HistoryWireFixture { request in
+        (200, request.url!.path.hasSuffix("/capabilities") ? caps : profile, 0)
+    }
+    defer { fixture.close() }
+    let (model, defaults, name) = fixture.model()
+    defer { model.markInactiveSession(); defaults.removePersistentDomain(forName: name) }
+    await model.sessionHistory.prepare()
+    #expect(model.sessionHistory.profileScopeActive)
+
+    let caption = "2 nummers gevonden voor Pearl Jam."
+    let titles = ["Alive", "Given to Fly"]
+    let actions: [[String: Any]] = titles.enumerated().map { index, title in
+        let uri = "spotify:track:" + String(repeating: String(index + 1), count: 22)
+        let actionID = "action-\(index)"
+        return ["id": uri, "kind": "track", "title": title, "artist": "Pearl Jam", "uri": uri,
+                "command": "ask_dj_play_recommendation", "result_set_id": "result-pearl-jam", "action_id": actionID,
+                "value": ["uri": uri, "result_set_id": "result-pearl-jam", "action_id": actionID]]
+    }
+    let assistant: [String: Any] = [
+        "id": "pearl-jam-reply", "role": "assistant", "client_message_id": "pearl-jam-request",
+        "text": caption + "\n1. Alive — Pearl Jam\n2. Given to Fly — Pearl Jam",
+        "created_at": "2026-10-14T00:00:00Z", "text_source": "qualified_catalog_result",
+        "items": actions, "playback_actions": actions
+    ]
+    let reply = try JSONDecoder().decode(DJConnectAskDJMessageResponse.self, from: historyData([
+        "history_revision": 1000, "clear_revision": 0, "messages": [assistant],
+        "result_set": ["schema_version": 1, "result_set_id": "result-pearl-jam", "expires_in": scenario == "expired" ? 0 : 60,
+                       "items": actions]
+    ]))
+    #expect(model.applyProfileConversationResponse(reply, fallback: nil))
+    var archived = assistant
+    archived.removeValue(forKey: "items")
+    archived.removeValue(forKey: "playback_actions")
+    archived.removeValue(forKey: "text_source")
+    archived["text"] = scenario == "different-text" ? "The catalogue changed." : caption
+    if scenario == "different-request" { archived["client_message_id"] = "another-request" }
+    for revision in 1001...1002 {
+        let history = try JSONDecoder().decode(DJConnectAskDJHistoryResponse.self, from: historyData([
+            "history_revision": revision, "clear_revision": 0, "messages": [archived]
+        ]))
+        #expect(model.applyProfileConversationHistory(history))
+        let visible = try #require(model.askDJMessages.first { $0.serverID == "pearl-jam-reply" })
+        #expect(visible.text == archived["text"] as? String)
+        if scenario == "caption" {
+            #expect(visible.items.map(\.title) == titles)
+            #expect(visible.items.compactMap { visible.playbackAction(forHistoryItem: $0)?.actionID } == ["action-0", "action-1"])
+        } else {
+            #expect(visible.items.isEmpty && visible.playbackActions.isEmpty)
+        }
+    }
+    model.sessionHistory.suspend()
+    #expect(model.askDJMessages.allSatisfy { $0.items.isEmpty && $0.playbackActions.isEmpty })
+}
+
 @Test(.isolatedClientResources, arguments: ["newer", "background"])
 @MainActor func obsoleteDiscoveryFeedCannotRestoreOldArtwork(scenario: String) async throws {
     func feed(_ revision: Int) throws -> Data {
