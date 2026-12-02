@@ -44,6 +44,7 @@ def verify_binding(manifest, *, manifest_id, source_sha, source_repository, devi
         "release-apple-internal-4.1.0-40558-iphone-only",
         "release-apple-internal-4.1.0-40559-iphone-only",
         "release-apple-internal-4.1.0-40560-iphone-only",
+        "release-apple-internal-4.1.0-40566-iphone-only",
     }:
         if manifest.get("deployment_constraints", {}).get("iphone_only_route") != "APPROVED":
             raise ValueError("Standalone iPhone deployment is not approved")
