@@ -389,6 +389,7 @@ public enum DJConnectHomeScreenAction: String, Equatable, Sendable {
     case discovery = "dev.djconnect.action.discovery"
     case playlists = "dev.djconnect.action.playlists"
     case about = "dev.djconnect.action.about"
+    case aiCosts = "dev.djconnect.action.ai-costs"
 
     public init?(deepLinkURL url: URL) {
         guard url.scheme?.lowercased() == "djconnect" else {
@@ -2588,6 +2589,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
     @Published public private(set) var trackInsightNavigationRequestID: UUID?
     @Published public private(set) var homeScreenActionRequest: DJConnectHomeScreenActionRequest?
+    @Published private(set) var aboutAICostsNavigationRequest: UUID?
     @Published public var queue: [String] = []
     @Published public var playlists: [String] = []
     @Published public var availableOutputs: [DJConnectOutputDevice] = []
@@ -4445,6 +4447,10 @@ public final class DJConnectAppModel: ObservableObject {
 
     private func resumeForegroundSessionOwners() async {
         if let hybridTransport { await hybridTransport.lifecycle(foreground: true) }
+        guard isAppInForeground, !Task.isCancelled else { return }
+        if sessionHistory.profileScopeActive && !sessionHistory.hasAuthorizedOwner {
+            await sessionHistory.prepare()
+        }
         guard isAppInForeground, !Task.isCancelled else { return }
         await refreshProfileDJSettings()
         guard isAppInForeground, !Task.isCancelled else { return }
@@ -7384,9 +7390,10 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     public func performHomeScreenAction(_ action: DJConnectHomeScreenAction) {
+        aboutAICostsNavigationRequest = action == .aiCosts ? UUID() : nil
         homeScreenActionRequest = DJConnectHomeScreenActionRequest(action: action)
         switch action {
-        case .djSession, .nowPlaying, .queue, .discovery, .playlists, .about:
+        case .djSession, .nowPlaying, .queue, .discovery, .playlists, .about, .aiCosts:
             break
         case .askDJ:
             prepareAskDJHistoryForDisplay()
@@ -7402,6 +7409,10 @@ public final class DJConnectAppModel: ObservableObject {
         }
         performHomeScreenAction(action)
         return true
+    }
+
+    func clearAboutAICostsNavigationRequest(_ request: UUID) {
+        if aboutAICostsNavigationRequest == request { aboutAICostsNavigationRequest = nil }
     }
 
     public func clearHomeScreenActionRequest(_ request: DJConnectHomeScreenActionRequest) {
@@ -9069,6 +9080,10 @@ public final class DJConnectAppModel: ObservableObject {
             guard generation == moodCapabilityGeneration, epoch == sessionHistory.responseEpoch, isAppInForeground, pairingStatus == .paired else { return }
             guard !Task.isCancelled else { return }
             applyAcceptedMoodCapabilities(caps)
+            if caps.sharedSettingsAvailable, let sessionID = activeDJSession?.id,
+               profileDJSettings.response?.snapshot.session?.session_id != sessionID {
+                await refreshProfileDJSettings()
+            }
         } catch {
             cancelledRead = handleMoodCapabilityReadFailure(error, generation: generation, epoch: epoch)
         }
@@ -9999,6 +10014,17 @@ public final class DJConnectAppModel: ObservableObject {
         }
     }
 
+    func canChangeActiveSessionMood(sessionID: String, epoch: UUID) -> Bool {
+        guard epoch == sessionHistory.responseEpoch, let session = activeDJSession, session.id == sessionID,
+              !activeMoodPending else { return false }
+        if isDemoMode { return activeMoodAvailable && session.confirmedMoodRevision != nil }
+        guard isAppInForeground, pairingStatus == .paired else { return false }
+        if activeSharedSettingsRequired || profileDJSettings.negotiated {
+            return profileDJSettings.canEdit && profileDJSettings.response?.snapshot.session?.session_id == sessionID
+        }
+        return sessionHistory.hasAuthorizedOwner && activeMoodAvailable && session.confirmedMoodRevision != nil
+    }
+
     public func changeActiveSessionMood(_ mood: String, expectedSessionID: String? = nil, expectedEpoch: UUID? = nil) async {
         guard expectedSessionID == nil || activeDJSession?.id == expectedSessionID,
               expectedEpoch == nil || sessionHistory.responseEpoch == expectedEpoch else { return }
@@ -10009,15 +10035,15 @@ public final class DJConnectAppModel: ObservableObject {
             demo.broadcast.session.selectedMood = mood; demo.broadcast.session.moodRevision = revision
             activeDJSession = demo; return
         }
+        guard let current = activeDJSession, !activeMoodPending, isAppInForeground, pairingStatus == .paired,
+              ["chill", "groove", "energy", "party"].contains(mood) else { return }
         if activeSharedSettingsRequired || profileDJSettings.negotiated {
-            guard profileDJSettings.response?.snapshot.session?.session_id == activeDJSession?.id,
-                  profileDJSettings.canEdit else { return }
+            guard profileDJSettings.canEdit,
+                  profileDJSettings.response?.snapshot.session?.session_id == current.id else { return }
             scheduleProfileDJChoice(.init(mood: mood))
             return
         }
-        guard activeMoodAvailable, !activeMoodPending, isAppInForeground, pairingStatus == .paired,
-              let current = activeDJSession, let revision = current.confirmedMoodRevision,
-              ["chill", "groove", "energy", "party"].contains(mood) else { return }
+        guard activeMoodAvailable, let revision = current.confirmedMoodRevision else { return }
         let epoch = sessionHistory.responseEpoch
         let generation = UUID(); moodOperationGeneration = generation
         activeMoodPending = true; activeMoodError = nil
@@ -12982,7 +13008,7 @@ public final class DJConnectAppModel: ObservableObject {
 
     private func finishAskDJHistoryProjection(_ response: DJConnectAskDJHistoryResponse) {
         liveConversationPresentations = liveConversationPresentations.filter { id, live in
-            askDJMessages.contains(where: { $0.serverID == id && $0.text == live.message.text })
+            askDJMessages.contains(where: { $0.serverID == id && matchesLiveAskDJPresentation(live, message: $0) })
         }
         persistAskDJRevisions(historyRevision: response.historyRevision, clearRevision: response.clearRevision)
         saveAskDJMessages()
@@ -13024,14 +13050,23 @@ public final class DJConnectAppModel: ObservableObject {
             message.trackInsight = nil
         }
         guard let id = message.serverID, let live = liveConversationPresentations[id],
-              live.epoch == sessionHistory.responseEpoch, live.deadline.map({ $0 > Date() }) ?? true,
-              live.message.clientMessageID == message.clientMessageID,
-              live.message.text == message.text else { return message }
+              matchesLiveAskDJPresentation(live, message: message) else { return message }
         var result = message
         result.images = live.message.images; result.links = live.message.links
         result.items = live.message.items; result.trackInsight = live.message.trackInsight
         result.playbackActions = live.message.playbackActions
         return result
+    }
+
+    private func matchesLiveAskDJPresentation(_ live: LiveConversationPresentation, message: DJConnectAskDJMessage) -> Bool {
+        guard live.epoch == sessionHistory.responseEpoch, live.deadline.map({ $0 > Date() }) ?? true,
+              live.message.role == message.role,
+              live.message.clientMessageID == message.clientMessageID else { return false }
+        if live.message.text == message.text { return true }
+        // Core archives the caption while the live response includes numbered rows.
+        // Match only the caption left after removing those exact structured rows.
+        return live.message.textSource == "qualified_catalog_result"
+            && live.message.catalogueTextForDisplay == message.text
     }
 
     private func applyTrackInsightIfNeeded(from response: DJConnectAskDJMessageResponse, open: Bool) {
@@ -14138,6 +14173,9 @@ public final class DJConnectAppModel: ObservableObject {
                     let wantsWidgetPush = surfaces.contains(.widget)
                     if wantsWidgetPush != nativePushAllowed(.widget) {
                         setNativePushAllowed(wantsWidgetPush, for: .widget)
+                    } else if wantsWidgetPush {
+                        // Placement may arrive after the initial Session and consent read.
+                        refreshWidgetConsent(force: true)
                     }
                 }
                 // Installation-local WidgetKit token, separate from app APNs.

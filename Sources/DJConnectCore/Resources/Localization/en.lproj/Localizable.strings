@@ -1976,3 +1976,17 @@
 "ui.live.requested" = "Requested";
 "ui.live.requested_empty" = "No requested tracks are waiting.";
 "ui.live.requested_scheduled" = "Scheduled";
+
+"ui.ai_costs.title" = "AI costs";
+"ui.ai_costs.period" = "Estimated costs over the last 30 days.";
+"ui.ai_costs.empty" = "No costs recorded yet.";
+"ui.ai_costs.unavailable" = "AI costs are currently unavailable.";
+"ui.ai_costs.loading" = "Loading AI costs";
+"ui.ai_costs.unknown" = "Unknown";
+"ui.ai_costs.partial" = "Partial estimate";
+"ui.ai_costs.channel.ask_dj" = "Ask DJ";
+"ui.ai_costs.channel.tts" = "Speech synthesis";
+"ui.ai_costs.channel.stt" = "Speech recognition";
+"ui.ai_costs.channel.music_canvas" = "Music Canvas";
+"ui.ai_costs.channel.dj_session" = "DJ session contributions";
+"ui.ai_costs.channel.other" = "Other AI features";

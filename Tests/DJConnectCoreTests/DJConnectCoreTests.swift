@@ -1194,8 +1194,27 @@ private func makePairedMusicDNAModel(
     #expect(watchAboutSource.contains("DJConnectApplicationVersion.releaseVersion"))
 }
 
-@Test(.isolatedClientResources) func platformFourOneReleaseUsesMatchingPublicAndProtocolMetadata() {
-    #expect(DJConnectApplicationVersion.publicReleaseIdentity == "4.1.0")
+@Test(.isolatedClientResources) func currentWidgetPlacementReconcilesExistingConsentWhenItArrivesLast() throws {
+    let source = try loadRepositoryText("Sources/DJConnectUI/DJConnectAppModel.swift")
+    let observation = try #require(source.range(of: "observedWidgetPlacement = (pairing, hasPlacedWidget)"))
+    let tokenRead = try #require(source.range(of: "let observedBytes = await Self.currentWidgetPushTokenBytes()",
+                                              range: observation.upperBound..<source.endIndex))
+    let placement = source[observation.lowerBound..<tokenRead.lowerBound]
+    #expect(placement.contains("if wantsWidgetPush != nativePushAllowed(.widget)"))
+    #expect(placement.contains("else if wantsWidgetPush"))
+    #expect(placement.contains("refreshWidgetConsent(force: true)"))
+}
+
+@Test(.isolatedClientResources) func appleReleaseIdentityMatchesBothProjectConfigurations() throws {
+    let source = try loadRepositoryText("project.yml")
+    let generated = try loadRepositoryText("DJConnectApp.xcodeproj/project.pbxproj")
+    let release = DJConnectApplicationVersion.publicReleaseIdentity
+    let buildSetting = try #require(source.split(separator: "\n").first { $0.contains("CURRENT_PROJECT_VERSION:") })
+    let build = try #require(buildSetting.split(separator: "\"").dropFirst().first)
+    #expect((Int(build) ?? 0) > 0)
+    #expect(source.contains("MARKETING_VERSION: \"\(release)\""))
+    #expect(generated.components(separatedBy: "MARKETING_VERSION = \(release);").count == 3)
+    #expect(generated.components(separatedBy: "CURRENT_PROJECT_VERSION = \(build);").count == 3)
     #expect(DJConnectProtocolVersion.current == "4.1.0")
 }
 
@@ -7463,6 +7482,121 @@ func webSocketCancellationAndAuthoritativeFailuresNeverReplayHTTP(kind: String) 
     #expect(DJConnectAppModel.commandLimit(for: "play") == nil)
 }
 
+@Test(.isolatedClientResources) func aiCostSummaryUsesPairedReadAndPreservesUnknownCosts() async throws {
+    let identity = DJConnectIdentity(deviceID: "djconnect-ios-ABCDEF123456", deviceName: "Test iPad",
+                                     clientType: .ios, firmware: "4.1.0", appVersion: "4.1.0", platform: .ios)
+    let session = mockSession(host: "ai-costs.test") { request in
+        #expect(request.url?.path == "/api/djconnect/v1/ai/usage/costs")
+        #expect(request.httpMethod == "GET")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token")
+        #expect(request.value(forHTTPHeaderField: "X-DJConnect-Device-ID") == identity.deviceID)
+        #expect(request.value(forHTTPHeaderField: "X-DJConnect-Client-Type") == "ios")
+        #expect(request.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+        #expect(request.value(forHTTPHeaderField: "X-DJConnect-Profile-ID") == "profile-a")
+        #expect(request.url?.query == nil)
+        return (try httpResponse(for: request, statusCode: 200), Data("""
+        {"profile_id":"profile-a","currency":"EUR","window_days":30,"channels":[
+          {"id":"ask_dj","estimated_cost_eur":2.30,"partial":true},
+          {"id":"stt","estimated_cost_eur":null}
+        ]}
+        """.utf8))
+    }
+    let client = DJConnectClient(baseURL: try #require(URL(string: "https://ai-costs.test")),
+                                 identity: identity, tokenStore: DJConnectInMemoryTokenStore(token: "test-token"),
+                                 session: session)
+    let summary = try await client.aiCostSummary(expectedProfileID: "profile-a")
+    #expect(summary.channels.first?.estimatedCostEUR == Decimal(string: "2.30"))
+    #expect(summary.channels.first?.partial == true)
+    #expect(summary.channels.last?.estimatedCostEUR == nil)
+}
+
+@Test(.isolatedClientResources)
+func aiCostSummaryRejectsOtherAndUnboundProfileReplies() async throws {
+    let identity = DJConnectIdentity(deviceID: "djconnect-ios-ABCDEF123456", deviceName: "Test iPad",
+                                     clientType: .ios, firmware: "4.1.0", appVersion: "4.1.0", platform: .ios)
+    let session = mockSession(host: "ai-costs-binding.test") { request in
+        let actualOwner: String
+        switch request.value(forHTTPHeaderField: "X-DJConnect-Profile-ID") {
+        case "profile-a": actualOwner = #""profile_id":"profile-b","#
+        default: actualOwner = ""
+        }
+        let body = "{\(actualOwner)\"currency\":\"EUR\",\"window_days\":30,\"channels\":[]}"
+        return (try httpResponse(for: request, statusCode: 200), Data(body.utf8))
+    }
+    let client = DJConnectClient(baseURL: try #require(URL(string: "https://ai-costs-binding.test")),
+                                 identity: identity, tokenStore: DJConnectInMemoryTokenStore(token: "test-token"),
+                                 session: session)
+    await #expect(throws: DJConnectError.invalidResponse) {
+        try await client.aiCostSummary(expectedProfileID: "profile-a")
+    }
+    await #expect(throws: DJConnectError.self) {
+        try await client.aiCostSummary(expectedProfileID: "legacy-core")
+    }
+}
+
+@MainActor
+private final class AICostScopeHolder {
+    var scope: AboutAICostsObservation.Scope?
+
+    init(scope: AboutAICostsObservation.Scope?) {
+        self.scope = scope
+    }
+}
+
+@MainActor
+@Test(.isolatedClientResources)
+func aiCostObservationClearsOnProfileChangeAndDiscardsAnInFlightReply() async throws {
+    func scope(_ profile: String) -> AboutAICostsObservation.Scope {
+        .init(profile: profile, epoch: UUID(), device: "device", localAddress: "http://ha.local:8123",
+              remoteAddress: "https://ha.example.test")
+    }
+    func summary(_ profile: String, cost: Int) throws -> DJConnectAICostSummary {
+        try JSONDecoder().decode(DJConnectAICostSummary.self, from: Data("""
+        {"profile_id":"\(profile)","currency":"EUR","window_days":30,"channels":[
+          {"id":"ask_dj","estimated_cost_eur":\(cost)}
+        ]}
+        """.utf8))
+    }
+    let previousProfile = scope("profile-a")
+    let nextProfile = scope("profile-b")
+    let scopeHolder = AICostScopeHolder(scope: previousProfile)
+    let currentScope: @MainActor @Sendable () -> AboutAICostsObservation.Scope? = { scopeHolder.scope }
+    let projection = AboutAICostsObservation()
+    let previousAmount = try summary("profile-a", cost: 31)
+    let currentAmount = try summary("profile-b", cost: 7)
+    await projection.refresh(scope: previousProfile, currentScope: currentScope) { _, _ in previousAmount }
+    #expect(projection.summary(for: previousProfile)?.channels.first?.estimatedCostEUR == 31)
+    #expect(projection.summary(for: nextProfile) == nil)
+
+    let gate = PushReplyGate()
+    let previousRefresh = Task {
+        await projection.refresh(scope: previousProfile, currentScope: currentScope) { requestedScope, isCurrent in
+            #expect(requestedScope == previousProfile)
+            #expect(isCurrent())
+            await withCheckedContinuation { continuation in
+                gate.install { continuation.resume() }
+            }
+            #expect(!isCurrent())
+            return previousAmount
+        }
+    }
+    defer { gate.release() }
+    try await gate.waitForRequest()
+    scopeHolder.scope = nextProfile
+    #expect(projection.summary(for: nextProfile) == nil)
+    await projection.refresh(scope: nextProfile, currentScope: currentScope) { requestedScope, isCurrent in
+        #expect(requestedScope == nextProfile)
+        #expect(isCurrent())
+        return currentAmount
+    }
+
+    gate.release()
+    await previousRefresh.value
+    #expect(projection.summary(for: previousProfile) == nil)
+    #expect(projection.summary(for: nextProfile)?.channels.first?.estimatedCostEUR == 7)
+    #expect(projection.failedScope == nil)
+}
+
 @Test(.isolatedClientResources) func commandPayloadsDoNotSendRemovedHAOverrideOptions() throws {
     let identity = DJConnectIdentity(
         deviceID: "djconnect-ios-test",
@@ -13468,7 +13602,10 @@ func gamesKeepRoundSpritesAndMapTouchesIntoCenteredBoard(_ size: CGSize) {
     #expect(deployment.contains("macmini-build"))
     #expect(deployment.contains("StrictHostKeyChecking=yes"))
     #expect(deployment.contains("bash Tools/release/install_signed_macos_archive.sh"))
-    #expect(deployment.contains(#""installed_hosts": ["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]"#))
+    #expect(deployment.contains(#"["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]"#))
+    #expect(deployment.contains(#""installed_hosts": ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook""#))
+    #expect(smoke.contains(#".installed_hosts == ["macbook"]"#))
+    #expect(smoke.contains(#""smoked_hosts": ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook""#))
     #expect(installer.contains("signed archive checksum mismatch"))
     #expect(installer.contains("unexpected deployment host"))
     #expect(installer.contains("codesign --verify --deep --strict"))

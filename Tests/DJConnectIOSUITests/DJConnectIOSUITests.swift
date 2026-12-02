@@ -5,6 +5,60 @@ import UIKit
 final class DJConnectIOSUITests: XCTestCase {
     private var lastScreenshotPNG: Data?
 
+    /// Run on the iPad mini with the release under test installed, the session
+    /// widget on the current Home Screen page and the first track already playing.
+    /// Change to the second track from another controller after the baseline
+    /// attachment is captured. Leave DJConnect in the background throughout.
+    func testPhysicalSessionWidgetFollowsExternalTrackChange() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["DJCONNECT_PHYSICAL_WIDGET_QA"] == "1" else {
+            throw XCTSkip("Physical widget QA is not explicitly armed")
+        }
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires the selected physical iPad")
+        #else
+        continueAfterFailure = false
+        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
+        let first = try XCTUnwrap(environment["DJCONNECT_WIDGET_TRACK_BEFORE"])
+        let second = try XCTUnwrap(environment["DJCONNECT_WIDGET_TRACK_AFTER"])
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertFalse(second.isEmpty)
+        XCTAssertNotEqual(first, second)
+
+        let app = XCUIApplication()
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(home.wait(for: .runningForeground, timeout: 10))
+        let firstTrack = home.staticTexts.matching(NSPredicate(format: "label == %@", first))
+        let secondTrack = home.staticTexts.matching(NSPredicate(format: "label == %@", second))
+        XCTAssertTrue(firstTrack.firstMatch.waitForExistence(timeout: 20), "The baseline track must be visible on the Home Screen")
+        XCTAssertEqual(firstTrack.count, 1, "Use a distinctive track title visible only in the session widget")
+        XCTAssertFalse(secondTrack.firstMatch.exists, "The next track must be absent at the baseline")
+        XCTAssertNotEqual(app.state, .runningForeground)
+        attachWidgetScreen(home, named: "widget-track-before")
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(120))
+        while ContinuousClock.now < deadline {
+            XCTAssertEqual(home.state, .runningForeground)
+            XCTAssertNotEqual(app.state, .runningForeground)
+            if secondTrack.count == 1, !firstTrack.firstMatch.exists {
+                attachWidgetScreen(home, named: "widget-track-after")
+                return
+            }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        attachWidgetScreen(home, named: "widget-track-timeout")
+        XCTFail("The Home Screen did not replace the first track with the externally selected track within 120 seconds")
+        #endif
+    }
+
+    private func attachWidgetScreen(_ home: XCUIApplication, named name: String) {
+        let attachment = XCTAttachment(screenshot: home.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     /// Explicit physical QA only. Preserves real pairing/preferences, uses no
     /// demo/fixture arguments and sends no chat, playback or diagnostic upload.
     func testPhysicalLiveReadOnlySessionAndInsight() throws {

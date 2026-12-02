@@ -110,9 +110,15 @@ actor DJConnectPairedActionConnection {
         guard data.count <= 65_536 else { throw DJConnectHybridTransportError.invalidFrame }
         return try JSONDecoder().decode(HybridObject.self, from: data)
     }
+    func supportsProfileSettingsUpdate() async throws -> Bool {
+        try await prepare()
+        return commands.contains("djconnect/profile/settings/update")
+    }
+
     func request(type: String, body: HybridObject, timeout: TimeInterval? = nil) async throws -> (Data, Int) {
         try Task.checkCancellation()
         try await prepare()
+        guard commands.contains(type) else { throw DJConnectHybridTransportError.notSent }
         guard pending.count < 8, nextID <= 256, let socket, let connectionID else { throw DJConnectHybridTransportError.capacity }
         let id = nextID; nextID += 1
         let epoch = generation

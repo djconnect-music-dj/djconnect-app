@@ -2689,8 +2689,7 @@ private struct SessionMoodPopoverContent: View {
     private func text(_ key: String) -> String { DJConnectLocalization.localized(key: key, language: model.language) }
     private var session: DJConnectSessionRuntime? { model.activeDJSession?.id == sessionID ? model.activeDJSession : nil }
     private var canChange: Bool {
-        epoch == model.sessionHistory.responseEpoch && (model.isDemoMode || model.sessionHistory.hasAuthorizedOwner) &&
-        model.activeMoodAvailable && !model.activeMoodPending && session?.confirmedMoodRevision != nil
+        model.canChangeActiveSessionMood(sessionID: sessionID, epoch: epoch)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2702,7 +2701,7 @@ private struct SessionMoodPopoverContent: View {
                 guard canChange, moods.indices.contains(index) else { return }
                 Task { await model.changeActiveSessionMood(moods[index], expectedSessionID: sessionID, expectedEpoch: epoch) }
             }
-            .disabled(!canChange || (model.profileDJSettings.negotiated && !model.profileDJSettings.canEdit))
+            .disabled(!canChange)
             .accessibilityIdentifier("active-session-mood")
             if let error = model.activeMoodError { Text(error).font(.caption).foregroundStyle(.secondary) }
             else if !canChange && !model.activeMoodPending { Text(text("ui.session.mood.unavailable")).font(.caption).foregroundStyle(.secondary) }
@@ -2917,7 +2916,6 @@ struct ActiveSessionMoodToolbar: View {
     }
     private let moods = ["chill", "groove", "energy", "party"]
     private var selectedIndex: Int { moods.firstIndex(of: session.selectedMood) ?? 0 }
-    private var canChange: Bool { (model.isDemoMode || history.hasAuthorizedOwner) && model.activeMoodAvailable && !model.activeMoodPending && session.confirmedMoodRevision != nil }
     private func text(_ key: String) -> String { DJConnectLocalization.localized(key: key, language: model.language) }
     var body: some View {
         Button {
@@ -2934,6 +2932,7 @@ struct ActiveSessionMoodToolbar: View {
         .sessionIntroductionTarget("toolbar-mood")
         .help(text("ui.session.select_mood"))
         .popover(item: $moodIntent) { intent in
+            let canChange = model.canChangeActiveSessionMood(sessionID: intent.sessionID, epoch: intent.epoch)
             VStack(alignment: .leading, spacing: 12) {
                 SessionGlassChoiceSelector(steps: moods.enumerated().map { (text("ui.session.mood." + $0.element), $0.offset) },
                                          selectedIndex: selectedIndex, language: model.language,
@@ -2942,7 +2941,7 @@ struct ActiveSessionMoodToolbar: View {
                     guard canChange, moods.indices.contains(index) else { return }
                     Task { await model.changeActiveSessionMood(moods[index], expectedSessionID: intent.sessionID, expectedEpoch: intent.epoch) }
                 }
-                .disabled(!canChange || (model.profileDJSettings.negotiated && !model.profileDJSettings.canEdit))
+                .disabled(!canChange)
                 .accessibilityIdentifier("active-session-mood")
                 if let error = model.activeMoodError {
                     Text(error).font(.caption).foregroundStyle(.secondary)
@@ -3248,7 +3247,10 @@ struct SessionConnectionPopoverContent: View {
                 #else
                 SetupStatusView(model: model, openAbout: openAbout, rePair: requestRePair)
                 #endif
-                LLMBackendConnectionStatus(model: model)
+                LLMBackendConnectionStatus(model: model) {
+                    dismiss()
+                    model.performHomeScreenAction(.aiCosts)
+                }
             }
         }
         #if os(iOS)
@@ -3284,22 +3286,35 @@ struct SessionConnectionPopoverContent: View {
 
 private struct LLMBackendConnectionStatus: View {
     @ObservedObject var model: DJConnectAppModel
+    let openCosts: () -> Void
 
     var body: some View {
         if model.pairingStatus == .paired {
             let status = model.currentLLMBackendStatus
             let attention = status == .billing || status == .configurationRequired || status == .unavailable
-            Label {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(localized("title")).font(.subheadline.weight(.semibold))
-                    Text(localized(status?.rawValue ?? "unknown")).font(.footnote)
+            HStack(spacing: 8) {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(localized("title")).font(.subheadline.weight(.semibold))
+                        Text(localized(status?.rawValue ?? "unknown")).font(.footnote)
+                    }
+                } icon: {
+                    Image(systemName: attention ? "exclamationmark.triangle" : "sparkles")
+                        .foregroundStyle(.white)
                 }
-            } icon: {
-                Image(systemName: attention ? "exclamationmark.triangle" : "sparkles")
-                    .foregroundStyle(.white)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("connection-llm-backend-status")
+                Spacer(minLength: 0)
+                Button(action: openCosts) {
+                    Image(systemName: "info.circle")
+                        .font(.headline)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(DJConnectLocalization.localized(key: "ui.ai_costs.title", language: model.language))
+                .accessibilityIdentifier("connection-ai-costs-link")
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("connection-llm-backend-status")
             .task {
                 guard model.canRefreshSessionHistory else { return }
                 try? await model.withHomeAssistantClient(notifiesTransportFailure: false) {
