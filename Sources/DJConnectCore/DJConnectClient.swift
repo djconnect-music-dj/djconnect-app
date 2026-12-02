@@ -2242,6 +2242,20 @@ public final class DJConnectClient: Sendable {
         return response
     }
 
+    public func aiCostSummary(expectedProfileID: String) async throws -> DJConnectAICostSummary {
+        guard !expectedProfileID.isEmpty else { throw DJConnectError.invalidResponse }
+        var request = try authenticatedRequest(path: Self.apiV1Path("ai/usage/costs"))
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        applyProfileContextHeaders(to: &request, profileContext: .init(profileID: expectedProfileID))
+        let summary: DJConnectAICostSummary = try await decodedResponse(
+            for: request, using: sessionProjectionSession, rejectsRedirects: true
+        )
+        guard summary.profileID == expectedProfileID, summary.isContractValid else { throw DJConnectError.invalidResponse }
+        return summary
+    }
+
     public func profileConversationHistory() async throws -> DJConnectProfileConversationHistory {
         try await DJConnectOperationDeadline(seconds: 10).run { try await self.readProfileConversationHistory() }
     }

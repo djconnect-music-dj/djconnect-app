@@ -389,6 +389,7 @@ public enum DJConnectHomeScreenAction: String, Equatable, Sendable {
     case discovery = "dev.djconnect.action.discovery"
     case playlists = "dev.djconnect.action.playlists"
     case about = "dev.djconnect.action.about"
+    case aiCosts = "dev.djconnect.action.ai-costs"
 
     public init?(deepLinkURL url: URL) {
         guard url.scheme?.lowercased() == "djconnect" else {
@@ -2588,6 +2589,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
     @Published public private(set) var trackInsightNavigationRequestID: UUID?
     @Published public private(set) var homeScreenActionRequest: DJConnectHomeScreenActionRequest?
+    @Published private(set) var aboutAICostsNavigationRequest: UUID?
     @Published public var queue: [String] = []
     @Published public var playlists: [String] = []
     @Published public var availableOutputs: [DJConnectOutputDevice] = []
@@ -7388,9 +7390,10 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     public func performHomeScreenAction(_ action: DJConnectHomeScreenAction) {
+        aboutAICostsNavigationRequest = action == .aiCosts ? UUID() : nil
         homeScreenActionRequest = DJConnectHomeScreenActionRequest(action: action)
         switch action {
-        case .djSession, .nowPlaying, .queue, .discovery, .playlists, .about:
+        case .djSession, .nowPlaying, .queue, .discovery, .playlists, .about, .aiCosts:
             break
         case .askDJ:
             prepareAskDJHistoryForDisplay()
@@ -7406,6 +7409,10 @@ public final class DJConnectAppModel: ObservableObject {
         }
         performHomeScreenAction(action)
         return true
+    }
+
+    func clearAboutAICostsNavigationRequest(_ request: UUID) {
+        if aboutAICostsNavigationRequest == request { aboutAICostsNavigationRequest = nil }
     }
 
     public func clearHomeScreenActionRequest(_ request: DJConnectHomeScreenActionRequest) {
