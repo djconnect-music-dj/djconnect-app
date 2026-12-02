@@ -2312,7 +2312,13 @@ public final class DJConnectClient: Sendable {
     }
 
     public func profileConversationHistory() async throws -> DJConnectProfileConversationHistory {
-        try await DJConnectOperationDeadline(seconds: 10).run { try await self.readProfileConversationHistory() }
+        do {
+            return try await DJConnectOperationDeadline(seconds: 10).run { try await self.readProfileConversationHistory() }
+        } catch DJConnectHybridTransportError.deliveryUnknown {
+            // This read has no side effects. Let the route manager try the
+            // alternate address after the local deadline expires.
+            throw URLError(.timedOut)
+        }
     }
     private func readProfileConversationHistory() async throws -> DJConnectProfileConversationHistory {
         let response: DJConnectProfileConversationHistory

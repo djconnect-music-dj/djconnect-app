@@ -4169,6 +4169,47 @@ func outputSelectionImmediatelyReadsConfirmedDevicesAfterAcceptance(acceptanceIn
     #expect(!model.musicDNAProfileNeedsRecovery && !model.isLoadingMusicDNA)
 }
 
+@Test(.isolatedClientResources, arguments: ["disconnect", "timeout", "revoked"]) @MainActor
+func profileConversationPreparationUsesRemoteOnlyAfterTransportFailure(_ failure: String) async throws {
+    let caps = Data(#"{"capabilities":{"session_conversation_history":true},"contract_versions":{"session_conversation_history":1}}"#.utf8)
+    let history = Data(#"{"success":true,"owner_profile_id":"profile-a","history_revision":1,"clear_revision":0,"messages":[]}"#.utf8)
+    let heldResponse = HistoryWireResponseGate()
+    let local = HistoryWireFixture { request in
+        if request.url?.path.hasSuffix("/capabilities") == true { return (200, caps, 0) }
+        guard request.url?.path.hasSuffix("/ask_dj/history") == true else { return (404, Data(), 0) }
+        switch failure {
+        case "revoked":
+            return (401, Data(#"{"success":false,"error":"pairing_revoked"}"#.utf8), 0)
+        case "timeout":
+            throw HistoryWireHeldResponse(data: history, gate: heldResponse)
+        default:
+            throw URLError(.cannotConnectToHost)
+        }
+    }
+    let remote = HistoryWireFixture { request in
+        guard request.url?.path.hasSuffix("/ask_dj/history") == true else { return (404, Data(), 0) }
+        #expect(request.httpMethod == "GET")
+        let url = try #require(request.url)
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        #expect(query?.contains(URLQueryItem(name: "conversation_scope", value: "profile")) == true)
+        return (200, history, 0)
+    }
+    defer { heldResponse.release(); local.close(); remote.close() }
+    let (model, defaults, name) = local.model(remoteURL: remote.baseURL)
+    defer { model.sessionHistory.suspend(); defaults.removePersistentDomain(forName: name) }
+
+    model.isConnected = true
+    await model.sessionHistory.prepare()
+
+    let pairingRevoked = failure == "revoked"
+    #expect(local.requests.filter { $0.url?.path.hasSuffix("/ask_dj/history") == true }.count == 1)
+    #expect(remote.requests.filter { $0.url?.path.hasSuffix("/ask_dj/history") == true }.count == (pairingRevoked ? 0 : 1))
+    #expect(model.sessionHistory.authorizedProfileID == (pairingRevoked ? nil : "profile-a"))
+    #expect(model.canUseProfileConversation == !pairingRevoked)
+    #expect(AboutAICostsObservation.Scope.current(model: model, history: model.sessionHistory)?.profile
+        == (pairingRevoked ? nil : "profile-a"))
+}
+
 @Test(.isolatedClientResources) @MainActor func currentArtistProducerReplyIsAcceptedAfterExistingHistoryRevision() async throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     let data = try Data(contentsOf: root.appendingPathComponent("Fixtures/current-artist-identification-producer.json"))

@@ -1014,7 +1014,9 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         guard profileScopeActive, let host, host.canRefreshSessionHistory else { return false }
         let captured = epoch, archives = archiveGeneration
         do {
-            let response = try await host.withHomeAssistantClient(allowsOperationReplay: false) { try await $0.profileConversationHistory() }
+            let response = try await host.withHomeAssistantClient(resultIsCurrent: { [weak self, weak host] in
+                self?.epoch == captured && self?.archiveGeneration == archives && host?.isAskDJPresentationActive == true
+            }) { try await $0.profileConversationHistory() }
             guard !Task.isCancelled, host.isAskDJPresentationActive, captured == epoch, archives == archiveGeneration, !response.ownerScope.isEmpty else { return false }
             let scope = response.ownerScope
             if let ownerScope, ownerScope != scope {
@@ -1606,7 +1608,9 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         guard let host, host.canRefreshSessionHistory else { throw CancellationError() }
         let captured = epoch, archives = archiveGeneration
         do {
-            let response = try await host.withHomeAssistantClient(allowsOperationReplay: false) { try await $0.profileConversationHistory() }
+            let response = try await host.withHomeAssistantClient(resultIsCurrent: { [weak self, weak host] in
+                self?.epoch == captured && self?.archiveGeneration == archives && host?.isAskDJPresentationActive == true
+            }) { try await $0.profileConversationHistory() }
             guard !Task.isCancelled, host.isAskDJPresentationActive, captured == epoch, archives == archiveGeneration, !response.ownerScope.isEmpty else { throw CancellationError() }
             let scope = response.ownerScope
             if ownerScope != nil && ownerScope != scope { suspend(); host.enterProfileConversationScope() }
