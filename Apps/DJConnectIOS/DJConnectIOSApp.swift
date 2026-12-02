@@ -49,8 +49,8 @@ struct DJConnectIOSApp: App {
         // Read actor-isolated app state here, before the nonisolated builder runs.
         let content = DJConnectLaunchContainer(isBusy: model.isRefreshing, content: DJConnectRootView(model: model))
             .overlay(alignment: .bottom) {
-                // Source preparation only: the owner has no selected effect plan
-                // in ordinary builds. Focus/URLs/server replies never invoke it.
+                // Reviewed iPad Live Activity uses the existing per-device
+                // opt-in and active Session. Other reviewed surfaces use this action.
                 if hostWakeFirstKey.showsOperatorAction &&
                     !(UIDevice.current.userInterfaceIdiom == .pad && hostWakeFirstKey.originalSurfacesData == [.liveActivity]) {
                     Button(DJConnectLocalization.localized(key: "ui.host.wake.reviewed.device.test")) {
@@ -68,14 +68,16 @@ struct DJConnectIOSApp: App {
             }
             .onAppear {
                 appDelegate.model = model
-                #if canImport(ActivityKit)
-                model.attachLiveActivityEnrollmentOwner(hostWakeFirstKey)
-                #endif
+                if scenePhase == .active { inspectHostWakeLaunch() }
                 updateSessionShortcut()
             }
             .onChange(of: model.homeScreenSessionActionTitle) { updateSessionShortcut() }
             .onChange(of: scenePhase) {
-                if scenePhase != .active { hostWakeFirstKey.closeOriginalOperation() }
+                if scenePhase == .active {
+                    inspectHostWakeLaunch()
+                } else if [.running, .referenceRecorded, .preparing, .registered].contains(hostWakeFirstKey.state) {
+                    hostWakeFirstKey.closeOriginalOperation()
+                }
                 updateSessionShortcut()
             }
         return WindowGroup { @Sendable in
@@ -85,6 +87,13 @@ struct DJConnectIOSApp: App {
 
     private func updateSessionShortcut() {
         DJConnectIOSAppDelegate.setSessionShortcut(title: model.homeScreenSessionActionTitle)
+    }
+
+    @MainActor private func inspectHostWakeLaunch() {
+        hostWakeFirstKey.inspectReviewedForegroundLaunch()
+        #if canImport(ActivityKit)
+        model.attachLiveActivityEnrollmentOwner(hostWakeFirstKey)
+        #endif
     }
 
     private static func makeModel() -> DJConnectAppModel {

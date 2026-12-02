@@ -19,19 +19,24 @@ import DeviceCheck
     private var warmReference: WarmReference?
     private var firstKeyPreparation: HostWakeFirstKeyPreparation<HostWakeFirstKeyRuntimeSource>?
     private var proxies: [CoreHostWakeProxyCustody] = []
-    private let selection: ReviewedSelection?
+    private var selection: ReviewedSelection?
 
-    // This private, immutable source selection intentionally has NO live value.
-    // Adding the actual reviewed signed installation/effect plan is a separate
-    // source review. It is not a runtime Codable/approved/hash-match admission.
+    // The protected iPad mini rollout must still select this exact build and
+    // provisioning profile. Core/API authorize the actual installation and session.
+    // Server responses, persisted state and launch arguments cannot select a plan.
     private struct ReviewedSelection {
         let bundleID: String
+        let platform: String
         let build: String
         let profileSHA256: String
         let apnsEnvironment: String // Separately reviewed signed APNs entitlement; NOT App Attest AAGUID/category.
         let surfaces: [DJConnectPassiveSurface]
     }
-    private static let reviewedLaunchSelection: ReviewedSelection? = nil
+    private static let reviewedLaunchSelection = ReviewedSelection(
+        bundleID: "dev.djconnect.ios", platform: "ipados", build: "40569",
+        profileSHA256: "8cba7e7dbb3bb2fe16526c9155d3b416a672f8d42ca80a7001450b5d274e50ef", apnsEnvironment: "sandbox", surfaces: [.liveActivity]
+    )
+    private var didInspectReviewedLaunch = false
     private struct WarmReference {
         let key: String
         let journal: HostWakeFirstKeyJournal
@@ -39,20 +44,27 @@ import DeviceCheck
         let host: ActualHost
         let parents: HostWakeFirstKeyPreparation<HostWakeFirstKeyRuntimeSource>
     }
-    public init() {
-        selection = Self.reviewedLaunchSelection
-        // This construction is usable only after separate exact signed-install/
-        // effect review selects a real launch. Matching metadata is not itself
-        // effect authority. Startup never initializes storage or schedules SDK.
-        guard let selection, let actual = try? ActualHost.capture(),
-              actual.bundleID == selection.bundleID, actual.build == selection.build,
-              actual.profileSHA256 == selection.profileSHA256,
-              !selection.surfaces.isEmpty, selection.surfaces.count <= 2,
-              Set(selection.surfaces).count == selection.surfaces.count,
-              ["sandbox", "production"].contains(selection.apnsEnvironment),
+    public init() {}
+
+    /// The app can be initialized before UIKit reaches its first active scene.
+    /// No local effect runs until the current owner also opts in and grants a live Session.
+    public func inspectReviewedForegroundLaunch() {
+        guard state == .closed, !didInspectReviewedLaunch,
+              let actual = try? ActualHost.capture() else { return }
+        didInspectReviewedLaunch = true
+        let reviewed = Self.reviewedLaunchSelection
+        guard matchesSignedHost(actual, reviewed),
               HostWakeFirstKeyJournal.namespaceIsAbsent(inExistingSupport: actual.support) else { return }
-        state = .available // Still requires the actual separate local Button action.
+        selection = reviewed
+        state = .available
     }
+
+    private func matchesSignedHost(_ actual: ActualHost, _ selection: ReviewedSelection) -> Bool {
+        actual.bundleID == selection.bundleID && actual.platform == selection.platform &&
+            actual.build == selection.build && actual.profileSHA256 == selection.profileSHA256 &&
+            actual.apnsEnvironment == selection.apnsEnvironment
+    }
+
     deinit { task?.cancel(); for task in prepareTasks.values { task.cancel() } }
     public var showsOperatorAction: Bool { state == .available && selection != nil }
     /// Target DATA from the separately selected plan, never display/SDK consent.
@@ -73,8 +85,7 @@ import DeviceCheck
         let actual: ActualHost
         do {
             actual = try ActualHost.capture()
-            guard actual.bundleID == selection.bundleID, actual.build == selection.build,
-                  actual.profileSHA256 == selection.profileSHA256 else { throw HostWakeFirstKeyAttempt.Failure.closed }
+            guard matchesSignedHost(actual, selection) else { throw HostWakeFirstKeyAttempt.Failure.closed }
             preparation = .init(sources: try runtimes.map { runtime in
                 try HostWakeFirstKeyRuntimeSource(
                     runtime: runtime, hostIsCurrent: { intentIsCurrent() && actual.isStillCurrent }
@@ -109,6 +120,7 @@ import DeviceCheck
     /// Foreground loss is terminal for this original operator/task. Reactivation
     /// cannot select another plan, recreate initialization or retry an unknown SDK.
     public func closeOriginalOperation() {
+        didInspectReviewedLaunch = true
         firstKeyPreparation?.close(); attempt?.close(); task?.cancel()
         for task in prepareTasks.values { task.cancel() }
         for proxy in proxies { proxy.retire() }
@@ -205,6 +217,7 @@ import DeviceCheck
         let build: String
         let profileSHA256: String
         let executableSHA256: String
+        let apnsEnvironment: String
         let support: URL
         let platform: String
         @MainActor static func capture() throws -> Self {
@@ -214,6 +227,7 @@ import DeviceCheck
                   DCAppAttestService.shared.isSupported,
                   let bundleID = Bundle.main.bundleIdentifier,
                   let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                  Bundle.main.object(forInfoDictionaryKey: "DJConnectInternalAPNSEnvironment") as? String == "development",
                   let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
                   let executable = Bundle.main.executableURL,
                   let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
@@ -221,7 +235,8 @@ import DeviceCheck
             }
             return try .init(bundleID: bundleID, build: build,
                 profileSHA256: digest(profile, maximum: 1_048_576),
-                executableSHA256: digest(executable, maximum: 134_217_728), support: support,
+                executableSHA256: digest(executable, maximum: 134_217_728),
+                apnsEnvironment: "sandbox", support: support,
                 platform: UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios")
             #else
             throw HostWakeFirstKeyAttempt.Failure.closed
@@ -231,7 +246,7 @@ import DeviceCheck
             guard let now = try? Self.capture() else { return false }
             return now.bundleID == bundleID && now.build == build &&
                 now.profileSHA256 == profileSHA256 && now.executableSHA256 == executableSHA256 &&
-                now.support == support && now.platform == platform
+                now.apnsEnvironment == apnsEnvironment && now.support == support && now.platform == platform
         }
         private static func digest(_ url: URL, maximum: Int) throws -> String {
             let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
