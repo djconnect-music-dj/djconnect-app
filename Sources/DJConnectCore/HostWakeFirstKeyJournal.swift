@@ -47,13 +47,12 @@ final class HostWakeFirstKeyJournal: @unchecked Sendable {
     /// effect. An absent directory at app start is CLOSED, never automatic genesis.
     /// The exclusively created directory is itself a permanent occupied marker:
     /// partial initialization cannot be mistaken for an unused installation.
-    init(freshInExistingSupport support: URL, artifact: String) throws {
+    init(freshInExistingSupport support: URL, artifact: String, installation: UUID = UUID()) throws {
         guard support.isFileURL, artifact.utf8.count == 64,
               artifact.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw Failure.invalid }
         name = Self.directoryName
         self.support = support
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        let installation = UUID()
         installationIdentifier = installation.uuidString.lowercased()
         identityBytes = try encoder.encode(Identity(installation: installation, generation: UUID(), operation: UUID(), artifact: artifact))
         let parent = open(support.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)

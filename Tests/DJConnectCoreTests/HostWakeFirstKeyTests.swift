@@ -31,6 +31,20 @@ import Testing
         owner.operatorRequestsFirstKey()
         #expect(owner.state == .closed)
     }
+    @Test func reviewedInstallationIsPersistedWithoutReplacingItsOriginal() throws {
+        let root = try support(); defer { try? FileManager.default.removeItem(at: root) }
+        let selected = UUID()
+        let artifact = String(repeating: "a", count: 64)
+        let original = try HostWakeFirstKeyJournal(freshInExistingSupport: root, artifact: artifact, installation: selected)
+        #expect(original.installationIdentifier == selected.uuidString.lowercased())
+        let raw = try Data(contentsOf: file(root, "identity.json"))
+        #expect(try JSONDecoder().decode(HostWakeFirstKeyJournal.Identity.self, from: raw).installation == selected)
+        #expect(throws: HostWakeFirstKeyJournal.Failure.occupied) {
+            _ = try HostWakeFirstKeyJournal(freshInExistingSupport: root, artifact: artifact, installation: UUID())
+        }
+        #expect(try Data(contentsOf: file(root, "identity.json")) == raw)
+    }
+
     @Test func sdkSeesDurableOriginalClaimAndCanonicalReferenceIsOnlyData() async throws {
         let root = try support(); defer { try? FileManager.default.removeItem(at: root) }
         let store = try journal(root), sdk = ModelSDK()

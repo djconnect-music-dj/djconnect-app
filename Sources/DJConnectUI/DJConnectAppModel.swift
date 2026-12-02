@@ -13276,7 +13276,7 @@ public final class DJConnectAppModel: ObservableObject {
                 #endif
                 return try prepareDirectSessionRuntime(surface: surface, lockedDisplay: surface == .liveActivity)
             }
-            host.operatorRequestsFirstKey(runtimes: runtimes, intentIsCurrent: intentIsCurrent)
+            host.operatorRequestsFirstKey(runtimes: runtimes, pairedDeviceID: identity.deviceID, intentIsCurrent: intentIsCurrent)
         } catch {
             #if os(iOS) && canImport(ActivityKit)
             directActivityWake = nil

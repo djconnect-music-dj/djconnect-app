@@ -29,13 +29,20 @@ import DeviceCheck
         let platform: String
         let build: String
         let profileSHA256: String
+        let pairedDeviceSHA256: String
+        let nativeInstallationID: UUID
         let apnsEnvironment: String // Separately reviewed signed APNs entitlement; NOT App Attest AAGUID/category.
         let surfaces: [DJConnectPassiveSurface]
     }
-    private static let reviewedLaunchSelection = ReviewedSelection(
-        bundleID: "dev.djconnect.ios", platform: "ipados", build: "40569",
-        profileSHA256: "8cba7e7dbb3bb2fe16526c9155d3b416a672f8d42ca80a7001450b5d274e50ef", apnsEnvironment: "sandbox", surfaces: [.liveActivity]
-    )
+    private static let reviewedLaunchSelection: ReviewedSelection? = {
+        guard let nativeInstallationID = UUID(uuidString: "93e84fd2-d7d7-4ac5-a69e-0e8d91488b9e") else { return nil }
+        return ReviewedSelection(
+            bundleID: "dev.djconnect.ios", platform: "ipados", build: "40569",
+            profileSHA256: "8cba7e7dbb3bb2fe16526c9155d3b416a672f8d42ca80a7001450b5d274e50ef",
+            pairedDeviceSHA256: "fc6709d7152c7c6d6d554c505d632492dd0ebcb2e3c5f89b880a55b33f222f6f",
+            nativeInstallationID: nativeInstallationID, apnsEnvironment: "sandbox", surfaces: [.liveActivity]
+        )
+    }()
     private var didInspectReviewedLaunch = false
     private struct WarmReference {
         let key: String
@@ -49,10 +56,9 @@ import DeviceCheck
     /// The app can be initialized before UIKit reaches its first active scene.
     /// No local effect runs until the current owner also opts in and grants a live Session.
     public func inspectReviewedForegroundLaunch() {
-        guard state == .closed, !didInspectReviewedLaunch,
+        guard state == .closed, !didInspectReviewedLaunch, let reviewed = Self.reviewedLaunchSelection,
               let actual = try? ActualHost.capture() else { return }
         didInspectReviewedLaunch = true
-        let reviewed = Self.reviewedLaunchSelection
         guard matchesSignedHost(actual, reviewed),
               HostWakeFirstKeyJournal.namespaceIsAbsent(inExistingSupport: actual.support) else { return }
         selection = reviewed
@@ -76,9 +82,11 @@ import DeviceCheck
     /// An unbound request is negative only; it cannot initialize any effect.
     public func operatorRequestsFirstKey() { closeOriginalOperation() }
 
-    public func operatorRequestsFirstKey(runtimes: [DJConnectDirectSessionRuntime],
+    public func operatorRequestsFirstKey(runtimes: [DJConnectDirectSessionRuntime], pairedDeviceID: String,
         intentIsCurrent: @escaping @MainActor () -> Bool = { true }) {
         guard state == .available, task == nil, let selection, intentIsCurrent() else { return }
+        let deviceHash = SHA256.hash(data: Data(pairedDeviceID.utf8)).map { String(format: "%02x", $0) }.joined()
+        guard deviceHash == selection.pairedDeviceSHA256 else { return }
         state = .running // Latch and capture BEFORE any Task/authorize/queue await.
         let window = HostWakeFirstKeyWindow()
         let preparation: HostWakeFirstKeyPreparation<HostWakeFirstKeyRuntimeSource>
@@ -100,7 +108,7 @@ import DeviceCheck
                     // No await between final bound-parent/host checks and mkdir.
                     guard preparation.isCurrent, actual.isStillCurrent else { throw HostWakeFirstKeyAttempt.Failure.closed }
                     return try HostWakeFirstKeyJournal(freshInExistingSupport: actual.support,
-                        artifact: actual.executableSHA256)
+                        artifact: actual.executableSHA256, installation: selection.nativeInstallationID)
                 }, sdk: SystemHostWakeFirstKeySDK())
                 guard preparation.isCurrent, actual.isStillCurrent else {
                     attempt.close(); throw HostWakeFirstKeyAttempt.Failure.closed
