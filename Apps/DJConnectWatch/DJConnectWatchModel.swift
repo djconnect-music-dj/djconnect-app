@@ -441,6 +441,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     @Published private(set) var companionPairingStatus = "iPhone companion zoeken..."
     @Published private(set) var iPhoneConnectionMode: DJConnectHAConnectionMode = .offline
+    @Published private(set) var foregroundSessionTransport: String?
     @Published private(set) var pushNotificationStatus = DJConnectWatchPushNotificationStatus()
     @Published private(set) var musicBackendSummary = DJConnectMusicBackendSummary()
     @Published private(set) var remoteSupported = false
@@ -1011,7 +1012,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     private func bindForegroundSessionForRefresh() -> Bool {
         let active = isAppForeground && canUseBackend && !isDemoMode
-        if !active { settingsOperationConfirmation = nil }
+        if !active {
+            settingsOperationConfirmation = nil
+            foregroundSessionTransport = nil
+        }
         if !canUseBackend || isDemoMode { pendingEndNavigation = nil }
         foregroundSession.bind(owner: active ? stableInstallID : nil, active: active)
         guard active else {
@@ -2145,6 +2149,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                         response: .init(success: false, error: "iphone_unreachable"))
                 }
             }
+        }
+        if operation == .foregroundSession {
+            foregroundSessionTransport = response.success ? response.sessionTransport : nil
         }
         return try decodeCompanionHAResponse(response, responseType: responseType)
         #else

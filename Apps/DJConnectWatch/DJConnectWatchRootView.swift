@@ -1865,12 +1865,20 @@ private struct DJConnectWatchAboutView: View {
     private var connectionTypeTitle: String {
         [
             watchLocalizedKey(model.language, "watch.through.iphone"),
-            connectionModeTitle(model.iPhoneConnectionMode)
+            connectionModeTitle(watchConnectionMode)
         ].joined(separator: ", ")
     }
 
+    private var watchConnectionMode: DJConnectHAConnectionMode {
+        switch model.foregroundSessionTransport {
+        case "paired_wss", "https": return .remote
+        case "http": return .local
+        default: return model.iPhoneConnectionMode
+        }
+    }
+
     private var connectionModeColor: Color {
-        switch model.iPhoneConnectionMode {
+        switch watchConnectionMode {
         case .local:
             return .green
         case .remote:
@@ -1881,7 +1889,12 @@ private struct DJConnectWatchAboutView: View {
     }
 
     private var connectionTransportTitle: String {
-        switch model.iPhoneConnectionMode {
+        switch model.foregroundSessionTransport {
+        case "paired_wss": return "WSS · TLS"
+        case "https": return "HTTPS · TLS"
+        default: break
+        }
+        switch watchConnectionMode {
         case .local, .remote:
             return watchLocalizedKey(model.language, "ui.normal.link.http")
         case .offline:
@@ -1890,7 +1903,7 @@ private struct DJConnectWatchAboutView: View {
     }
 
     private var connectionTransportColor: Color {
-        model.iPhoneConnectionMode == .offline ? .red : .white.opacity(0.82)
+        watchConnectionMode == .offline ? .red : .white.opacity(0.82)
     }
 
     private var pushNotificationStatusTitle: String {
@@ -2201,13 +2214,7 @@ private struct DJConnectWatchSettingsView: View {
 
                     if !model.isDemoMode {
                         DJConnectWatchSettingsSection(title: "Smart Stack") {
-                            Toggle(watchLocalizedKey(model.language, "watch.widget.track_cover"), isOn: Binding(
-                                get: { model.watchWidgetDisplayEnabled },
-                                set: { model.setWatchWidgetDisplayEnabled($0) }))
-                                .disabled(!model.canChooseWatchWidgetDisplay && !model.watchWidgetDisplayEnabled)
-                            Text(watchLocalizedKey(model.language, "watch.widget.locked_explanation"))
-                                .font(.caption2).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                            DJConnectWatchSmartStackPreference(session: model.foregroundSession)
                         }
                     }
 
@@ -4538,7 +4545,15 @@ private struct DJConnectWatchCompanionPages: View {
     private var watchPushSetup: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text(text("ui.push.setup.title")).font(.headline)
+                VStack(spacing: 4) {
+                    DJConnectHeroGlyph(systemImage: "bell.badge.fill")
+                    Text(text("ui.push.setup.title"))
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .frame(maxWidth: .infinity)
+
                 Text(text("ui.push.setup.detail")).font(.caption2).foregroundStyle(.secondary)
                 Toggle(text("ui.push.setup.ask_dj"), isOn: $wantsWatchAskDJAlerts)
                 Text(text("ui.push.setup.ask_dj.detail")).font(.caption2).foregroundStyle(.secondary)
@@ -4548,23 +4563,15 @@ private struct DJConnectWatchCompanionPages: View {
                     Toggle("Smart Stack", isOn: $wantsSmartStack)
                     Text(text("watch.widget.locked_explanation")).font(.caption2).foregroundStyle(.secondary)
                 }
-                Button(text("ui.push.setup.enable_all")) {
-                    wantsWatchAskDJAlerts = true
-                    wantsWatchMoments = true
-                    wantsSmartStack = model.canChooseWatchWidgetDisplay || model.watchWidgetDisplayEnabled
-                }
-                Button(text("ui.push.setup.disable_all")) {
-                    wantsWatchAskDJAlerts = false
-                    wantsWatchMoments = false
-                    wantsSmartStack = false
-                }
                 Button(text("ui.done")) {
                     submittedPushSetup = true
                     pushSetupSession = nil
                 }
             }
+            .toggleStyle(SwitchToggleStyle(tint: DJConnectGlassAppearance.toggleTint))
             .padding(.horizontal, watchRowInset)
         }
+        .watchStandardBackground()
     }
 
     private func closeNotificationMoment(_ intent: DJConnectWatchMomentOpenIntent) {
@@ -4755,8 +4762,10 @@ private struct DJConnectWatchCompanionPages: View {
             wantsWatchMoments = model.watchMomentNotificationsEnabled
             wantsSmartStack = model.watchWidgetDisplayEnabled
         }
-        .sheet(isPresented: Binding(get: { pushSetupSession != nil }, set: { if !$0 { pushSetupSession = nil } }),
-               onDismiss: applyWatchPushSetup) {
+        .fullScreenCover(
+            isPresented: Binding(get: { pushSetupSession != nil }, set: { if !$0 { pushSetupSession = nil } }),
+            onDismiss: applyWatchPushSetup
+        ) {
             watchPushSetup
                 .interactiveDismissDisabled()
         }
@@ -6449,6 +6458,23 @@ private struct DJConnectWatchMomentNotificationView: View {
     }
 }
 
+private struct DJConnectWatchSmartStackPreference: View {
+    @EnvironmentObject private var model: DJConnectWatchModel
+    @ObservedObject var session: DJConnectWatchForegroundSession
+
+    var body: some View {
+        Toggle(watchLocalizedKey(model.language, "watch.widget.track_cover"), isOn: Binding(
+            get: { model.watchWidgetDisplayEnabled },
+            set: { model.setWatchWidgetDisplayEnabled($0) }
+        ))
+        .disabled(!model.watchWidgetDisplayEnabled && (session.current() == nil || !model.canChooseWatchWidgetDisplay))
+        .toggleStyle(SwitchToggleStyle(tint: DJConnectGlassAppearance.toggleTint))
+        Text(watchLocalizedKey(model.language, "watch.widget.locked_explanation"))
+            .font(.caption2).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 private struct DJConnectWatchCompanionNotificationsView: View {
     @EnvironmentObject private var model: DJConnectWatchModel
     var body: some View {
@@ -6462,8 +6488,15 @@ private struct DJConnectWatchCompanionNotificationsView: View {
                 set: { model.setWatchMomentNotificationsAllowed($0) }
             ))
             // Ordinary push registration does not acknowledge the Moment preference.
-            Text(watchLocalizedKey(model.language, "watch.v2.notification.pending"))
-                .font(.caption).foregroundStyle(.secondary)
+            if model.watchMomentNotificationsEnabled {
+                Text(watchLocalizedKey(model.language, "watch.v2.notification.pending"))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            if !model.isDemoMode {
+                DJConnectWatchSettingsSection(title: "Smart Stack") {
+                    DJConnectWatchSmartStackPreference(session: model.foregroundSession)
+                }
+            }
             if model.watchNotificationSettingsRequired {
                 Text(watchLocalizedKey(model.language, "ui.push.setup.watch_settings"))
                     .font(.caption2)

@@ -1673,7 +1673,7 @@
 "watch.v2.transfer.confirm" = "¿Transferir la música a este altavoz?";
 
 "watch.v2.notification.confirmed" = "Preferencia confirmada por el servidor";
-"watch.v2.notification.pending" = "Preferencia aún no confirmada por el servidor";
+"watch.v2.notification.pending" = "DJ Moments está activado en este Apple Watch. La confirmación del servidor no está disponible.";
 "watch.v2.notification.permission" = "Permitir notificaciones";
 
 "watch.v2.widget.ask_dj" = "Ask DJ";
