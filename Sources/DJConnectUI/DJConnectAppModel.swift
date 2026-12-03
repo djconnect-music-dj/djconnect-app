@@ -19749,7 +19749,7 @@ public final class DJConnectAppModel: ObservableObject {
         let watchHybridTransport: DJConnectHybridTransport?
         if let remoteURL, DJConnectPairingURLPolicy.isWhitelistedDevelopmentTunnelURL(remoteURL),
            pairingStatus == .paired, watchProxyRegistration?.paired == true,
-           let installation = defaults.string(forKey: haInstallIDKey), !installation.isEmpty {
+           let installation = defaults.string(forKey: watchProxyBootstrapInstallIDKey), !installation.isEmpty {
             watchHybridTransport = DJConnectHybridTransport(
                 localURL: nil, remoteURL: remoteURL, expectedInstallID: installation,
                 identity: identity, tokenStore: tokenStore, wire: DJConnectHybridURLWire(session: urlSession)
