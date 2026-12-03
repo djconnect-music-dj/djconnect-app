@@ -13876,10 +13876,16 @@ public final class DJConnectAppModel: ObservableObject {
         isCurrent: @escaping @MainActor @Sendable () -> Bool) {
         let sourceReference = widgetTrustSourceReference(intent)
         guard !isDemoMode, !isPresentingLiveGuest, completedWidgetFirstKeyOperation != sourceReference,
-              widgetFirstKeyTaskOperation != sourceReference, isCurrent(),
-              let active = activeDJSession, active.runtimeState == "active",
-              let profile = sessionHistory.authorizedProfileID, active.ownerProfileID == profile,
-              observedWidgetPlacement?.pairing == intent.pairing, observedWidgetPlacement?.placed == true else { return }
+              widgetFirstKeyTaskOperation != sourceReference, isCurrent() else { return }
+        guard let active = activeDJSession, active.runtimeState == "active",
+              let profile = sessionHistory.authorizedProfileID, active.ownerProfileID == profile else {
+            log(.debug, "WidgetKit enrollment waiting for the active Profile session")
+            return
+        }
+        guard observedWidgetPlacement?.pairing == intent.pairing, observedWidgetPlacement?.placed == true else {
+            log(.debug, "WidgetKit enrollment waiting for WidgetCenter placement")
+            return
+        }
         let originalCurrent = isCurrent, session = active.id
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
@@ -13898,6 +13904,8 @@ public final class DJConnectAppModel: ObservableObject {
                     self.widgetFirstKeyTask = nil; self.widgetFirstKeyTaskOperation = nil
                 }
             }
+            var phase = "first key"
+            log(.debug, "WidgetKit enrollment started")
             do {
                 try await client.enrollWidgetFirstKey(sourceReference: sourceReference,
                     renewedRegistration: intent.renewsRevokedRegistration == true ? intent.operationID : nil,
@@ -13920,6 +13928,7 @@ public final class DJConnectAppModel: ObservableObject {
                     return try Self.validatedIssuerBootstrapProof(response)
                 }, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
+                phase = "consent readback"
                 let observed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 guard let epoch = observed.epoch else { return }
@@ -13938,9 +13947,11 @@ public final class DJConnectAppModel: ObservableObject {
                 guard let operation = self.widgetPreparation?.operation else { return }
                 // Core owns the original prepared scope. Reuse its operation
                 // after a lost reply instead of opening a second purpose.
+                phase = "surface preparation"
                 try await client.prepareNativeWidgetSurface(sessionID: session, operationID: operation, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 self.completedWidgetFirstKeyOperation = sourceReference
+                log(.debug, "WidgetKit surface preparation completed")
             } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 self.acceptWidgetRegistrationRevocation(for: intent, retiredEpoch: terminal.epoch)
@@ -13948,6 +13959,11 @@ public final class DJConnectAppModel: ObservableObject {
                 // SDK completion must never hold the pure opt-out writer. Its
                 // original durable phase owns any late key/proof callback.
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
+                if case let .server(statusCode, _)? = error as? DJConnectError {
+                    log(.debug, "WidgetKit enrollment failed during \(phase) (HTTP \(statusCode))")
+                } else {
+                    log(.debug, "WidgetKit enrollment failed during \(phase)")
+                }
                 switch error as? DJConnectError {
                 case .authStale?, .missingToken?, .profile?, .clientTypeMismatch?:
                     self.confirmedWidgetConsent = nil; self.nativeWidgetPushOwner.bind(nil)
@@ -14255,6 +14271,7 @@ public final class DJConnectAppModel: ObservableObject {
                 if completedFirstSessionPushSetup, let pairing = nativePushConsentPairing,
                    observedWidgetPlacement?.pairing != pairing || observedWidgetPlacement?.placed != hasPlacedWidget {
                     observedWidgetPlacement = (pairing, hasPlacedWidget)
+                    log(.debug, hasPlacedWidget ? "WidgetCenter found the DJ session widget" : "WidgetCenter found no DJ session widget")
                     let wantsWidgetPush = surfaces.contains(.widget)
                     if wantsWidgetPush != nativePushAllowed(.widget) {
                         setNativePushAllowed(wantsWidgetPush, for: .widget)
