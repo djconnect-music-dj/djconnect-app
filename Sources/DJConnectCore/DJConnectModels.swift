@@ -3,7 +3,7 @@ import CoreFoundation
 
 public enum DJConnectApplicationVersion {
     /// Public app version declared by the Apple project. The protocol is versioned independently.
-    public static let publicReleaseIdentity = "4.1.2"
+    public static let publicReleaseIdentity = "4.1.3"
 
     public static var releaseVersion: String {
         bundleValue(for: "CFBundleShortVersionString")
@@ -3882,7 +3882,10 @@ public struct DJConnectAskDJHistoryMessage: Codable, Equatable, Identifiable, Se
             ?? ""
         createdAt = Self.decodeDate(container, key: .createdAt) ?? Date()
         clientID = try container.decodeIfPresent(String.self, forKey: .clientID)
-        clientType = try container.decodeIfPresent(DJConnectClientType.self, forKey: .clientType)
+        // This is historical display metadata. New or retired producers
+        // can appear in the same Profile history as supported clients.
+        clientType = try container.decodeIfPresent(String.self, forKey: .clientType)
+            .flatMap(DJConnectClientType.init(rawValue:))
         status = try container.decodeIfPresent(String.self, forKey: .status)
         images = container.decodeLossyArrayIfPresent(DJConnectResponseImage.self, forKey: .images) ?? []
         let regularLinks = container.decodeLossyArrayIfPresent(DJConnectResponseLink.self, forKey: .links) ?? []

@@ -4169,6 +4169,34 @@ func outputSelectionImmediatelyReadsConfirmedDevicesAfterAcceptance(acceptanceIn
     #expect(!model.musicDNAProfileNeedsRecovery && !model.isLoadingMusicDNA)
 }
 
+@Test(.isolatedClientResources) @MainActor
+func profileConversationAcceptsHistoryFromAnUnknownClientType() async throws {
+    let caps = Data(#"{"capabilities":{"session_conversation_history":true},"contract_versions":{"session_conversation_history":1}}"#.utf8)
+    let history = Data("""
+        {"success":true,"owner_profile_id":"profile-a","history_revision":1,"clear_revision":0,"messages":[
+          {"id":"old","role":"assistant","text":"Earlier reply","client_type":"retired_client"},
+          {"id":"current","role":"user","text":"Current question","client_type":"ios"}
+        ]}
+        """.utf8)
+    let fixture = HistoryWireFixture { request in
+        if request.url?.path.hasSuffix("/capabilities") == true { return (200, caps, 0) }
+        guard request.url?.path.hasSuffix("/ask_dj/history") == true else { return (404, Data(), 0) }
+        return (200, history, 0)
+    }
+    defer { fixture.close() }
+    let (model, defaults, name) = fixture.model()
+    defer { model.sessionHistory.suspend(); defaults.removePersistentDomain(forName: name) }
+    model.isConnected = true
+
+    await model.sessionHistory.prepare()
+
+    #expect(model.canUseProfileConversation)
+    #expect(AboutAICostsObservation.Scope.current(model: model, history: model.sessionHistory)?.profile == "profile-a")
+    let messages = try await model.sessionHistory.fetchExistingHistory().messages
+    #expect(messages.map(\.id) == ["old", "current"])
+    #expect(messages.map(\.clientType) == [nil, .ios])
+}
+
 @Test(.isolatedClientResources, arguments: ["disconnect", "timeout", "revoked"]) @MainActor
 func profileConversationPreparationUsesRemoteOnlyAfterTransportFailure(_ failure: String) async throws {
     let caps = Data(#"{"capabilities":{"session_conversation_history":true},"contract_versions":{"session_conversation_history":1}}"#.utf8)
