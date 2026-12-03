@@ -106,12 +106,15 @@ public struct DJConnectWatchProxyResponse: Codable, Sendable {
     public var payload: Data?
     public var error: String?
     public var message: String?
+    public var sessionTransport: String?
 
-    public init(success: Bool, payload: Data? = nil, error: String? = nil, message: String? = nil) {
+    public init(success: Bool, payload: Data? = nil, error: String? = nil, message: String? = nil,
+                sessionTransport: String? = nil) {
         self.success = success
         self.payload = payload
         self.error = error
         self.message = message
+        self.sessionTransport = sessionTransport
     }
 }
 

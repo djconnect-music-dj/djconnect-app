@@ -18988,7 +18988,7 @@ public final class DJConnectAppModel: ObservableObject {
         }
         do {
             let policy = watchProxyTransportPolicy(request)
-            let encoded = try await withWatchProxyHomeAssistantClient(identity: registration.identity, token: token,
+            let (encoded, transport) = try await withWatchProxyHomeAssistantClient(identity: registration.identity, token: token,
                 historyContractVersion: policy.historyContractVersion, allowsOperationReplay: policy.allowsOperationReplay) { client in
                 try await self.performWatchProxyOperation(request, client: client)
             }
@@ -18997,7 +18997,8 @@ public final class DJConnectAppModel: ObservableObject {
             }
             let limit = request.operation == .replaySessionSpeech ? DJConnectWatchProxyRequests.maximumReplayBytes : 42_000
             guard encoded.count < limit else { throw DJConnectError.payloadTooLarge(limitBytes: limit, actualBytes: encoded.count) }
-            return DJConnectWatchProxyResponse(success: true, payload: encoded)
+            return DJConnectWatchProxyResponse(success: true, payload: encoded,
+                sessionTransport: request.operation == .foregroundSession ? transport : nil)
         } catch let rejection as DJConnectProfileDJSettingsFailure {
             return DJConnectWatchProxyResponse(success: false, payload: try? JSONEncoder().encode(rejection), error: "settings_rejected")
         } catch let error as DJConnectError {
@@ -19739,7 +19740,7 @@ public final class DJConnectAppModel: ObservableObject {
         historyContractVersion: Int,
         allowsOperationReplay: Bool = true,
         _ operation: (DJConnectClient) async throws -> T
-    ) async throws -> T {
+    ) async throws -> (T, String?) {
         let localURL = Self.normalizedHomeAssistantURL(from: localHomeAssistantURL())
             ?? Self.normalizedHomeAssistantURL(from: homeAssistantURL)
         let remoteURL = Self.normalizedHomeAssistantURL(from: haRemoteURL)
@@ -19765,7 +19766,7 @@ public final class DJConnectAppModel: ObservableObject {
             localURL: localURL,
             remoteURL: remoteURL,
             allowsRemoteFallback: configuration.allowsRemoteHTTPFallback,
-            prefersRemote: haConnectionMode == .remote,
+            prefersRemote: watchHybridTransport != nil || haConnectionMode == .remote,
             clientFactory: { [localURL, configuration] baseURL in
                 DJConnectClient(
                     baseURL: baseURL,
@@ -19788,7 +19789,14 @@ public final class DJConnectAppModel: ObservableObject {
                 }
             }
         )
-        return try await transport.perform(allowsOperationReplay: allowsOperationReplay, operation)
+        return try await transport.perform(allowsOperationReplay: allowsOperationReplay) { client in
+            let result = try await operation(client)
+            if client.baseURL == remoteURL, let watchHybridTransport {
+                let observed = await watchHybridTransport.snapshot()
+                return (result, observed.transportName ?? "https")
+            }
+            return (result, client.baseURL.scheme)
+        }
     }
 
     private func sendWatchProxyHAResponse(_ response: DJConnectWatchProxyResponse, correlationID: String?) {

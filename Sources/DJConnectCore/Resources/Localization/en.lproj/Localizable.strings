@@ -1673,7 +1673,7 @@
 "watch.v2.transfer.confirm" = "Move music to this speaker?";
 
 "watch.v2.notification.confirmed" = "Preference confirmed by the server";
-"watch.v2.notification.pending" = "Preference not yet confirmed by the server";
+"watch.v2.notification.pending" = "DJ Moments is enabled on this Watch. Server confirmation is unavailable.";
 "watch.v2.notification.permission" = "Allow notifications";
 
 "watch.v2.widget.ask_dj" = "Ask DJ";

@@ -441,6 +441,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     @Published private(set) var companionPairingStatus = "iPhone companion zoeken..."
     @Published private(set) var iPhoneConnectionMode: DJConnectHAConnectionMode = .offline
+    @Published private(set) var foregroundSessionTransport: String?
     @Published private(set) var pushNotificationStatus = DJConnectWatchPushNotificationStatus()
     @Published private(set) var musicBackendSummary = DJConnectMusicBackendSummary()
     @Published private(set) var remoteSupported = false
@@ -470,6 +471,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var watchWidgetRefreshing = false
     private var watchWidgetEnrollmentTask: Task<Void, Never>?
     private var preparedWatchWidgetSource: String?
+    private var watchWidgetPreparation: (source: String, operation: String)?
     private var watchWidgetEnrollmentRetryAfter = Date.distantPast
     private typealias WatchWidgetPushChoice = DJConnectWatchWidgetConsent.PushChoice
     @AppStorage("DJConnectWatchWidgetPushChoice.v1") private var watchWidgetPushChoiceData: Data?
@@ -1011,7 +1013,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     private func bindForegroundSessionForRefresh() -> Bool {
         let active = isAppForeground && canUseBackend && !isDemoMode
-        if !active { settingsOperationConfirmation = nil }
+        if !active {
+            settingsOperationConfirmation = nil
+            foregroundSessionTransport = nil
+        }
         if !canUseBackend || isDemoMode { pendingEndNavigation = nil }
         foregroundSession.bind(owner: active ? stableInstallID : nil, active: active)
         guard active else {
@@ -1112,6 +1117,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private func clearWatchWidgetChoice(retiredPairing: String? = nil, retiredEpoch: String? = nil) {
         clearOwnWatchWidget()
         preparedWatchWidgetSource = nil
+        watchWidgetPreparation = nil
         watchWidgetEnrollmentRetryAfter = .distantPast
         UserDefaults.standard.removeObject(forKey: DJConnectWatchWidgetConsent.storageKey)
         watchWidgetPushChoice = retiredPairing.map {
@@ -1275,8 +1281,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         guard !DJConnectLocalization.isQualificationProcess,
               Bundle.main.bundleIdentifier == "dev.djconnect.ios.watch",
               let plugins = Bundle.main.builtInPlugInsURL,
-              let widget = Bundle(url: plugins.appendingPathComponent("DJConnectWatchComplications.appex")),
-              widget.bundleIdentifier == DJConnectWatchWidgetPushToken.extensionBundleID,
+              let embedded = try? FileManager.default.contentsOfDirectory(at: plugins,
+                  includingPropertiesForKeys: nil, options: .skipsHiddenFiles),
+              let widget = embedded.lazy.filter({ $0.pathExtension == "appex" }).compactMap({ Bundle(url: $0) })
+                  .first(where: { $0.bundleIdentifier == DJConnectWatchWidgetPushToken.extensionBundleID }),
               let signedValue = widget.object(forInfoDictionaryKey: "DJConnectInternalAPNSEnvironment") as? String,
               signedValue == DJConnectPushEnvironment.internalSigningEnvironment else { return nil }
         let environment: DJConnectPushEnvironment
@@ -1340,6 +1348,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         watchWidgetEnrollmentTask = Task { [weak self] in
             guard let self else { return }
             defer { self.watchWidgetEnrollmentTask = nil }
+            var phase = "consent"
             do {
                 guard current() else { return }
                 guard let choice = self.watchWidgetPushChoice, choice.enabled,
@@ -1358,6 +1367,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                     guard current(), self.watchWidgetPushChoice?.operationID == choice.operationID,
                           renewed.enabled, renewed.epoch == consentEpoch, renewed.revision == consent.revision else { return }
                 }
+                phase = "first key"
                 try await client.enrollWidgetFirstKey(sourceReference: reference,
                     renewedRegistration: choice.firstKeyRenewalOperationID, installationProof: { [weak self] in
                     guard let self, current() else { throw CancellationError() }
@@ -1367,6 +1377,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                     guard current() else { throw CancellationError() }
                     return proof
                 }, isCurrent: current)
+                phase = "consent readback"
                 let confirmed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
                 guard current(), let persisted = self.watchWidgetPushChoice, persisted.operationID == choice.operationID,
                       let epoch = confirmed.epoch else { return }
@@ -1376,18 +1387,28 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                     self.clearWatchWidgetChoice()
                     return
                 }
-                let operation = DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000))
+                phase = "surface preparation"
+                if self.watchWidgetPreparation?.source != reference {
+                    self.watchWidgetPreparation = (reference,
+                        DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)))
+                }
+                guard let operation = self.watchWidgetPreparation?.operation else { return }
                 try await client.prepareNativeWidgetSurface(sessionID: scope.session, operationID: operation, isCurrent: current)
                 guard current() else { return }
                 self.preparedWatchWidgetSource = reference
+                self.appendDiagnosticLog("Smart Stack push: surface preparation confirmed", level: .debug)
             } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
                 if current(), let currentChoice = self.watchWidgetPushChoice,
                    terminal.epoch != nil || (currentChoice.expectedConsentEpoch == nil && currentChoice.confirmedConsentEpoch == nil) {
                     self.clearWatchWidgetChoice(retiredPairing: pairing, retiredEpoch: terminal.epoch)
                 }
             } catch {
-                // Leave the foreground projection in place. Enrollment must
-                // independently prove its original pairing and consent.
+                guard current() else { return }
+                if case let .server(statusCode, _)? = error as? DJConnectError {
+                    self.appendDiagnosticLog("Smart Stack push: \(phase) failed (HTTP \(statusCode))", level: .warning)
+                } else {
+                    self.appendDiagnosticLog("Smart Stack push: \(phase) failed", level: .warning)
+                }
             }
         }
     }
@@ -1397,6 +1418,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         superseded.confirmed = false
         superseded.consentEpochSuperseded = true
         preparedWatchWidgetSource = nil
+        watchWidgetPreparation = nil
         if choice.enabled { watchWidgetPushChoice = superseded }
         else { watchWidgetPushWithdrawal = superseded }
     }
@@ -1416,6 +1438,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         // chosen replacement attempts revision zero.
         clearOwnWatchWidget()
         preparedWatchWidgetSource = nil
+        watchWidgetPreparation = nil
         watchWidgetEnrollmentRetryAfter = .distantPast
         watchWidgetPushChoice = renewal
     }
@@ -2145,6 +2168,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                         response: .init(success: false, error: "iphone_unreachable"))
                 }
             }
+        }
+        if operation == .foregroundSession {
+            foregroundSessionTransport = response.success ? response.sessionTransport : nil
         }
         return try decodeCompanionHAResponse(response, responseType: responseType)
         #else

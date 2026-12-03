@@ -1673,7 +1673,7 @@
 "watch.v2.transfer.confirm" = "Musik auf diesen Lautsprecher übertragen?";
 
 "watch.v2.notification.confirmed" = "Einstellung vom Server bestätigt";
-"watch.v2.notification.pending" = "Einstellung noch nicht vom Server bestätigt";
+"watch.v2.notification.pending" = "DJ Moments ist auf dieser Watch aktiviert. Eine Serverbestätigung fehlt.";
 "watch.v2.notification.permission" = "Mitteilungen erlauben";
 
 "watch.v2.widget.ask_dj" = "Ask DJ";
