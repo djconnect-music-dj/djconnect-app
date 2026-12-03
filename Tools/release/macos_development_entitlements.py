@@ -22,12 +22,17 @@ def signing_entitlements(profile, requested, bundle_id, identity, devices, now):
     if identity.upper() not in {hashlib.sha1(cert).hexdigest().upper() for cert in profile["DeveloperCertificates"]}:
         raise ValueError("Signing identity is absent from provisioning profile")
     key = "com.apple.developer.aps-environment"
-    if requested.get(key) != "development" or granted.get(key) != "development":
+    # The internal relay reads the same source plists as Xcode, before build
+    # settings are expanded. This relay signs only development bundles.
+    requested_environment = requested.get(key)
+    if requested_environment == "$(DJCONNECT_APNS_SIGNING_ENVIRONMENT)":
+        requested_environment = "development"
+    if requested_environment != "development" or granted.get(key) != "development":
         raise ValueError("Expected development APNs entitlement in app and profile")
     group = "com.apple.security.application-groups"
     if not set(requested.get(group, [])) <= set(granted.get(group, [])):
         raise ValueError("App groups are not granted by the provisioning profile")
-    return {**requested, "com.apple.application-identifier": identifier,
+    return {**requested, key: requested_environment, "com.apple.application-identifier": identifier,
             "com.apple.developer.team-identifier": team}
 
 
