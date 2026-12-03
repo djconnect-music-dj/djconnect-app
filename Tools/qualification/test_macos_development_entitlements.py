@@ -1,5 +1,6 @@
 import datetime
 import hashlib
+import plistlib
 from pathlib import Path
 import sys
 import unittest
@@ -31,6 +32,20 @@ class MacDevelopmentEntitlementsTests(unittest.TestCase):
             signed = signing_entitlements(profile, {key: "development"}, bundle, identity, devices, now)
             self.assertEqual(signed[key], "development")
             self.assertEqual(signed["com.apple.application-identifier"], identifier)
+            entitlements_path = {
+                "dev.djconnect.mac": "DJConnectMac/DJConnectMac.entitlements",
+                "dev.djconnect.mac.track-insight-widget": "DJConnectTrackInsightWidgets/DJConnectTrackInsightWidgetsMac.entitlements",
+            }[bundle]
+            template_path = Path(__file__).resolve().parents[2] / "Apps" / entitlements_path
+            requested = plistlib.loads(template_path.read_bytes())
+            self.assertEqual(requested[key], "$(DJCONNECT_APNS_SIGNING_ENVIRONMENT)")
+            group = "com.apple.security.application-groups"
+            granted[group] = requested.get(group, [])
+            signed_template = signing_entitlements(profile, requested, bundle, identity, devices, now)
+            self.assertEqual(signed_template[key], "development")
+            for rejected in ("production", "$(UNRELATED_APNS_SETTING)"):
+                with self.subTest(bundle=bundle, environment=rejected), self.assertRaises(ValueError):
+                    signing_entitlements(profile, requested | {key: rejected}, bundle, identity, devices, now)
             for override in (
                 {"Entitlements": granted | {key: "production"}},
                 {"Entitlements": granted | {"com.apple.application-identifier": f"{team}.*"}},
