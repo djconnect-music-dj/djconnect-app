@@ -27,11 +27,11 @@ import Testing
     }
 
     private func parse(challenge: [String: DirectRichWireJSON], original: [String: DirectRichWireJSON],
-                       now: Int64) throws -> NeutralPairedTransportChallenge {
+                       now: Int64, metadataOnly: Bool = false) throws -> NeutralPairedTransportChallenge {
         let bytes = try DirectRichWireJSON.object(["version": .integer(1), "challenge": .object(challenge),
                                                     "original": .object(original)]).canonicalData()
         return try .init(reply: bytes, installation: expectedInstallation, clientType: "ios",
-                         environment: environment, started: .now, now: now)
+                         environment: environment, started: .now, now: now, metadataOnly: metadataOnly)
     }
 
     @Test func exactNeutralTranscriptAndReceiptCannotBindAnotherInstallationOrRole() throws {
@@ -99,6 +99,58 @@ import Testing
                 _ = try NeutralPairedTransportBootstrapReply(body: Data(body.utf8), isProofRequiredStatus: status)
             }
         }
+    }
+
+    @Test func onlyExactUnsubmittedExpiryCanRequestAnotherChallenge() throws {
+        for state in ["absent", "pending", "registered", "expired", "stale", "retired"] {
+            let expiry: DirectRichWireJSON = state == "absent" ? .null : .integer(42)
+            let status = try NeutralPairedTransportStatus(body: DirectRichWireJSON.object([
+                "version": .integer(1), "state": .string(state), "expires_at_ms": expiry,
+            ]).canonicalData())
+            #expect(status.permitsNewChallenge(predecessorExpiry: 42, submitted: false,
+                                               hasReceipt: false, hasEstablishedKey: false) == (state == "expired"))
+            #expect(!status.permitsNewChallenge(predecessorExpiry: 43, submitted: false,
+                                                hasReceipt: false, hasEstablishedKey: false))
+            #expect(!status.permitsNewChallenge(predecessorExpiry: 42, submitted: true,
+                                                hasReceipt: false, hasEstablishedKey: false))
+            #expect(!status.permitsNewChallenge(predecessorExpiry: 42, submitted: false,
+                                                hasReceipt: true, hasEstablishedKey: false))
+            #expect(!status.permitsNewChallenge(predecessorExpiry: 42, submitted: false,
+                                                hasReceipt: false, hasEstablishedKey: true))
+        }
+        for body in [
+            #"{"version":1,"state":"absent","expires_at_ms":42}"#,
+            #"{"version":1,"state":"expired","expires_at_ms":null}"#,
+            #"{"version":1,"state":"expired","expires_at_ms":0}"#,
+            #"{"version":1,"state":"expired","expires_at_ms":42,"ready":true}"#,
+            #"{"version":1,"state":"restored","expires_at_ms":42}"#,
+        ] {
+            #expect(throws: DJConnectError.self) {
+                _ = try NeutralPairedTransportStatus(body: Data(body.utf8))
+            }
+        }
+    }
+
+    @Test func successorNeedsFreshOperationAndUnchangedOriginalPair() throws {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let (oldChallenge, oldOriginal) = fields(now: now - 120_000)
+        let previous = try parse(challenge: oldChallenge, original: oldOriginal, now: now, metadataOnly: true)
+        #expect(!previous.isCurrent)
+
+        var (nextChallenge, nextOriginal) = fields(now: now)
+        nextChallenge["operation_id"] = .string("successor")
+        nextOriginal["operation_id"] = .string("successor")
+        let successor = try parse(challenge: nextChallenge, original: nextOriginal, now: now)
+        #expect(successor.isSuccessor(of: previous))
+        #expect(!successor.isSuccessor(of: successor))
+        #expect(!(try parse(challenge: nextChallenge, original: nextOriginal, now: now,
+                            metadataOnly: true).isSuccessor(of: previous)))
+        for key in ["pair_binding", "owner_binding", "device_binding", "core_key_thumbprint", "pairing_generation"] {
+            let changed = nextOriginal.merging([key: .string(String(repeating: "e", count: 64))]) { _, new in new }
+            #expect(!(try parse(challenge: nextChallenge, original: changed, now: now).isSuccessor(of: previous)))
+        }
+        nextChallenge["install_credential_id"] = .string("replacement-credential")
+        #expect(!(try parse(challenge: nextChallenge, original: nextOriginal, now: now).isSuccessor(of: previous)))
     }
 
     @Test func unavailableOrWithdrawnChallengeCannotClaimOrEnterTheSDK() async throws {
