@@ -99,6 +99,16 @@ struct NeutralPairedTransportChallenge {
         }
     }
 
+    func hostWakePairing(from receipt: Data, now: Int64 = Self.wallMilliseconds) throws -> OrdinaryHostWakeWire.Pairing {
+        try validateReceipt(receipt, now: now)
+        guard let fields = try DirectRichWireJSON.parse(receipt, maximumBytes: 4096).object,
+              let installation = fields["ha_install_id"]?.string, let credential = fields["install_credential_id"]?.string,
+              let generation = fields["pairing_generation"]?.string, let thumbprint = fields["core_key_thumbprint"]?.string,
+              let expiresAt = fields["evidence_expires_at_ms"]?.integer else { throw DJConnectError.invalidResponse }
+        return .init(installation: installation, credential: credential, generation: generation, operation: operationID,
+            coreThumbprint: thumbprint, expiresAt: expiresAt)
+    }
+
     private static var wallMilliseconds: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
     private static func validID(_ value: String?) -> Bool { matches(value, "[A-Za-z0-9_-]{1,128}") }
     private static func matches(_ value: String?, _ expression: String) -> Bool {
@@ -1026,6 +1036,89 @@ extension DJConnectClient {
         #endif
     }
 
+    /// The caller retains the original active Live Activity purpose and its
+    /// explicit opt-in. The result is a short-lived first-role receipt only.
+    @MainActor func verifyOrdinaryHostWakeRole(installation: String, purpose: DirectRichReadCustody.OriginalPurposeContext,
+        consentRevision: Int64, consentGeneration: UUID, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
+        -> OrdinaryHostWakeWire.VerifiedRole {
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard !DJConnectLocalization.isQualificationProcess, DJConnectHybridTransport.trustedOrigin(baseURL),
+              purpose.pairedOrigin == baseURL, purpose.pairedIdentity == identity,
+              let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
+              let token = try tokenStore.loadToken(), !token.isEmpty, purpose.isActive, isCurrent(),
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
+            throw DJConnectError.invalidResponse
+        }
+        let scope = neutralPairedKeyScope(installation: installation, environment: environment, token: token)
+        let keyStore = NeutralPairedTransportEstablishedKey(scope: scope)
+        guard let pairedKey = try keyStore.load(), let publicSPKI = pairedKey.publicSPKI else {
+            throw DJConnectError.invalidResponse
+        }
+        let (journal, _) = try NeutralPairedTransportJournal(name: scope).current()
+        guard let receipt = try journal.savedReceipt() else { throw DJConnectError.invalidResponse }
+        let original = try NeutralPairedTransportChallenge(reply: journal.original(), installation: installation,
+            clientType: identity.clientType.rawValue, environment: environment, started: .now, metadataOnly: true)
+        let binding = try original.hostWakePairing(from: receipt)
+        guard binding.operation == pairedKey.operation else { throw DJConnectError.invalidResponse }
+        let expected = OrdinaryHostWakeWire.Expected(pairing: binding, session: purpose.sessionID, purpose: purpose.purposeID,
+            authorizationDigest: purpose.originalAuthorizationSHA256, purposeExpiresAt: purpose.expiresMS,
+            consentRevision: consentRevision, consentGeneration: consentGeneration.uuidString.lowercased(),
+            platform: UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios", environment: environment, build: build)
+        let body = try expected.request()
+        let current: @MainActor @Sendable () -> Bool = {
+            !Task.isCancelled && purpose.isActive && isCurrent() && ActivityAuthorizationInfo().areActivitiesEnabled &&
+                OrdinaryHostWakeWire.wallNow < binding.expiresAt &&
+                Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment &&
+                (try? self.tokenStore.loadToken()) == token && (try? keyStore.load()) == pairedKey
+        }
+        let claimScope = try DirectRichWireJSON.array([.string(scope), .string(binding.operation)]).digest()
+        let keyClaim = OrdinaryHostWakeNativeKeyClaim(scope: claimScope)
+        let nativeKey = try await RendezvousAppKeyOperations.shared.performHostWakeFirstKey { @MainActor in
+            guard current() else { throw CancellationError() }
+            try keyClaim.requireUnused()
+            return try await DCAppAttestService.shared.generateKey()
+        }
+        let nativeInstallation = UUID().uuidString.lowercased()
+        guard current(), OrdinaryHostWakeWire.validKey(nativeKey), nativeKey != pairedKey.key else { throw CancellationError() }
+        let transport = Self.ordinaryActivitySession()
+        defer { transport.invalidateAndCancel() }
+        return try await RendezvousAppKeyOperations.shared.performHostWakeProof(keyIdentifier: pairedKey.key) { @MainActor in
+            guard current() else { throw CancellationError() }
+            try keyClaim.requireUnused()
+            func exchange(_ phase: OrdinaryHostWakeWire.Phase, _ body: Data,
+                          whileLive: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
+                try await self.ordinaryActivityExchange(phase.rawValue, body: body, token: token, transport: transport,
+                    path: OrdinaryHostWakeWire.path, current: whileLive)
+            }
+            let start = ContinuousClock.now
+            let reply = try await exchange(.witnessChallenge, body, whileLive: current)
+            let witness = try OrdinaryHostWakeWire.Witness(reply, expected: expected, started: start)
+            let witnessLive: @MainActor @Sendable () -> Bool = { current() && witness.deadline.isCurrent }
+            guard witnessLive() else { throw CancellationError() }
+            let proof = try await DCAppAttestService.shared.generateAssertion(pairedKey.key, clientDataHash: witness.clientDataHash)
+            let confirmed = try await exchange(.witnessConfirm, witness.confirm(key: pairedKey.key, publicSPKI: publicSPKI, assertion: proof),
+                whileLive: witnessLive)
+            let offer = try OrdinaryHostWakeWire.Offer(confirmed, witness: witness)
+            let offerLive: @MainActor @Sendable () -> Bool = { current() && offer.deadline.isCurrent }
+            let roleReply = try await exchange(.roleChallenge,
+                offer.request(nativeKey: nativeKey, neutralKey: pairedKey.key, hostInstallation: nativeInstallation), whileLive: offerLive)
+            let role = try OrdinaryHostWakeWire.Role(roleReply, offer: offer, nativeKey: nativeKey, hostInstallation: nativeInstallation)
+            let roleLive: @MainActor @Sendable () -> Bool = { current() && role.deadline.isCurrent }
+            guard roleLive() else { throw CancellationError() }
+            try keyClaim.consume(key: nativeKey, installation: nativeInstallation)
+            guard roleLive() else { throw CancellationError() }
+            let attestation = try await DCAppAttestService.shared.attestKey(nativeKey, clientDataHash: role.clientDataHash)
+            guard roleLive() else { throw CancellationError() }
+            let assertion = try await DCAppAttestService.shared.generateAssertion(pairedKey.key, clientDataHash: role.clientDataHash)
+            let completed = try await exchange(.roleComplete,
+                role.complete(key: pairedKey.key, publicSPKI: publicSPKI, assertion: assertion, attestation: attestation), whileLive: roleLive)
+            return try role.verify(completed)
+        }
+        #else
+        throw DJConnectError.invalidResponse
+        #endif
+    }
+
     #if os(iOS) && !targetEnvironment(simulator)
     @MainActor private func confirmOrdinaryLiveActivity(_ challenge: OrdinaryLiveActivityTargetProof,
         target: DJConnectOrdinaryLiveActivityTarget, transport: URLSession, token: String, key: String,
@@ -1061,11 +1154,11 @@ extension DJConnectClient {
     }
 
     @MainActor private func ordinaryActivityExchange(_ action: String, body: Data?, token: String,
-        transport: URLSession, query: [URLQueryItem] = [],
+        transport: URLSession, query: [URLQueryItem] = [], path: String = OrdinaryLiveActivityTargetProof.path,
         current: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
         guard current(), var origin = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
               ["", "/"].contains(origin.percentEncodedPath) else { throw CancellationError() }
-        origin.percentEncodedPath = OrdinaryLiveActivityTargetProof.path + action
+        origin.percentEncodedPath = path + action
         if !query.isEmpty { origin.queryItems = query }
         guard let url = origin.url else { throw DJConnectError.invalidResponse }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
@@ -1091,3 +1184,32 @@ extension DJConnectClient {
     }
     #endif
 }
+
+#if os(iOS) && !targetEnvironment(simulator)
+/// Irreversible evidence that the SDK may have attested this separate role key.
+/// Store references only. An uncertain callback or response never frees the claim.
+private struct OrdinaryHostWakeNativeKeyClaim: Sendable {
+    let scope: String
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "dev.djconnect.ordinary-host-wake.native-attestation-v1",
+         kSecAttrAccount as String: scope,
+         kSecAttrSynchronizable as String: false,
+         kSecUseDataProtectionKeychain as String: true]
+    }
+
+    func requireUnused() throws {
+        guard SecItemCopyMatching(query as CFDictionary, nil) == errSecItemNotFound else {
+            throw DJConnectError.invalidResponse
+        }
+    }
+
+    func consume(key: String, installation: String) throws {
+        var attributes = query
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        attributes[kSecValueData as String] = try DirectRichWireJSON.array([.string(installation), .string(key)]).canonicalData()
+        guard SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess else { throw DJConnectError.invalidResponse }
+    }
+}
+#endif

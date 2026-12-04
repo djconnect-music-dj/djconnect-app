@@ -1,0 +1,135 @@
+import Foundation
+import Testing
+@testable import DJConnectCore
+
+@Suite struct OrdinaryHostWakeWireTests {
+    private typealias JSON = DirectRichWireJSON
+
+    private let now: Int64 = 1_800_000_000_000
+    private let operation = "11111111-2222-4333-8444-555555555555"
+    private let consent = "11111111-2222-4333-8444-666666666666"
+    private let offerID = "11111111-2222-4333-8444-888888888888"
+    private let roleID = "11111111-2222-4333-8444-999999999999"
+    private let hostInstallation = "11111111-2222-4333-8444-aaaaaaaaaaaa"
+    private let nativeKey = Data(repeating: 78, count: 32).base64EncodedString()
+    private let neutralKey = Data(repeating: 75, count: 32).base64EncodedString()
+    private let authorization = String(repeating: "a", count: 64)
+    private let coreThumbprint = String(repeating: "b", count: 64)
+    private let receiptDigest = String(repeating: "d", count: 64)
+    private let sessionDigest = "9b8e66e741200b33a7714f85434938b6269bcf44a9c1768f9f37b3e9cf0fe606"
+
+    private var expected: OrdinaryHostWakeWire.Expected {
+        .init(pairing: .init(installation: "install", credential: "credential", generation: "generation",
+            operation: "paired-transport", coreThumbprint: String(repeating: "e", count: 64), expiresAt: now + 60_000),
+            session: "session-17", purpose: "11111111-2222-4333-8444-bbbbbbbbbbbb", authorizationDigest: authorization,
+            purposeExpiresAt: now + 20_000, consentRevision: 7, consentGeneration: consent,
+            platform: "ipados", environment: "sandbox", build: "40575")
+    }
+
+    private var original: [String: JSON] {
+        ["version": .integer(1), "operation_id": .string(operation), "transport_operation_id": .string("paired-transport"),
+            "platform": .string("ipados"), "apns_environment": .string("sandbox"), "consent_generation": .string(consent),
+            "session_binding_sha256": .string(sessionDigest), "original_authorize_request_sha256": .string(authorization),
+            "role_core_key_thumbprint": .string(coreThumbprint), "issued_at_ms": .integer(now), "expires_at_ms": .integer(now + 15_000)]
+    }
+
+    private var witnessChallenge: [String: JSON] {
+        ["version": .integer(1), "audience": .string("djconnect-host-wake-ordinary-consent"), "first_role": .bool(true),
+            "transport_operation_id": .string("paired-transport"), "operation_id": .string(operation),
+            "install_credential_id": .string("credential"), "ha_install_id": .string("install"), "pairing_generation": .string("generation"),
+            "paired_transport_sha256": .string(String(repeating: "c", count: 64)),
+            "challenge_id": .string("11111111-2222-4333-8444-777777777777"),
+            "challenge_nonce": .string(String(repeating: "A", count: 43)), "expires_at_ms": .integer(now + 4000)]
+    }
+
+    private var roleChallenge: [String: JSON] {
+        ["version": .integer(1), "offer_id": .string(offerID), "role_operation_id": .string(roleID),
+            "platform": .string("ipados"), "apns_environment": .string("sandbox"), "host_bundle_id": .string("dev.djconnect.ios"),
+            "host_installation_id": .string(hostInstallation), "native_key_id_b64": .string(nativeKey), "signed_bundle_build": .string("40575"),
+            "signed_environment_receipt_sha256": .string(receiptDigest), "nonce": .string(String(repeating: "A", count: 43)),
+            "expires_at_ms": .integer(now + 14_000)]
+    }
+
+    private var receipt: [String: JSON] {
+        ["version": .integer(1), "state": .string("verified"), "role_operation_id": .string(roleID), "offer_id": .string(offerID),
+            "platform": .string("ipados"), "apns_environment": .string("sandbox"), "host_installation_id": .string(hostInstallation),
+            "native_key_id_b64": .string(nativeKey), "signed_environment_receipt_sha256": .string(receiptDigest),
+            "session_binding_sha256": .string(sessionDigest), "consent_generation": .string(consent),
+            "original_authorize_request_sha256": .string(authorization), "role_core_key_thumbprint": .string(coreThumbprint),
+            "expires_at_ms": .integer(now + 14_000)]
+    }
+
+    private func reply(_ original: [String: JSON], _ challenge: [String: JSON]) throws -> Data {
+        try JSON.object(["version": .integer(1), "original": .object(original), "challenge": .object(challenge)]).canonicalData()
+    }
+
+    private func witness(_ original: [String: JSON]? = nil, _ challenge: [String: JSON]? = nil) throws
+        -> OrdinaryHostWakeWire.Witness {
+        try .init(reply(original ?? self.original, challenge ?? witnessChallenge), expected: expected, started: .now, now: now)
+    }
+
+    private func offer() throws -> OrdinaryHostWakeWire.Offer {
+        let fields: [String: JSON] = ["version": .integer(1), "state": .string("verified"), "operation_id": .string(operation),
+            "expires_at_ms": .integer(now + 15_000), "offer": .object(["version": .integer(1), "state": .string("offered"),
+                "offer_id": .string(offerID), "expires_at_ms": .integer(now + 15_000)])]
+        return try .init(JSON.object(fields).canonicalData(), witness: witness(), now: now)
+    }
+
+    private func role(_ original: [String: JSON]? = nil, _ challenge: [String: JSON]? = nil) throws -> OrdinaryHostWakeWire.Role {
+        try .init(reply(original ?? self.original, challenge ?? roleChallenge), offer: offer(), nativeKey: nativeKey,
+            hostInstallation: hostInstallation, now: now)
+    }
+
+    @Test func originalAndRoleUseTheAPITranscriptsAndClosedProofBodies() throws {
+        let witness = try witness()
+        let role = try role()
+        let hash: (Data) -> String = { $0.map { String(format: "%02x", $0) }.joined() }
+        #expect(hash(witness.clientDataHash) == "ad2765146eb5a4efd39a9e6ec6c9d832b53198551f52839064a59f77ba881e01")
+        #expect(hash(role.clientDataHash) == "aa235d4e6151d866d2cfca682bf57cb75a9f9489690e9efd65d0d952a8cc6352")
+        let publicSPKI = Data(repeating: 80, count: 91)
+        let request = try #require(JSON.parse(expected.request(now: now), maximumBytes: 4096).object)
+        #expect(Set(request.keys) == ["contract_version", "session_id", "purpose_id", "original_authorize_request_sha256",
+            "consent_revision", "transport_operation_id", "platform", "apns_environment"])
+        let confirm = try #require(JSON.parse(witness.confirm(key: neutralKey, publicSPKI: publicSPKI, assertion: Data([1])),
+            maximumBytes: 4096).object)
+        #expect(confirm["apple_proof"]?.object?["bundle_version"] == .string("40575"))
+        let completed = try #require(JSON.parse(role.complete(key: neutralKey, publicSPKI: publicSPKI, assertion: Data([1]),
+            attestation: Data([2])), maximumBytes: 4096).object)
+        #expect(Set(completed.keys) == ["contract_version", "operation_id", "neutral_apple_proof", "native_attestation_b64"])
+        #expect(completed["neutral_apple_proof"]?.object?["bundle_version"] == nil)
+        #expect(try role.verify(JSON.object(receipt).canonicalData(), now: now).operationID == roleID)
+    }
+
+    @Test func refusesWrongScopePredecessorKeyExpiryAndTargetClaims() throws {
+        var altered = original
+        for (field, value) in [("session_binding_sha256", .string(authorization)), ("consent_generation", .string(operation)),
+            ("apns_environment", .string("production")), ("expires_at_ms", .integer(now + 15_001))] as [(String, JSON)] {
+            altered[field] = value
+            #expect(throws: DJConnectError.self) { _ = try witness(altered) }
+            altered = original
+        }
+        var challenge = witnessChallenge
+        challenge["first_role"] = .bool(false)
+        #expect(throws: DJConnectError.self) { _ = try witness(nil, challenge) }
+        challenge = witnessChallenge
+        challenge["ha_install_id"] = .string("other-install")
+        #expect(throws: DJConnectError.self) { _ = try witness(nil, challenge) }
+        challenge = witnessChallenge
+        challenge["expires_at_ms"] = .integer(now)
+        #expect(throws: DJConnectError.self) { _ = try witness(nil, challenge) }
+        #expect(throws: DJConnectError.self) {
+            _ = try offer().request(nativeKey: neutralKey, neutralKey: neutralKey, hostInstallation: hostInstallation)
+        }
+        altered["consent_generation"] = .string(operation)
+        #expect(throws: DJConnectError.self) { _ = try role(altered) }
+        challenge = roleChallenge
+        challenge["signed_bundle_build"] = .string("40574")
+        #expect(throws: DJConnectError.self) { _ = try role(nil, challenge) }
+        let role = try role()
+        for (field, value) in [("state", .string("registered")), ("apns_token", .string("false-target")),
+            ("expires_at_ms", .integer(now + 14_001)), ("signed_environment_receipt_sha256", .string(authorization))] as [(String, JSON)] {
+            let modified = receipt.merging([field: value]) { _, new in new }
+            #expect(throws: DJConnectError.self) { _ = try role.verify(JSON.object(modified).canonicalData(), now: now) }
+        }
+    }
+}
