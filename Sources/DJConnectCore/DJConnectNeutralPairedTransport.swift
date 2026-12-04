@@ -99,6 +99,28 @@ struct NeutralPairedTransportChallenge {
     }
 }
 
+enum NeutralPairedTransportBootstrapReply: Equatable {
+    case ready, pending, proofRequired
+
+    init(body: Data, isProofRequiredStatus: Bool) throws {
+        guard let fields = try DirectRichWireJSON.parse(body, maximumBytes: 512).object else {
+            throw DJConnectError.invalidResponse
+        }
+        if isProofRequiredStatus {
+            guard fields == ["error": .string("native_transport_bootstrap_proof_required")] else {
+                throw DJConnectError.invalidResponse
+            }
+            self = .proofRequired
+        } else {
+            switch fields {
+            case ["version": .integer(1), "state": .string("ready")]: self = .ready
+            case ["version": .integer(1), "state": .string("pending")]: self = .pending
+            default: throw DJConnectError.invalidResponse
+            }
+        }
+    }
+}
+
 /// Holds the only effect sequence. The challenge supplier runs before the
 /// durable claim and the SDK. No recorded bytes select a fresh SDK operation.
 @MainActor enum NeutralPairedTransportOperation {
@@ -205,7 +227,9 @@ public extension DJConnectClient {
     /// An actual signed Apple host App Attest operation. An existing Widget,
     /// Live Activity or Moments choice has no input to this enrollment.
     @MainActor func enrollNeutralPairedTransport(
-        expectedInstallation: String, isCurrent: @escaping @MainActor @Sendable () -> Bool
+        expectedInstallation: String,
+        installationProof: @escaping @MainActor @Sendable (DJConnectPushEnvironment) async throws -> String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws {
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
         #if os(macOS)
@@ -227,14 +251,22 @@ public extension DJConnectClient {
             name: SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined(),
         )
         let clientType = identity.clientType.rawValue
-        let transport = DJConnectSessionArtworkTransport(configuration: .ephemeral)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 10
+        let transport = URLSession(configuration: configuration)
+        defer { transport.invalidateAndCancel() }
 
         func readChallenge(_ data: Data, started: ContinuousClock.Instant) throws -> NeutralPairedTransportChallenge {
             try .init(reply: data, installation: expectedInstallation, clientType: clientType,
                       environment: environment, started: started)
         }
 
-        func exchange(_ action: String, payload: Data) async throws -> Data {
+        func exchange(_ action: String, payload: Data) async throws -> DJConnectBoundedHTTPTransport.Response {
             try Task.checkCancellation()
             guard current(), var origin = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
                   ["", "/"].contains(origin.percentEncodedPath) else { throw CancellationError() }
@@ -247,17 +279,43 @@ public extension DJConnectClient {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue(identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
             request.setValue(clientType, forHTTPHeaderField: "X-DJConnect-Client-Type")
-            let reply = try await transport.prepare(request, isCurrent: current)
+            let reply = try await DJConnectBoundedHTTPTransport.send(
+                request, using: transport, maximumBytes: 4_096, beforeDispatch: {
+                    guard current() else { throw CancellationError() }
+                }, validateResponse: { response in
+                    guard response.mimeType?.lowercased() == "application/json",
+                          response.value(forHTTPHeaderField: "Cache-Control") == "no-store" else {
+                        throw DJConnectError.invalidResponse
+                    }
+                    if response.statusCode == 428 && action == "bootstrap" { return "proof-required" }
+                    guard response.statusCode == 200 else {
+                        throw DJConnectError.server(statusCode: response.statusCode, message: nil)
+                    }
+                    return "application/json"
+                },
+            )
             guard current() else { throw CancellationError() }
             return reply
+        }
+
+        func bootstrap(_ proof: String? = nil) async throws -> NeutralPairedTransportBootstrapReply {
+            var fields: [String: DirectRichWireJSON] = ["version": .integer(1)]
+            if let proof {
+                guard DirectRichRequest.matches(proof, "djcboot_[A-Za-z0-9_-]{43}") else {
+                    throw DJConnectError.invalidResponse
+                }
+                fields["bootstrap_proof"] = .string(proof)
+            }
+            let response = try await exchange("bootstrap", payload: DirectRichWireJSON.object(fields).canonicalData())
+            return try .init(body: response.data, isProofRequiredStatus: response.mime == "proof-required")
         }
 
         func submit(_ challenge: NeutralPairedTransportChallenge, key: String, proof: Data) async throws {
             guard challenge.isCurrent, current() else { throw CancellationError() }
             let receipt = try await exchange("register", payload: challenge.registration(key: key, proof: proof))
-            try challenge.validateReceipt(receipt)
+            try challenge.validateReceipt(receipt.data)
             guard current() else { throw CancellationError() }
-            try journal.retainReceipt(receipt)
+            try journal.retainReceipt(receipt.data)
         }
 
         let started = ContinuousClock.now
@@ -275,10 +333,23 @@ public extension DJConnectClient {
             return
         }
 
+        let initial = try await bootstrap()
+        var installation = initial
+        if initial == .proofRequired {
+            guard let signedEnvironment = DJConnectPushEnvironment(rawValue: environment), current() else {
+                throw CancellationError()
+            }
+            let proof = try await installationProof(signedEnvironment)
+            guard current() else { throw CancellationError() }
+            installation = try await bootstrap(proof)
+        }
+        guard installation == .ready, current() else { throw CancellationError() }
+        let challengeSent = ContinuousClock.now
         try await NeutralPairedTransportOperation.run(challenge: {
             let payload = try DirectRichWireJSON.object(["version": .integer(1),
                                                          "apns_environment": .string(environment)]).canonicalData()
-            return try readChallenge(await exchange("challenge", payload: payload), started: started)
+            let response = try await exchange("challenge", payload: payload)
+            return try readChallenge(response.data, started: challengeSent)
         }, claim: {
             try journal.claim()
         }, generate: {

@@ -13196,7 +13196,20 @@ public final class DJConnectAppModel: ObservableObject {
         neutralPairedTransportTask = Task { [weak self] in
             defer { self?.neutralPairedTransportTask = nil }
             do {
-                try await client.enrollNeutralPairedTransport(expectedInstallation: installation, isCurrent: current)
+                try await client.enrollNeutralPairedTransport(expectedInstallation: installation, installationProof: { [weak self] environment in
+                    guard let self, current(), let issuer = self.trustedPairingIssuerBaseURL,
+                          let pairedSession = self.defaults.string(forKey: self.pairingSessionIDKey),
+                          !pairedSession.isEmpty, let bundle = Bundle.main.bundleIdentifier else { throw CancellationError() }
+                    let response = try await self.requestTrustedIssuerBootstrapProof(baseURL: issuer, payload: .init(
+                        haInstallID: installation,
+                        integrationVersion: self.defaults.string(forKey: self.integrationVersionKey),
+                        identity: client.identity, pairingSessionID: pairedSession, appBundleID: bundle,
+                        pushEnvironment: environment,
+                    ))
+                    guard current(), response.success,
+                          self.defaults.string(forKey: self.pairingSessionIDKey) == pairedSession else { throw CancellationError() }
+                    return try Self.validatedIssuerBootstrapProof(response)
+                }, isCurrent: current)
                 if current() { self?.neutralPairedTransportCompletion = pairing }
             } catch {
                 // Incomplete or stale server/service state never opens a role.

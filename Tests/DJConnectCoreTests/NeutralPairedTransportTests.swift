@@ -80,6 +80,27 @@ import Testing
         }
     }
 
+    @Test func bootstrapRequiresClosedPairedStatusAndExactProofRequest() throws {
+        for (body, status, expected) in [
+            (#"{"version":1,"state":"ready"}"#, false, NeutralPairedTransportBootstrapReply.ready),
+            (#"{"version":1,"state":"pending"}"#, false, NeutralPairedTransportBootstrapReply.pending),
+            (#"{"error":"native_transport_bootstrap_proof_required"}"#, true, NeutralPairedTransportBootstrapReply.proofRequired),
+        ] {
+            #expect(try NeutralPairedTransportBootstrapReply(body: Data(body.utf8), isProofRequiredStatus: status) == expected)
+        }
+        for (body, status) in [
+            (#"{"version":1,"state":"ready","consent":true}"#, false),
+            (#"{"version":1,"state":"ready"}"#, true),
+            (#"{"error":"native_transport_bootstrap_proof_required","version":1}"#, true),
+            (#"{"error":"native_transport_bootstrap_proof_required"}"#, false),
+            (#"{"version":1,"state":"pending","state":"ready"}"#, false),
+        ] {
+            #expect(throws: DJConnectError.self) {
+                _ = try NeutralPairedTransportBootstrapReply(body: Data(body.utf8), isProofRequiredStatus: status)
+            }
+        }
+    }
+
     @Test func unavailableOrWithdrawnChallengeCannotClaimOrEnterTheSDK() async throws {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let (challenge, original) = fields(now: now)
