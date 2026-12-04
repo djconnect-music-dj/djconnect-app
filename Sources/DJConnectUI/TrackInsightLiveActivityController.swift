@@ -131,7 +131,7 @@ enum DJConnectSessionSurfaceActivityController {
     // Fresh actual SDK inventory only. Never restore authority from a pending
     // token saved by a previous process or from a different Activity instance.
     static func currentNativePushToken(presentationID: String?) -> DJConnectActivityPushToken? {
-        guard let presentationID else { return nil }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled, let presentationID else { return nil }
         let inventory = Activity<DJConnectSessionLiveActivityAttributes>.activities.filter {
             $0.attributes.presentationID == presentationID && ($0.activityState == .active || $0.activityState == .stale)
         }

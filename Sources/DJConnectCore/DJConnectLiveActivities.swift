@@ -499,6 +499,11 @@ public struct DJConnectActivityPushToken: Codable, Equatable, Sendable {
               !presentationID.isEmpty, presentationID.utf8.count <= 256 else { return nil }
         self.token = token; self.activityID = activityID; self.presentationID = presentationID; observedAt = now
     }
+    /// Re-observing the same ActivityKit token does not change its target.
+    public func matchesDeliveryTarget(_ other: Self) -> Bool {
+        activityID == other.activityID && presentationID == other.presentationID && token == other.token
+    }
+
     public static func replace(_ value: Self?, in defaults: UserDefaults) throws {
         if let value { defaults.set(try JSONEncoder().encode(value), forKey: storageKey) }
         else { defaults.removeObject(forKey: storageKey) }

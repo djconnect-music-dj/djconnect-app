@@ -167,6 +167,106 @@ struct NeutralPairedTransportStatus {
     }
 }
 
+/// Extracts public key material from a retained App Attest object. The
+/// server's signed attestation verification and registration are separate.
+enum NeutralAppAttestPublicEvidence {
+    static func publicKey(attestation: Data, keyID: String) throws -> Data {
+        guard (1...10_000).contains(attestation.count),
+              let identifier = Data(base64Encoded: keyID), identifier.count == 32,
+              identifier.base64EncodedString() == keyID else { throw DJConnectError.invalidResponse }
+        var reader = Reader(bytes: Array(attestation))
+        guard try reader.length(major: 5) == 3 else { throw DJConnectError.invalidResponse }
+        var fields = Set<String>()
+        var certificate: Data?
+        for _ in 0..<3 {
+            let field = try reader.text(maximum: 16)
+            guard fields.insert(field).inserted else { throw DJConnectError.invalidResponse }
+            switch field {
+            case "fmt":
+                guard try reader.text(maximum: 16) == "apple-appattest" else { throw DJConnectError.invalidResponse }
+            case "authData":
+                _ = try reader.contents(major: 2, maximum: 2048)
+            case "attStmt":
+                certificate = try reader.leafCertificate()
+            default:
+                throw DJConnectError.invalidResponse
+            }
+        }
+        guard reader.isAtEnd, let certificate,
+              let leaf = SecCertificateCreateWithData(nil, certificate as CFData),
+              let key = SecCertificateCopyKey(leaf),
+              let point = SecKeyCopyExternalRepresentation(key, nil) as Data?,
+              point.count == 65, Data(SHA256.hash(data: point)) == identifier else {
+            throw DJConnectError.invalidResponse
+        }
+        return try P256.Signing.PublicKey(x963Representation: point).derRepresentation
+    }
+
+    private struct Reader {
+        let bytes: [UInt8]
+        private var position = 0
+        var isAtEnd: Bool { position == bytes.count }
+
+        init(bytes: [UInt8]) { self.bytes = bytes }
+
+        mutating func length(major: UInt8) throws -> Int {
+            let first = try read()
+            guard first >> 5 == major else { throw DJConnectError.invalidResponse }
+            let additional = first & 31
+            if additional < 24 { return Int(additional) }
+            guard (24...26).contains(additional) else { throw DJConnectError.invalidResponse }
+            var value = 0
+            for _ in 0..<(1 << Int(additional - 24)) {
+                value = (value << 8) | Int(try read())
+            }
+            return value
+        }
+
+        mutating func contents(major: UInt8, maximum: Int) throws -> Data {
+            let count = try length(major: major)
+            guard (1...maximum).contains(count), count <= bytes.count - position else {
+                throw DJConnectError.invalidResponse
+            }
+            defer { position += count }
+            return Data(bytes[position..<(position + count)])
+        }
+
+        mutating func text(maximum: Int) throws -> String {
+            let raw = try contents(major: 3, maximum: maximum)
+            guard let text = String(data: raw, encoding: .utf8) else { throw DJConnectError.invalidResponse }
+            return text
+        }
+
+        mutating func leafCertificate() throws -> Data {
+            guard try length(major: 5) == 2 else { throw DJConnectError.invalidResponse }
+            var fields = Set<String>()
+            var leaf: Data?
+            for _ in 0..<2 {
+                let field = try text(maximum: 8)
+                guard fields.insert(field).inserted else { throw DJConnectError.invalidResponse }
+                switch field {
+                case "x5c":
+                    guard try length(major: 4) == 2 else { throw DJConnectError.invalidResponse }
+                    leaf = try contents(major: 2, maximum: 8192)
+                    _ = try contents(major: 2, maximum: 8192)
+                case "receipt":
+                    _ = try contents(major: 2, maximum: 10_000)
+                default:
+                    throw DJConnectError.invalidResponse
+                }
+            }
+            guard let leaf else { throw DJConnectError.invalidResponse }
+            return leaf
+        }
+
+        private mutating func read() throws -> UInt8 {
+            guard position < bytes.count else { throw DJConnectError.invalidResponse }
+            defer { position += 1 }
+            return bytes[position]
+        }
+    }
+}
+
 /// Holds the only effect sequence. The challenge supplier runs before the
 /// durable claim and the SDK. No recorded bytes select a fresh SDK operation.
 @MainActor enum NeutralPairedTransportOperation {
@@ -361,6 +461,7 @@ private struct NeutralPairedTransportEstablishedKey {
     struct Reference: Codable, Equatable {
         let operation: String
         let key: String
+        let publicSPKI: Data?
     }
     let scope: String
 
@@ -384,13 +485,29 @@ private struct NeutralPairedTransportEstablishedKey {
               DirectRichRequest.matches(reference.operation, "[A-Za-z0-9_-]{1,128}"),
               let key = Data(base64Encoded: reference.key), key.count == 32,
               key.base64EncodedString() == reference.key else { throw DJConnectError.invalidResponse }
+        if let stored = reference.publicSPKI {
+            guard let publicKey = try? P256.Signing.PublicKey(derRepresentation: stored),
+                  publicKey.derRepresentation == stored,
+                  Data(SHA256.hash(data: publicKey.x963Representation)) == key else {
+                throw DJConnectError.invalidResponse
+            }
+        }
         return reference
     }
 
-    func retain(operation: String, key: String) throws {
-        let reference = Reference(operation: operation, key: key)
+    func retain(operation: String, key: String, attestation: Data) throws {
+        let publicSPKI = try? NeutralAppAttestPublicEvidence.publicKey(attestation: attestation, keyID: key)
+        let reference = Reference(operation: operation, key: key, publicSPKI: publicSPKI)
         if let original = try load() {
-            guard original == reference else { throw DJConnectError.invalidResponse }
+            guard original.operation == operation, original.key == key else { throw DJConnectError.invalidResponse }
+            if original.publicSPKI == nil, publicSPKI != nil {
+                let updated = [kSecValueData as String: try JSONEncoder().encode(reference)]
+                guard SecItemUpdate(query as CFDictionary, updated as CFDictionary) == errSecSuccess else {
+                    throw DJConnectError.invalidResponse
+                }
+            } else if let publicSPKI, original.publicSPKI != publicSPKI {
+                throw DJConnectError.invalidResponse
+            }
             return
         }
         var attributes = query
@@ -398,7 +515,9 @@ private struct NeutralPairedTransportEstablishedKey {
         attributes[kSecValueData as String] = try JSONEncoder().encode(reference)
         let status = SecItemAdd(attributes as CFDictionary, nil)
         if status == errSecSuccess { return }
-        guard status == errSecDuplicateItem, try load() == reference else {
+        guard status == errSecDuplicateItem,
+              let original = try load(), original.operation == operation, original.key == key,
+              original.publicSPKI == publicSPKI else {
             throw DJConnectError.invalidResponse
         }
     }
@@ -502,7 +621,7 @@ public extension DJConnectClient {
             let receipt = try await exchange("register", payload: challenge.registration(key: key, proof: proof))
             try challenge.validateReceipt(receipt.data)
             guard current() else { throw CancellationError() }
-            try custody.retain(operation: challenge.operationID, key: key)
+            try custody.retain(operation: challenge.operationID, key: key, attestation: proof)
             try journal.retainReceipt(receipt.data)
         }
 
@@ -530,7 +649,7 @@ public extension DJConnectClient {
                 try prior.validateReceipt(saved, forCustodyOnly: true)
                 _ = try prior.registration(key: pending.key, proof: pending.proof)
                 guard current() else { throw CancellationError() }
-                try custody.retain(operation: prior.operationID, key: pending.key)
+                try custody.retain(operation: prior.operationID, key: pending.key, attestation: pending.proof)
             }
             guard established == nil, saved == nil else { return }
             if let pending, status.state == .pending || status.state == .registered {

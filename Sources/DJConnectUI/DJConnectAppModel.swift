@@ -14891,11 +14891,15 @@ public final class DJConnectAppModel: ObservableObject {
                 self.hostWakeAPNSTokenEpoch == tokenEpoch && self.hostWakeOriginalAPNSToken == hostToken &&
                 self.sessionSurfaceIdentity == presentation &&
                 DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation) === target &&
-                DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation) == activityToken
+                DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation)?
+                    .matchesDeliveryTarget(activityToken) == true
         })
     }
 
     private func observeActivityPushToken(_ token: DJConnectActivityPushToken, binding: String, session: String) {
+        guard sessionSurfaceIdentity == token.presentationID,
+              DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: token.presentationID)?
+                .matchesDeliveryTarget(token) == true else { return }
         reconcileLiveActivityEnrollment()
         let environment: DJConnectPushEnvironment
         switch Self.apsEnvironmentEntitlement?.lowercased() {
