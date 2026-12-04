@@ -704,7 +704,17 @@ Review, assign testers, promote a build, or retain the signed IPA as an
 artifact. The export is eligible for external TestFlight after the separate
 App Store Connect beta review and tester assignment. The archive and export
 use individual production provisioning profiles for the phone app, iOS widget,
-Watch app and Smart Stack extension.
+Watch app and Smart Stack extension. The selected source tag must point to a
+commit on protected main, and the iOS profile must allow production App Attest.
+
+The TestFlight workflow and both protected iPhone and iPad development signing
+workflows publish a small `host-wake-signed-distribution` artifact for each
+successful run. It records the actual signed host, bundle build and distribution
+environment. The artifact identifies the package without including signing
+material or a physical device identifier. The TestFlight artifact is bound to
+the uploaded IPA. Development evidence seals the signed app tree. The relay can
+use these records alongside current pairing and channel consent. A release
+receipt cannot grant consent or establish a push registration.
 
 Required GitHub Actions secrets for TestFlight beta upload:
 
