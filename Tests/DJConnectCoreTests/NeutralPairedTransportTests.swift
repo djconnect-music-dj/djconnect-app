@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import DJConnectCore
+@testable import DJConnectUI
 
 @Suite @MainActor struct NeutralPairedTransportTests {
     private let expectedInstallation = "fixture-ha"
@@ -151,6 +152,32 @@ import Testing
         }
         nextChallenge["install_credential_id"] = .string("replacement-credential")
         #expect(!(try parse(challenge: nextChallenge, original: nextOriginal, now: now).isSuccessor(of: previous)))
+    }
+
+    @Test func neutralEnrollmentUsesOnlyTheVerifiedRemoteOfTheCurrentPair() throws {
+        let local = try #require(URL(string: "http://ha.local:8123"))
+        let remote = try #require(URL(string: "https://ha.example"))
+        let newlyAdvertised = try #require(URL(string: "https://other.example"))
+        let saved = DJConnectNeutralHTTPSRoute(pairing: "own-pair", verifiedOrigin: remote)
+        #expect(DJConnectNeutralHTTPSRoute.select(activeStatusOrigin: local, configuredRemote: remote,
+                                                  saved: saved, pairing: "own-pair") == remote)
+        let normalizedRemote = try #require(URL(string: "https://HA.example:443/"))
+        #expect(DJConnectNeutralHTTPSRoute.select(activeStatusOrigin: local, configuredRemote: normalizedRemote,
+                                                  saved: saved, pairing: "own-pair") == remote)
+        #expect(DJConnectNeutralHTTPSRoute.select(activeStatusOrigin: local, configuredRemote: newlyAdvertised,
+                                                  saved: saved, pairing: "own-pair") == nil)
+        #expect(DJConnectNeutralHTTPSRoute.select(activeStatusOrigin: local, configuredRemote: remote,
+                                                  saved: nil, pairing: "own-pair") == nil)
+        #expect(DJConnectNeutralHTTPSRoute.select(activeStatusOrigin: local, configuredRemote: remote,
+                                                  saved: saved, pairing: "replacement-pair") == nil)
+        #expect(DJConnectNeutralHTTPSRoute.select(activeStatusOrigin: remote, configuredRemote: newlyAdvertised,
+                                                  saved: nil, pairing: "own-pair") == remote)
+        for raw in ["https://ha.example/next", "https://ha.example?forward=true",
+                    "https://someone@ha.example", "https://ha.example:8443"] {
+            let alternative = try #require(URL(string: raw))
+            #expect(DJConnectNeutralHTTPSRoute.select(activeStatusOrigin: local, configuredRemote: alternative,
+                                                      saved: saved, pairing: "own-pair") == nil)
+        }
     }
 
     @Test func unavailableOrWithdrawnChallengeCannotClaimOrEnterTheSDK() async throws {
