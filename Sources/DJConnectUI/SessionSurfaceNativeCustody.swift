@@ -51,6 +51,9 @@ import DJConnectCore
             guard !Task.isCancelled, let owner else { return false }
             return owner.ownerGeneration == ownerGeneration
         }
+        var originalPresentationGeneration: String? {
+            isOwnerCurrent ? ownerGeneration.uuidString.lowercased() : nil
+        }
         var isCurrent: Bool { isOwnerCurrent && owner?.frameGeneration == frameGeneration }
         var canStart: Bool { canStartStatus && owner?.privateFieldsSuppressed == false }
         // Necessary UI/native-root guard only. The status controller ALSO needs

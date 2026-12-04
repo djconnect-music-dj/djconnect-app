@@ -24,6 +24,7 @@ enum DJConnectSessionSurfaceActivityController {
         private(set) var isRetired = false
         var activityID: String { activity.id }
         var presentationID: String { activity.attributes.presentationID }
+        var originalPresentationGeneration: String? { isCurrent ? custody.originalPresentationGeneration : nil }
         fileprivate init(activity: Activity<DJConnectSessionLiveActivityAttributes>, attributes: Data,
                          custody: SessionSurfaceNativeCustody.Ticket, capture: DJConnectNativeSurfaceClockCapture) {
             self.activity = activity; originalAttributes = attributes; self.custody = custody

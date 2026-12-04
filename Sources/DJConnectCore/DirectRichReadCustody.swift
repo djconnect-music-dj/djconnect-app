@@ -91,6 +91,7 @@ import Foundation
         private let receiving: DirectRichHTTPSChannel.ReceivingContext
         let operationID: String; let purposeID: String; let surface: String; let sessionID: String
         let generation: String; let issuedMS: Int64; let expiresMS: Int64
+        let originalAuthorizationSHA256: String
         let originalCapture: DJConnectNativeSurfaceClockCapture
         let pairedOrigin: URL; let pairedIdentity: DJConnectIdentity
         let originalBodyIsLive: @Sendable () -> Bool
@@ -101,6 +102,7 @@ import Foundation
             self.owner = owner; self.receiving = receiving
             operationID = original.operationID; purposeID = original.purposeID; surface = original.surface; sessionID = original.sessionID
             generation = original.generation; issuedMS = original.issuedMS; expiresMS = original.expiresMS
+            originalAuthorizationSHA256 = owner.authorization.sha256
             originalCapture = capture; pairedOrigin = origin; pairedIdentity = identity
             let lifetime = owner.fence
             originalBodyIsLive = { lifetime.isLive }
