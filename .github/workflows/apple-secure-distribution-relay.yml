@@ -149,6 +149,13 @@ jobs:
               test "$TARGET_DEVICE" = macmini
               manifest_file=PLATFORM_4_1_APPLE_40572_MAC_MINI_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.4 ;;
+            release-apple-internal-4.1.7-40575-mac-mini)
+              test "$TARGET_DEVICE" = macmini
+              test "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only
+              test "$CANDIDATE_SHA" = 0d04744865dff56221ce5ee250e072238f99e261
+              test "$ARTIFACT_SHA256" = 11639e718eb07d58baaca87bccf5c427cabb817fea5e26167e17bd566e229037
+              manifest_file=PLATFORM_4_1_APPLE_40575_MAC_MINI_SIGNING_MANIFEST.json
+              manifest_version=4.1.7 ;;
             release-apple-internal-4.1.1-40569-macbook)
               test "$TARGET_DEVICE" = macbook
               manifest_file=PLATFORM_4_1_APPLE_40569_MACBOOK_OPERATIONAL_MANIFEST.json
@@ -277,6 +284,8 @@ jobs:
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40570
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.4-40572-mac-mini ] || [ "$MANIFEST_ID" = release-apple-internal-4.1.4-40572-macbook ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40572
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.7-40575-mac-mini ]; then
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40575
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40553
           fi
