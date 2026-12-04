@@ -13392,15 +13392,30 @@ public final class DJConnectAppModel: ObservableObject {
     var canChooseNativePushConsent: Bool { nativePushConsentPairing != nil }
 
     private static let suppressPlacedWidgetPushKey = "DJConnectSuppressPlacedWidgetPush"
+    private static let placedWidgetPushPairingKey = "DJConnectPlacedWidgetPushPairing.v1"
     private var observedWidgetPlacement: (pairing: String, placed: Bool)?
-    var updatesPlacedWidgets: Bool { !defaults.bool(forKey: Self.suppressPlacedWidgetPushKey) }
+    var updatesPlacedWidgets: Bool {
+        guard let pairing = nativePushConsentPairing, !defaults.bool(forKey: Self.suppressPlacedWidgetPushKey) else { return false }
+        if defaults.string(forKey: Self.placedWidgetPushPairingKey) == pairing { return true }
+        let existing = widgetConsentIntent ?? defaults.data(forKey: Self.widgetConsentIntentKey)
+            .flatMap { try? JSONDecoder().decode(WidgetConsentIntent.self, from: $0) }
+        // Keep only an acknowledged legacy choice from this exact pairing.
+        return existing?.pairing == pairing && existing?.enabled == true && existing?.confirmed == true &&
+            existing?.confirmedConsentEpoch != nil && existing?.consentEpochSuperseded != true
+    }
+
+    private func recordPlacedWidgetPushChoice(_ enabled: Bool, pairing: String) {
+        defaults.set(!enabled, forKey: Self.suppressPlacedWidgetPushKey)
+        defaults.set(enabled ? pairing : nil, forKey: Self.placedWidgetPushPairingKey)
+    }
 
     func setUpdatesPlacedWidgets(_ enabled: Bool) {
+        guard let pairing = nativePushConsentPairing else { return }
         let wasEnabled = updatesPlacedWidgets
-        defaults.set(!enabled, forKey: Self.suppressPlacedWidgetPushKey)
+        recordPlacedWidgetPushChoice(enabled, pairing: pairing)
         if !enabled {
             setNativePushAllowed(false, for: .widget)
-        } else if !wasEnabled, let pairing = nativePushConsentPairing {
+        } else if !wasEnabled {
             restoreWidgetConsentIntents(pairing: pairing)
             if defaults.string(forKey: Self.widgetRevokedPairingKey) == pairing {
                 saveQueuedWidgetEnableIntent(nil)
@@ -13469,6 +13484,7 @@ public final class DJConnectAppModel: ObservableObject {
         if role == .widget {
             guard let pairing = nativePushConsentPairing else { return }
             restoreWidgetConsentIntents(pairing: pairing)
+            if enabled { recordPlacedWidgetPushChoice(true, pairing: pairing) }
             if enabled, widgetConsentIntent?.pairing == pairing,
                widgetConsentIntent?.enabled == true || queuedWidgetEnableIntent?.pairing == pairing { return }
             confirmedWidgetConsent = nil; completedWidgetFirstKeyOperation = nil
@@ -13542,13 +13558,14 @@ public final class DJConnectAppModel: ObservableObject {
         nativePushConsent.removeAll()
         widgetPreparation = nil
         defaults.removeObject(forKey: Self.nativePushConsentKey)
+        defaults.removeObject(forKey: Self.placedWidgetPushPairingKey)
         defaults.removeObject(forKey: Self.widgetRevokedPairingKey)
         defaults.removeObject(forKey: Self.widgetRevokedConsentEpochKey)
     }
 
     private func deactivateWidgetToggle(pairing: String, revoked: Bool, retiredEpoch: String? = nil,
                                         renewal: WidgetConsentIntent? = nil) {
-        defaults.set(renewal == nil, forKey: Self.suppressPlacedWidgetPushKey)
+        recordPlacedWidgetPushChoice(renewal != nil, pairing: pairing)
         if revoked {
             defaults.set(pairing, forKey: Self.widgetRevokedPairingKey)
             defaults.set(retiredEpoch, forKey: Self.widgetRevokedConsentEpochKey)
@@ -13695,7 +13712,7 @@ public final class DJConnectAppModel: ObservableObject {
         guard isAppInForeground, widgetConsentTask == nil,
               let pairing = nativePushConsentPairing else { return }
         restoreWidgetConsentIntents(pairing: pairing)
-        guard let intent = widgetConsentIntent, intent.pairing == pairing,
+        guard let intent = widgetConsentIntent, intent.pairing == pairing, !intent.enabled || updatesPlacedWidgets,
               force || (widgetConsentRetryAfter.map { $0 <= Date() } ?? true) else { return }
         widgetConsentRetryAfter = Date().addingTimeInterval(30)
         let ownerEpoch = sessionHistory.responseEpoch, profileID = sessionHistory.authorizedProfileID
@@ -13718,6 +13735,7 @@ public final class DJConnectAppModel: ObservableObject {
             return !Task.isCancelled && self.isAppInForeground && self.nativePushConsentPairing == intent.pairing
                 && self.sessionHistory.responseEpoch == ownerEpoch && self.sessionHistory.authorizedProfileID == profileID
                 && self.widgetConsentIntent?.operationID == intent.operationID
+                && (!intent.enabled || self.updatesPlacedWidgets)
         }
         let actionable: @MainActor @Sendable () -> Bool = { [weak self] in
             current() && self?.widgetConsentIntent?.consentEpochSuperseded != true
@@ -13827,8 +13845,18 @@ public final class DJConnectAppModel: ObservableObject {
                 }
                 // This is only the independently read consent fact. It grants
                 // no SDK/key restoration, issuer role or native clock rights.
+                let newlyConfirmed = confirmedWidgetConsent != pending.operationID
                 confirmedWidgetConsent = pending.operationID
                 bindNativePushOwners()
+                if newlyConfirmed {
+                    // The initial OS inventory can finish before the paired readback.
+                    // Refresh once with the newly bound observation generation.
+                    automaticPassiveTask?.cancel()
+                    automaticPassiveTask = nil
+                    automaticPassiveTaskID = UUID()
+                    lastAutomaticPassiveQueryAt = nil
+                    scheduleAutomaticPassiveSessionSurfaces()
+                }
                 beginWidgetFirstKeyEnrollment(pending, client: client, isCurrent: current)
             } else {
                 completeWidgetOptOut(pending.pairing, epoch: confirmedEpoch)
@@ -14146,14 +14174,24 @@ public final class DJConnectAppModel: ObservableObject {
         await WidgetCenter.shared.currentPushInfo?.token
     }
 
+    private static func embeddedWidgetBundle(identifier: String) -> Bundle? {
+        guard let plugInsDirectory = Bundle.main.builtInPlugInsURL,
+              let urls = try? FileManager.default.contentsOfDirectory(at: plugInsDirectory,
+                includingPropertiesForKeys: nil, options: .skipsHiddenFiles) else { return nil }
+        let matches = urls.filter { $0.pathExtension == "appex" }.compactMap { Bundle(url: $0) }
+            .filter { $0.bundleIdentifier == identifier }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     #if os(macOS) && canImport(Security)
     private static let embeddedMacWidgetPushEnvironment: DJConnectPushEnvironment? = {
         // WidgetCenter can have a current token before its extension callback
         // has populated the shared store. Read the entitlement of the actual
         // signed extension embedded in this app, never that of the host app.
-        guard let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("DJConnectWidget.appex") else {
+        guard let widgetBundle = embeddedWidgetBundle(identifier: "dev.djconnect.mac.track-insight-widget") else {
             return nil
         }
+        let url = widgetBundle.bundleURL
         var host: SecCode?
         var hostStatic: SecStaticCode?
         var widget: SecStaticCode?
@@ -14184,9 +14222,7 @@ public final class DJConnectAppModel: ObservableObject {
     #elseif os(iOS)
     private static let embeddedIOSWidgetPushEnvironment: DJConnectPushEnvironment? = {
         guard Bundle.main.bundleIdentifier == "dev.djconnect.ios",
-              let plugins = Bundle.main.builtInPlugInsURL,
-              let widget = Bundle(url: plugins.appendingPathComponent("DJConnectWidget.appex")),
-              widget.bundleIdentifier == "dev.djconnect.ios.track-insight-widget",
+              let widget = embeddedWidgetBundle(identifier: "dev.djconnect.ios.track-insight-widget"),
               let signedValue = widget.object(forInfoDictionaryKey: "DJConnectInternalAPNSEnvironment") as? String,
               signedValue == DJConnectPushEnvironment.internalSigningEnvironment else { return nil }
         switch signedValue {
@@ -14301,10 +14337,11 @@ public final class DJConnectAppModel: ObservableObject {
                             let callbackEnvironment = DJConnectWidgetPushToken.load(from: shared)?
                                 .environment(matching: bytes, extensionBundleID: token.extensionBundleID)
                             #if os(macOS) && canImport(Security)
-                            let signedEnvironment = callbackEnvironment ?? Self.embeddedMacWidgetPushEnvironment
+                            let signedEnvironment = DJConnectWidgetPushToken.reconcileEnvironment(
+                                embedded: Self.embeddedMacWidgetPushEnvironment, callback: callbackEnvironment)
                             #elseif os(iOS)
-                            let embedded = Self.embeddedIOSWidgetPushEnvironment
-                            let signedEnvironment = callbackEnvironment == nil || callbackEnvironment == embedded ? embedded : nil
+                            let signedEnvironment = DJConnectWidgetPushToken.reconcileEnvironment(
+                                embedded: Self.embeddedIOSWidgetPushEnvironment, callback: callbackEnvironment)
                             #else
                             let signedEnvironment = callbackEnvironment
                             #endif

@@ -558,7 +558,7 @@ extension SurfacePushTaskOwnerTests {
     typealias Intent = DJConnectAppModel.WidgetConsentIntent
     let decoder = JSONDecoder()
 
-    #expect(model.canChooseNativePushConsent && model.updatesPlacedWidgets)
+    #expect(model.canChooseNativePushConsent && !model.updatesPlacedWidgets)
     model.setUpdatesPlacedWidgets(false)
     let off = try decoder.decode(Intent.self, from: #require(defaults.data(forKey: intentKey)))
     #expect(!off.enabled && !model.updatesPlacedWidgets)
@@ -573,4 +573,30 @@ extension SurfacePushTaskOwnerTests {
     model.setUpdatesPlacedWidgets(false)
     #expect(defaults.data(forKey: queueKey) == nil && !model.updatesPlacedWidgets)
     #expect(on.renewal(afterRevocationOf: off, widgetIsEnabled: model.updatesPlacedWidgets) == nil)
+}
+
+@Test(.isolatedClientResources) @MainActor func widgetPlacementOptInIsOffByDefaultAndStaysWithItsPairing() throws {
+    let name = "widget-placement-pairing-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set("synthetic-original-install", forKey: "DJConnectHAInstallID")
+    let originalToken = DJConnectInMemoryTokenStore(token: "synthetic-token-a")
+    let model = DJConnectAppModel(defaults: defaults, tokenStore: originalToken, startBackgroundTasks: false)
+    #expect(model.canChooseNativePushConsent && !model.updatesPlacedWidgets)
+    model.setUpdatesPlacedWidgets(true)
+    #expect(model.updatesPlacedWidgets)
+    #expect(model.nativePushConsentGeneration(.widget) == nil)
+
+    let reopened = DJConnectAppModel(defaults: defaults, tokenStore: originalToken, startBackgroundTasks: false)
+    #expect(reopened.updatesPlacedWidgets)
+    let replaced = DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-token-b"),
+                                    startBackgroundTasks: false)
+    #expect(replaced.canChooseNativePushConsent && !replaced.updatesPlacedWidgets)
+}
+
+@Test(.isolatedClientResources) func widgetAPNsEnvironmentComesFromTheActiveSignedExtension() {
+    #expect(DJConnectWidgetPushToken.reconcileEnvironment(embedded: .sandbox, callback: nil) == .sandbox)
+    #expect(DJConnectWidgetPushToken.reconcileEnvironment(embedded: .production, callback: .production) == .production)
+    #expect(DJConnectWidgetPushToken.reconcileEnvironment(embedded: .production, callback: .sandbox) == nil)
+    #expect(DJConnectWidgetPushToken.reconcileEnvironment(embedded: nil, callback: .production) == nil)
 }

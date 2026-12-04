@@ -439,6 +439,13 @@ public struct DJConnectWidgetPushToken: Codable, Equatable, Sendable {
         guard token == currentToken, self.extensionBundleID == extensionBundleID else { return nil }
         return signedEnvironment
     }
+    /// The callback may lag behind WidgetCenter, but it cannot override
+    /// the copy of the widget embedded and signed in the active app.
+    public static func reconcileEnvironment(embedded: DJConnectPushEnvironment?,
+                                            callback: DJConnectPushEnvironment?) -> DJConnectPushEnvironment? {
+        guard let embedded, callback == nil || callback == embedded else { return nil }
+        return embedded
+    }
     public static func replace(_ value: Self?, in defaults: UserDefaults) throws {
         if let value { defaults.set(try JSONEncoder().encode(value), forKey: storageKey) }
         else { defaults.removeObject(forKey: storageKey) }
