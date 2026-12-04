@@ -9,6 +9,8 @@ enum OrdinaryHostWakeWire {
         case witnessConfirm = "witness/confirm"
         case roleChallenge = "role/challenge"
         case roleComplete = "role/complete"
+        case originChallenge = "origin/challenge"
+        case originConfirm = "origin/confirm"
     }
 
     static let path = "/api/djconnect/v1/push/native/live-activity/host-wake/"
@@ -185,22 +187,29 @@ enum OrdinaryHostWakeWire {
                   exact(reply, receiptBinding, additional: ["expires_at_ms"]),
                   let expiresAt = reply["expires_at_ms"]?.integer, now < expiresAt, expiresAt <= end,
                   let id = reply["role_operation_id"]?.string else { throw DJConnectError.invalidResponse }
-            return .init(operationID: id, expiresAt: expiresAt, expected: witness.expected,
+            return .init(operationID: id, witnessOperationID: witness.operation, expiresAt: expiresAt, expected: witness.expected,
                 deadline: .init(end: expiresAt, now: now, ceiling: witness.ceiling))
         }
     }
 
     struct VerifiedRole: Sendable {
         let operationID: String
+        let witnessOperationID: String
         let expiresAt: Int64
         let expected: Expected
         let deadline: Deadline
 
-        fileprivate init(operationID: String, expiresAt: Int64, expected: Expected, deadline: Deadline) {
+        fileprivate init(operationID: String, witnessOperationID: String, expiresAt: Int64,
+                         expected: Expected, deadline: Deadline) {
             self.operationID = operationID
+            self.witnessOperationID = witnessOperationID
             self.expiresAt = expiresAt
             self.expected = expected
             self.deadline = deadline
+        }
+
+        func originChallengeRequest() throws -> Data {
+            try body(["operation_id": .string(witnessOperationID)])
         }
     }
 
@@ -209,10 +218,19 @@ enum OrdinaryHostWakeWire {
     struct OriginWitness: Sendable {
         let clientDataHash: Data
         let deadline: Deadline
+        private let challengeID: String
+        private let originSHA256: String
+        private let originalEnd: Int64
+        private let role: VerifiedRole
 
         static func originDigest(_ url: URL) throws -> String {
             guard let origin = DJConnectClient.neutralPairedHTTPSOrigin(url) else { throw DJConnectError.invalidResponse }
             return SHA256.hash(data: Data(origin.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+
+        init(_ data: Data, role: VerifiedRole, selectedOrigin: URL, now: Int64 = wallNow) throws {
+            let (original, challenge) = try envelope(data)
+            try self.init(challenge: challenge, original: original, role: role, selectedOrigin: selectedOrigin, now: now)
         }
 
         init(challenge: [String: DirectRichWireJSON], original: [String: DirectRichWireJSON], role: VerifiedRole,
@@ -235,9 +253,13 @@ enum OrdinaryHostWakeWire {
                   end <= min(role.expiresAt, expected.pairing.expiresAt, expected.purposeExpiresAt),
                   exact(challenge, ["version": .integer(1), "audience": .string("djconnect-host-wake-ordinary-paired-origin")],
                         additional: ["challenge_id", "nonce_b64url", "expires_at_ms"]),
-                  DirectRichRequest.isUUID(challenge["challenge_id"]?.string), validNonce(challenge["nonce_b64url"]?.string),
+                  let id = challenge["challenge_id"]?.string, DirectRichRequest.isUUID(id), validNonce(challenge["nonce_b64url"]?.string),
                   let challengeEnd = challenge["expires_at_ms"]?.integer,
                   now < challengeEnd, challengeEnd <= min(now + 5000, end) else { throw DJConnectError.invalidResponse }
+            self.role = role
+            challengeID = id
+            originSHA256 = digest
+            originalEnd = end
             deadline = .init(end: challengeEnd, now: now, ceiling: role.deadline.monotonic)
             let transcript = try DirectRichWireJSON.array([
                 .string("DJC-HOST-WAKE-ORDINARY-PAIRED-ORIGIN-V1"), .object(challenge), .object(original),
@@ -245,16 +267,38 @@ enum OrdinaryHostWakeWire {
             clientDataHash = Data(SHA256.hash(data: transcript))
         }
 
-        func assertion(key: String, publicSPKI: Data, bytes: Data) throws -> OriginAssertion {
-            _ = try appleProof(key: key, publicSPKI: publicSPKI, assertion: bytes)
-            return .init(keyID: key, publicSPKI: publicSPKI, assertion: bytes)
+        func confirm(key: String, publicSPKI: Data, assertion: Data) throws -> Data {
+            try body(["operation_id": .string(role.witnessOperationID),
+                "apple_proof": .object(try appleProof(key: key, publicSPKI: publicSPKI, assertion: assertion))])
+        }
+
+        func verify(_ data: Data, now: Int64 = wallNow) throws -> VerifiedOrigin {
+            let known: [String: DirectRichWireJSON] = ["version": .integer(1), "state": .string("verified"),
+                "challenge_id": .string(challengeID), "selected_ha_origin_sha256": .string(originSHA256),
+                "expires_at_ms": .integer(originalEnd)]
+            guard now < deadline.end,
+                  let reply = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
+                  exact(reply, known, additional: []) else { throw DJConnectError.invalidResponse }
+            return .init(challengeID: challengeID, originSHA256: originSHA256, expiresAt: originalEnd,
+                roleOperationID: role.operationID, deadline: .init(end: originalEnd, now: now, ceiling: role.deadline.monotonic))
         }
     }
 
-    struct OriginAssertion: Sendable {
-        let keyID: String
-        let publicSPKI: Data
-        let assertion: Data
+    struct VerifiedOrigin: Sendable {
+        let challengeID: String
+        let originSHA256: String
+        let expiresAt: Int64
+        let roleOperationID: String
+        let deadline: Deadline
+
+        fileprivate init(challengeID: String, originSHA256: String, expiresAt: Int64,
+                         roleOperationID: String, deadline: Deadline) {
+            self.challengeID = challengeID
+            self.originSHA256 = originSHA256
+            self.expiresAt = expiresAt
+            self.roleOperationID = roleOperationID
+            self.deadline = deadline
+        }
     }
 
     struct Deadline: Sendable {

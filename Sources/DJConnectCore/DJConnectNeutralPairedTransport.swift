@@ -1112,9 +1112,33 @@ extension DJConnectClient {
         #endif
     }
 
+    /// Verify the paired origin for one current role. This receipt owns no target or send authority.
+    @MainActor func verifyOrdinaryHostWakeOrigin(purpose: DirectRichReadCustody.OriginalPurposeContext,
+        role: OrdinaryHostWakeWire.VerifiedRole, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
+        -> OrdinaryHostWakeWire.VerifiedOrigin {
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard let token = try tokenStore.loadToken(), !token.isEmpty else { throw DJConnectError.invalidResponse }
+        let current: @MainActor @Sendable () -> Bool = {
+            !Task.isCancelled && isCurrent() && (try? self.tokenStore.loadToken()) == token
+        }
+        let proof = try await prepareOrdinaryHostWakeOriginProof(purpose: purpose, role: role, isCurrent: current)
+        let transport = Self.ordinaryActivitySession()
+        defer { transport.invalidateAndCancel() }
+        // Keep this key's counter ordered through the confirm, as in role enrollment.
+        return try await RendezvousAppKeyOperations.shared.performHostWakeProof(keyIdentifier: proof.neutralKeyID) { @MainActor in
+            try await proof.verify { phase, body, live in
+                try await self.ordinaryActivityExchange(phase.rawValue, body: body, token: token, transport: transport,
+                    path: OrdinaryHostWakeWire.path, current: live)
+            }
+        }
+        #else
+        throw DJConnectError.invalidResponse
+        #endif
+    }
+
     /// Retain the same paired TLS source before receiving a bilateral origin
     /// challenge. The initial role and neutral paired key remain independent.
-    @MainActor func prepareOrdinaryHostWakeOriginProof(purpose: DirectRichReadCustody.OriginalPurposeContext,
+    @MainActor private func prepareOrdinaryHostWakeOriginProof(purpose: DirectRichReadCustody.OriginalPurposeContext,
         role: OrdinaryHostWakeWire.VerifiedRole, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
         -> OrdinaryHostWakeOriginProof {
         #if os(iOS) && !targetEnvironment(simulator)
@@ -1135,18 +1159,14 @@ extension DJConnectClient {
         guard binding == expected.pairing else { throw DJConnectError.invalidResponse }
         let current: @MainActor @Sendable () -> Bool = {
             !Task.isCancelled && purpose.isActive && isCurrent() && role.deadline.isCurrent &&
+                ActivityAuthorizationInfo().areActivitiesEnabled &&
                 Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment &&
                 (try? self.tokenStore.loadToken()) == token && (try? keyStore.load()) == pairedKey
         }
         try await validateNeutralTransportOrigin(expectedInstallationID: installation, isCurrent: current)
         guard current() else { throw CancellationError() }
-        return .init(role: role, origin: origin, current: current) { hash, deadline in
-            try await RendezvousAppKeyOperations.shared.performHostWakeProof(keyIdentifier: pairedKey.key) { @MainActor in
-                guard current(), deadline.isCurrent else { throw CancellationError() }
-                let assertion = try await DCAppAttestService.shared.generateAssertion(pairedKey.key, clientDataHash: hash)
-                guard current(), deadline.isCurrent else { throw CancellationError() }
-                return (pairedKey.key, publicSPKI, assertion)
-            }
+        return .init(role: role, origin: origin, neutralKeyID: pairedKey.key, publicSPKI: publicSPKI, current: current) { hash in
+            try await DCAppAttestService.shared.generateAssertion(pairedKey.key, clientDataHash: hash)
         }
         #else
         throw DJConnectError.invalidResponse
@@ -1234,32 +1254,42 @@ extension DJConnectClient {
     #endif
 }
 
-/// A single-use assertion handle, minted only from a live paired TLS purpose
-/// and role. It owns no route, target token, provider configuration or grant.
+/// A single-use exchange from a live paired TLS purpose and role.
 @MainActor final class OrdinaryHostWakeOriginProof {
+    let neutralKeyID: String
     private let role: OrdinaryHostWakeWire.VerifiedRole
     private let origin: URL
+    private let publicSPKI: Data
     private let current: @MainActor @Sendable () -> Bool
-    private let sign: @MainActor @Sendable (Data, OrdinaryHostWakeWire.Deadline) async throws -> (String, Data, Data)
+    private let sign: @MainActor @Sendable (Data) async throws -> Data
     private var consumed = false
 
-    fileprivate init(role: OrdinaryHostWakeWire.VerifiedRole, origin: URL, current: @escaping @MainActor @Sendable () -> Bool,
-                     sign: @escaping @MainActor @Sendable (Data, OrdinaryHostWakeWire.Deadline) async throws -> (String, Data, Data)) {
+    init(role: OrdinaryHostWakeWire.VerifiedRole, origin: URL, neutralKeyID: String, publicSPKI: Data,
+         current: @escaping @MainActor @Sendable () -> Bool, sign: @escaping @MainActor @Sendable (Data) async throws -> Data) {
         self.role = role
         self.origin = origin
+        self.neutralKeyID = neutralKeyID
+        self.publicSPKI = publicSPKI
         self.current = current
         self.sign = sign
     }
 
-    func assertion(challenge: [String: DirectRichWireJSON], original: [String: DirectRichWireJSON]) async throws
-        -> OrdinaryHostWakeWire.OriginAssertion {
+    func verify(exchange: (OrdinaryHostWakeWire.Phase, Data, @escaping @MainActor @Sendable () -> Bool) async throws -> Data)
+        async throws -> OrdinaryHostWakeWire.VerifiedOrigin {
         guard !consumed, current() else { throw CancellationError() }
         consumed = true
-        let witness = try OrdinaryHostWakeWire.OriginWitness(challenge: challenge, original: original, role: role, selectedOrigin: origin)
-        guard current(), witness.deadline.isCurrent else { throw CancellationError() }
-        let (key, spki, proof) = try await sign(witness.clientDataHash, witness.deadline)
-        guard current(), witness.deadline.isCurrent else { throw CancellationError() }
-        return try witness.assertion(key: key, publicSPKI: spki, bytes: proof)
+        let reply = try await exchange(.originChallenge, role.originChallengeRequest(), current)
+        guard current() else { throw CancellationError() }
+        let witness = try OrdinaryHostWakeWire.OriginWitness(reply, role: role, selectedOrigin: origin)
+        let live: @MainActor @Sendable () -> Bool = { self.current() && witness.deadline.isCurrent }
+        guard live() else { throw CancellationError() }
+        let proof = try await sign(witness.clientDataHash)
+        guard live() else { throw CancellationError() }
+        let ack = try await exchange(.originConfirm, witness.confirm(key: neutralKeyID, publicSPKI: publicSPKI, assertion: proof), live)
+        guard live() else { throw CancellationError() }
+        let verified = try witness.verify(ack)
+        guard live(), verified.deadline.isCurrent else { throw CancellationError() }
+        return verified
     }
 }
 
