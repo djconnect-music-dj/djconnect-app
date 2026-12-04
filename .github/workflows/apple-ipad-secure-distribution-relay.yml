@@ -226,8 +226,9 @@ jobs:
           test ! -e "$app_bundle/Watch"
           echo 'Signed standalone iPad bundle.'
           distribution_receipt="host-wake-signed-distribution-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          widget_receipt="native-widget-signed-distribution-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
           /usr/bin/python3 Tools/release/signed_host_distribution.py "$app_bundle" "$distribution_receipt" \
-            --distribution development
+            --distribution development --widget-receipt "$widget_receipt"
           if [[ "$TARGET_DEVICE" = ipad-mini ]]; then
             receipt="apple-ipad-signed-host-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
             if /usr/bin/python3 Tools/release/signed_iphone_host_receipt.py "$app_bundle" "$receipt" --target-device ipad-mini; then
@@ -284,4 +285,10 @@ jobs:
         with:
           name: host-wake-signed-distribution
           path: host-wake-signed-distribution-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
+      - name: Publish protected WidgetKit signing evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-widget-signed-distribution
+          path: native-widget-signed-distribution-${{ github.run_id }}-${{ github.run_attempt }}.json
           if-no-files-found: error

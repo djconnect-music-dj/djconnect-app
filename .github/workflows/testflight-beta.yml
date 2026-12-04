@@ -185,11 +185,12 @@ jobs:
           fi
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
           distribution_receipt=".testflight/host-wake-signed-distribution-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          widget_receipt=".testflight/native-widget-signed-distribution-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
           for tool in signed_iphone_host_receipt.py signed_host_distribution.py; do
             git show "$GITHUB_SHA:Tools/release/$tool" > "$qualification_dir/$tool"
           done
           python3 "$qualification_dir/signed_host_distribution.py" "${apps[0]}" "$distribution_receipt" \
-            --distribution testflight --ipa-sha256 "$ipa_sha256"
+            --distribution testflight --ipa-sha256 "$ipa_sha256" --widget-receipt "$widget_receipt"
           test "$ipa_sha256" = "$(shasum -a 256 "$ipa_path" | cut -d ' ' -f 1)"
           mv "$qualification_dir/qualified.json" .testflight/widget-push-evidence.json
           install -m 700 -d "$DJC_TESTFLIGHT_SIGNING_TEMP/private_keys"
@@ -211,6 +212,13 @@ jobs:
         with:
           name: host-wake-signed-distribution
           path: .testflight/host-wake-signed-distribution-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
+
+      - name: Publish protected WidgetKit signing evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-widget-signed-distribution
+          path: .testflight/native-widget-signed-distribution-${{ github.run_id }}-${{ github.run_attempt }}.json
           if-no-files-found: error
 
       - name: Upload archive artifacts

@@ -716,6 +716,15 @@ the uploaded IPA. Development evidence seals the signed app tree. The relay can
 use these records alongside current pairing and channel consent. A release
 receipt cannot grant consent or establish a push registration.
 
+Those same workflows publish a separate `native-widget-signed-distribution`
+record for the signed iOS widget and any packaged Watch app and Smart Stack
+extension. TestFlight requires both Watch bundles. The record pins each
+bundle and executable to the same signed host and the same release run. It
+provides signing evidence for each target's own later relay enrollment.
+The protected macOS development workflow emits the same artifact family with
+its own macOS widget receipt and the digest of the signed zip used for the
+approved installation.
+
 The designated TestFlight runner selects its installed Apple Distribution
 identity and four App Store provisioning profiles for the DJConnect team. It
 requires profile authorization for the selected signing identity and writes its
