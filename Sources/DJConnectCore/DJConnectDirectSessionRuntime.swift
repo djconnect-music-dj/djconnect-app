@@ -208,6 +208,11 @@ import UIKit
     var nativeQualificationInputs: DirectRichReadCustody.Candidate.NativeInputs? { candidate?.nativeQualificationInputs }
     var firstKeySurfaceData: String { custody.firstKeySurfaceData }
     var firstKeyPairSourceIsCurrent: Bool { custody.firstKeyPairSourceIsCurrent }
+
+    func confirmPairedLiveActivityOptIn(revision: Int64,
+        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        try await custody.confirmPairedLiveActivityOptIn(revision: revision, intentIsCurrent: intentIsCurrent)
+    }
     var originalPurposeContext: DirectRichReadCustody.OriginalPurposeContext? { custody.originalPurposeContext }
 }
 

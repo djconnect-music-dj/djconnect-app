@@ -8,8 +8,8 @@ import DeviceCheck
 
 /// App-start ownership for the host-wake first-key operation. This is separate
 /// from QR/Rendezvous enrollment and the Session-scoped direct-read owner.
-/// Ordinary builds have no selected installation/effect plan, hence no positive
-/// operator action. Neither startup, DTO decoding nor an HA ID can select one.
+/// The reviewed operator path retains its own launch selection. The ordinary
+/// iPad path requires the actual pairing and explicit Live Activity consent.
 @MainActor public final class DJConnectHostWakeFirstKeyOwner: ObservableObject {
     public enum State: Sendable { case closed, available, running, referenceRecorded, preparing, registered, unknown }
     @Published public private(set) var state: State = .closed
@@ -20,6 +20,7 @@ import DeviceCheck
     private var firstKeyPreparation: HostWakeFirstKeyPreparation<HostWakeFirstKeyRuntimeSource>?
     private var proxies: [CoreHostWakeProxyCustody] = []
     private let selection: ReviewedSelection?
+    private var ordinaryLiveActivityStarted = false
 
     // This private, immutable source selection intentionally has NO live value.
     // Adding the actual reviewed signed installation/effect plan is a separate
@@ -37,6 +38,7 @@ import DeviceCheck
         let journal: HostWakeFirstKeyJournal
         let attempt: HostWakeFirstKeyAttempt
         let host: ActualHost
+        let apnsEnvironment: String
         let parents: HostWakeFirstKeyPreparation<HostWakeFirstKeyRuntimeSource>
     }
     public init() {
@@ -56,8 +58,20 @@ import DeviceCheck
     deinit { task?.cancel(); for task in prepareTasks.values { task.cancel() } }
     public var showsOperatorAction: Bool { state == .available && selection != nil }
     /// Target DATA from the separately selected plan, never display/SDK consent.
-    public var originalSurfaceData: DJConnectPassiveSurface? { selection?.surfaces.first }
-    public var originalSurfacesData: [DJConnectPassiveSurface] { selection?.surfaces ?? [] }
+    public var originalSurfaceData: DJConnectPassiveSurface? { originalSurfacesData.first }
+    public var originalSurfacesData: [DJConnectPassiveSurface] {
+        ordinaryLiveActivityStarted ? [.liveActivity] : (selection?.surfaces ?? [])
+    }
+
+    /// The app uses this only for the existing placed Live Activity/host-token
+    /// inventory. Launch metadata alone never starts a key or enrolls a target.
+    public var acceptsPairedLiveActivityOptIn: Bool {
+        guard selection == nil, !ordinaryLiveActivityStarted,
+              let support = ActualHost.activePairedIPadSupport() else { return false }
+        let manager = FileManager.default
+        if !manager.fileExists(atPath: support.path) { return true }
+        return HostWakeFirstKeyJournal.namespaceIsAbsent(inExistingSupport: support, namespace: .pairedLiveActivity)
+    }
 
     /// The app supplies its current local intent for the selected signed host.
     /// A concrete signed selection remains independently reviewed.
@@ -65,37 +79,70 @@ import DeviceCheck
     public func operatorRequestsFirstKey() { closeOriginalOperation() }
 
     public func operatorRequestsFirstKey(runtimes: [DJConnectDirectSessionRuntime],
-        intentIsCurrent: @escaping @MainActor () -> Bool = { true }) {
+        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) {
         guard state == .available, task == nil, let selection, intentIsCurrent() else { return }
-        state = .running // Latch and capture BEFORE any Task/authorize/queue await.
-        let window = HostWakeFirstKeyWindow()
-        let preparation: HostWakeFirstKeyPreparation<HostWakeFirstKeyRuntimeSource>
         let actual: ActualHost
         do {
             actual = try ActualHost.capture()
             guard actual.bundleID == selection.bundleID, actual.build == selection.build,
                   actual.profileSHA256 == selection.profileSHA256 else { throw HostWakeFirstKeyAttempt.Failure.closed }
+        } catch { state = .unknown; return }
+        startFirstKey(runtimes: runtimes, expected: selection.surfaces, actual: actual,
+            apnsEnvironment: selection.apnsEnvironment, namespace: .reviewedOperator, intentIsCurrent: intentIsCurrent)
+    }
+
+    /// Called only from the foreground AppModel owning the active Activity.
+    /// The revision is an expectation checked against the exact authenticated
+    /// pairing. A local choice or decoded payload alone cannot start the SDK.
+    public func pairedLiveActivityOptInRequestsFirstKey(runtime: DJConnectDirectSessionRuntime,
+        expectedConsentRevision: Int64, intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) {
+        guard acceptsPairedLiveActivityOptIn, task == nil, intentIsCurrent(), expectedConsentRevision > 0,
+              runtime.firstKeySurfaceData == DJConnectPassiveSurface.liveActivity.rawValue,
+              runtime.firstKeyPairSourceIsCurrent,
+              let actual = try? ActualHost.capture(pairedLiveActivity: true),
+              let environment = actual.signedAPNSEnvironment else { return }
+        ordinaryLiveActivityStarted = true
+        startFirstKey(runtimes: [runtime], expected: [.liveActivity], actual: actual,
+            apnsEnvironment: environment, namespace: .pairedLiveActivity, intentIsCurrent: intentIsCurrent,
+            beforePrepare: {
+                try await runtime.confirmPairedLiveActivityOptIn(revision: expectedConsentRevision,
+                    intentIsCurrent: intentIsCurrent)
+            })
+    }
+
+    private func startFirstKey(runtimes: [DJConnectDirectSessionRuntime], expected: [DJConnectPassiveSurface],
+        actual: ActualHost, apnsEnvironment: String, namespace: HostWakeFirstKeyJournal.Namespace,
+        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool,
+        beforePrepare: (@MainActor () async throws -> Void)? = nil) {
+        state = .running
+        let window = HostWakeFirstKeyWindow()
+        let preparation: HostWakeFirstKeyPreparation<HostWakeFirstKeyRuntimeSource>
+        do {
             preparation = .init(sources: try runtimes.map { runtime in
                 try HostWakeFirstKeyRuntimeSource(
                     runtime: runtime, hostIsCurrent: { intentIsCurrent() && actual.isStillCurrent }
                 )
-            }, expected: selection.surfaces, window: window)
+            }, expected: expected, window: window)
         } catch { window.close(); state = .unknown; return }
         firstKeyPreparation = preparation
         task = Task { [weak self] in
             guard let self else { preparation.close(); return }
             do {
+                try await beforePrepare?()
                 let (key, storage, attempt) = try await preparation.generate(journal: {
-                    // No await between final bound-parent/host checks and mkdir.
                     guard preparation.isCurrent, actual.isStillCurrent else { throw HostWakeFirstKeyAttempt.Failure.closed }
+                    if namespace == .pairedLiveActivity {
+                        try FileManager.default.createDirectory(at: actual.support, withIntermediateDirectories: true)
+                    }
                     return try HostWakeFirstKeyJournal(freshInExistingSupport: actual.support,
-                        artifact: actual.executableSHA256)
+                        artifact: actual.executableSHA256, namespace: namespace)
                 }, sdk: SystemHostWakeFirstKeySDK())
                 guard preparation.isCurrent, actual.isStillCurrent else {
                     attempt.close(); throw HostWakeFirstKeyAttempt.Failure.closed
                 }
                 self.attempt = attempt
-                self.warmReference = .init(key: key, journal: storage, attempt: attempt, host: actual, parents: preparation)
+                self.warmReference = .init(key: key, journal: storage, attempt: attempt, host: actual,
+                    apnsEnvironment: apnsEnvironment, parents: preparation)
                 self.state = .referenceRecorded // Original reference DATA, NOT enrollment.
             } catch { preparation.close(); self.attempt?.close(); self.warmReference = nil; self.state = .unknown }
         }
@@ -124,12 +171,12 @@ import DeviceCheck
         tokenIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         try Task.checkCancellation()
         guard [.referenceRecorded, .registered].contains(state), let reference = warmReference,
-              let selection, ["sandbox", "production"].contains(selection.apnsEnvironment),
+              ["sandbox", "production"].contains(reference.apnsEnvironment),
               reference.attempt.referenceIsCurrent, reference.host.isStillCurrent,
               reference.parents.isCurrent,
               tokenIsCurrent(), let parent = runtime.originalPurposeContext,
               let captured = reference.parents.captured(runtime: runtime, parent: parent),
-              selection.surfaces.contains(where: { $0.rawValue == parent.surface }),
+              originalSurfacesData.contains(where: { $0.rawValue == parent.surface }),
               prepareTasks[parent.surface] == nil else {
             throw HostWakeFirstKeyAttempt.Failure.closed
         }
@@ -140,7 +187,7 @@ import DeviceCheck
             proxies.append(child)
             let intent = CoreHostWakeProxyCustody.NativeIntentData(token: token,
                 hostBundleID: reference.host.bundleID, installationID: reference.journal.installationIdentifier,
-                platform: reference.host.platform, environment: selection.apnsEnvironment, nativeKeyID: reference.key)
+                platform: reference.host.platform, environment: reference.apnsEnvironment, nativeKeyID: reference.key)
             let operation = Task { @MainActor [weak self] in
                 guard let self, self.state == .preparing, reference.attempt.referenceIsCurrent,
                       reference.parents.isCurrent, reference.host.isStillCurrent, tokenIsCurrent(), parent.isActive else { throw CancellationError() }
@@ -203,31 +250,71 @@ import DeviceCheck
     private struct ActualHost {
         let bundleID: String
         let build: String
-        let profileSHA256: String
+        let profileSHA256: String?
         let executableSHA256: String
         let support: URL
         let platform: String
-        @MainActor static func capture() throws -> Self {
+        let signedAPNSEnvironment: String?
+        @MainActor static func activePairedIPadSupport() -> URL? {
+            #if os(iOS) && !targetEnvironment(simulator)
+            guard UIApplication.shared.applicationState == .active,
+                  UIApplication.shared.isProtectedDataAvailable,
+                  UIDevice.current.userInterfaceIdiom == .pad,
+                  DCAppAttestService.shared.isSupported,
+                  Bundle.main.bundleIdentifier == "dev.djconnect.ios",
+                  pairedIPadAPNSEnvironment != nil else { return nil }
+            return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            #else
+            return nil
+            #endif
+        }
+
+        private static var pairedIPadAPNSEnvironment: String? {
+            switch DJConnectPushEnvironment.internalSigningEnvironment {
+            case "development": "sandbox"
+            case "production": "production"
+            default: nil
+            }
+        }
+
+        @MainActor static func capture(pairedLiveActivity: Bool = false) throws -> Self {
             #if os(iOS) && !targetEnvironment(simulator)
             guard UIApplication.shared.applicationState == .active,
                   UIApplication.shared.isProtectedDataAvailable,
                   DCAppAttestService.shared.isSupported,
                   let bundleID = Bundle.main.bundleIdentifier,
                   let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-                  let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
                   let executable = Bundle.main.executableURL,
                   let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
                 throw HostWakeFirstKeyAttempt.Failure.closed
             }
-            return try .init(bundleID: bundleID, build: build,
-                profileSHA256: digest(profile, maximum: 1_048_576),
+            let profile: String?
+            let environment: String?
+            if pairedLiveActivity {
+                guard activePairedIPadSupport() == support else { throw HostWakeFirstKeyAttempt.Failure.closed }
+                profile = nil
+                environment = pairedIPadAPNSEnvironment
+            } else {
+                guard let embedded = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") else {
+                    throw HostWakeFirstKeyAttempt.Failure.closed
+                }
+                profile = try digest(embedded, maximum: 1_048_576)
+                environment = nil
+            }
+            return try .init(bundleID: bundleID, build: build, profileSHA256: profile,
                 executableSHA256: digest(executable, maximum: 134_217_728), support: support,
-                platform: UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios")
+                platform: UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios",
+                signedAPNSEnvironment: environment)
             #else
             throw HostWakeFirstKeyAttempt.Failure.closed
             #endif
         }
         @MainActor var isStillCurrent: Bool {
+            if let signedAPNSEnvironment {
+                return Self.activePairedIPadSupport() == support &&
+                    Self.pairedIPadAPNSEnvironment == signedAPNSEnvironment &&
+                    Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == build
+            }
             guard let now = try? Self.capture() else { return false }
             return now.bundleID == bundleID && now.build == build &&
                 now.profileSHA256 == profileSHA256 && now.executableSHA256 == executableSHA256 &&

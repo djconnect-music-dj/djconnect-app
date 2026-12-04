@@ -13271,11 +13271,20 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func requestOriginalHostWake(using host: DJConnectHostWakeFirstKeyOwner,
-                                         intentIsCurrent: @escaping @MainActor () -> Bool) {
-        guard host.showsOperatorAction, intentIsCurrent() else { return }
+                                         ordinaryConsentRevision: Int64? = nil,
+                                         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) {
+        let surfaces: [DJConnectPassiveSurface]
+        if ordinaryConsentRevision != nil {
+            guard host.acceptsPairedLiveActivityOptIn else { return }
+            surfaces = [.liveActivity]
+        } else {
+            guard host.showsOperatorAction else { return }
+            surfaces = host.originalSurfacesData
+        }
+        guard intentIsCurrent() else { return }
         guard isAppInForeground, !isDemoMode, pairingStatus == .paired else { host.closeOriginalOperation(); return }
         do {
-            let runtimes = try host.originalSurfacesData.map { surface in
+            let runtimes = try surfaces.map { surface in
                 let role: DJConnectSurfacePushTaskOwner.Role = surface == .widget ? .widget : .liveActivityUpdate
                 guard let consent = nativePushConsentGeneration(role) else { throw CancellationError() }
                 #if os(iOS) && canImport(ActivityKit)
@@ -13290,7 +13299,12 @@ public final class DJConnectAppModel: ObservableObject {
                 #endif
                 return try prepareDirectSessionRuntime(surface: surface, lockedDisplay: surface == .liveActivity)
             }
-            host.operatorRequestsFirstKey(runtimes: runtimes, intentIsCurrent: intentIsCurrent)
+            if let ordinaryConsentRevision, let runtime = runtimes.first {
+                host.pairedLiveActivityOptInRequestsFirstKey(runtime: runtime,
+                    expectedConsentRevision: ordinaryConsentRevision, intentIsCurrent: intentIsCurrent)
+            } else {
+                host.operatorRequestsFirstKey(runtimes: runtimes, intentIsCurrent: intentIsCurrent)
+            }
         } catch {
             #if os(iOS) && canImport(ActivityKit)
             directActivityWake = nil
@@ -13703,6 +13717,9 @@ public final class DJConnectAppModel: ObservableObject {
             guard current() else { return }
             pending.confirmedRevision = confirmed.revision
             saveLiveActivityConsentIntent(pending)
+            #if os(iOS) && canImport(ActivityKit)
+            if pending.enabled { reconcileIPadLiveActivityEnrollment() }
+            #endif
         } catch {
             // Recover only the same durable operation. A conflict can't authorize a fresh opt-in.
         }
@@ -14739,16 +14756,15 @@ public final class DJConnectAppModel: ObservableObject {
         reconcileIPadLiveActivityEnrollment()
     }
 
-    /// The ordinary device setting can start the independently selected iPad
-    /// host plan once the original Session and actual Activity are both live.
+    /// A confirmed device opt-in can start the ordinary iPad path when the
+    /// original paired Session and actual Activity are both live.
     /// The content-free wake lane enrolls the host APNs token. An ActivityKit
     /// token is local evidence of the original Activity, never a host token.
     private func reconcileIPadLiveActivityEnrollment() {
         guard UIDevice.current.userInterfaceIdiom == .pad,
               startBackgroundTasks, !isDemoMode, !privateSurfaceFallbackSuppressed,
               isAppInForeground, pairingStatus == .paired,
-              let owner = liveActivityEnrollmentOwner, owner.showsOperatorAction,
-              owner.originalSurfacesData == [.liveActivity],
+              let owner = liveActivityEnrollmentOwner,
               let consent = nativePushConsentGeneration(.liveActivityUpdate),
               let session = activeDJSession, session.runtimeState == "active",
               profileDJSettings.active, let settings = profileDJSettings.response, settings.isValid,
@@ -14756,6 +14772,16 @@ public final class DJConnectAppModel: ObservableObject {
               let target = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation),
               let activityToken = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation),
               activityToken.activityID == target.activityID else { return }
+        let ordinaryConsentRevision: Int64?
+        if owner.showsOperatorAction, owner.originalSurfacesData == [.liveActivity] {
+            ordinaryConsentRevision = nil
+        } else {
+            guard owner.acceptsPairedLiveActivityOptIn,
+                  let intent = liveActivityConsentIntent, intent.enabled,
+                  intent.pairing == nativePushConsentPairing, intent.operationID == consent,
+                  let revision = intent.confirmedRevision, revision > 0 else { return }
+            ordinaryConsentRevision = revision
+        }
         guard let hostToken = hostWakeOriginalAPNSToken else {
             guard liveActivityHostTokenRequestedForConsent != consent else { return }
             liveActivityHostTokenRequestedForConsent = consent
@@ -14766,9 +14792,16 @@ public final class DJConnectAppModel: ObservableObject {
         let sessionID = session.id
         let binding = settings.binding
         let tokenEpoch = hostWakeAPNSTokenEpoch
-        requestOriginalHostWake(using: owner, intentIsCurrent: { [weak self, weak target] in
+        requestOriginalHostWake(using: owner, ordinaryConsentRevision: ordinaryConsentRevision,
+            intentIsCurrent: { [weak self, weak target] in
             guard let self, let target else { return false }
-            return self.isAppInForeground && self.pairingStatus == .paired &&
+            if let ordinaryConsentRevision {
+                guard let intent = self.liveActivityConsentIntent, intent.enabled,
+                      intent.pairing == self.nativePushConsentPairing, intent.operationID == consent,
+                      intent.confirmedRevision == ordinaryConsentRevision else { return false }
+            }
+            return self.startBackgroundTasks && !self.isDemoMode && !self.privateSurfaceFallbackSuppressed &&
+                self.isAppInForeground && self.pairingStatus == .paired &&
                 self.activeDJSession?.id == sessionID && self.activeDJSession?.runtimeState == "active" &&
                 self.profileDJSettings.active && self.profileDJSettings.response?.binding == binding &&
                 self.nativePushConsentGeneration(.liveActivityUpdate) == consent &&
