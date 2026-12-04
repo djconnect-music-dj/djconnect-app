@@ -9,7 +9,7 @@ import DeviceCheck
 /// App-start ownership for the host-wake first-key operation. This is separate
 /// from QR/Rendezvous enrollment and the Session-scoped direct-read owner.
 /// The reviewed operator path retains its own launch selection. The ordinary
-/// iPhone and iPad path requires the actual pairing and explicit Live Activity consent.
+/// path on iPhone and iPad requires the actual pairing and explicit Live Activity consent.
 @MainActor public final class DJConnectHostWakeFirstKeyOwner: ObservableObject {
     public enum State: Sendable { case closed, available, running, referenceRecorded, preparing, registered, unknown }
     @Published public private(set) var state: State = .closed
@@ -21,6 +21,7 @@ import DeviceCheck
     private var proxies: [CoreHostWakeProxyCustody] = []
     private let selection: ReviewedSelection?
     private var ordinaryLiveActivityStarted = false
+    private var ordinaryRetryAfter: ContinuousClock.Instant?
 
     // This private, immutable source selection intentionally has NO live value.
     // Adding the actual reviewed signed installation/effect plan is a separate
@@ -67,6 +68,7 @@ import DeviceCheck
     /// inventory. Launch metadata alone never starts a key or enrolls a target.
     public var acceptsPairedLiveActivityOptIn: Bool {
         guard selection == nil, !ordinaryLiveActivityStarted,
+              ordinaryRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true,
               let support = ActualHost.activePairedIOSSupport() else { return false }
         let manager = FileManager.default
         if !manager.fileExists(atPath: support.path) { return true }
@@ -105,15 +107,15 @@ import DeviceCheck
         startFirstKey(runtimes: [runtime], expected: [.liveActivity], actual: actual,
             apnsEnvironment: environment, namespace: .pairedLiveActivity, intentIsCurrent: intentIsCurrent,
             beforePrepare: {
-                try await runtime.confirmPairedLiveActivityOptIn(revision: expectedConsentRevision,
-                    intentIsCurrent: intentIsCurrent)
+                try await runtime.confirmPairedLiveActivityReadiness(revision: expectedConsentRevision,
+                    platform: actual.platform, environment: environment, intentIsCurrent: intentIsCurrent)
             })
     }
 
     private func startFirstKey(runtimes: [DJConnectDirectSessionRuntime], expected: [DJConnectPassiveSurface],
         actual: ActualHost, apnsEnvironment: String, namespace: HostWakeFirstKeyJournal.Namespace,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool,
-        beforePrepare: (@MainActor () async throws -> Void)? = nil) {
+        beforePrepare: (@MainActor () async throws -> DJConnectClient.PairedLiveActivityReadiness)? = nil) {
         state = .running
         let window = HostWakeFirstKeyWindow()
         let preparation: HostWakeFirstKeyPreparation<HostWakeFirstKeyRuntimeSource>
@@ -127,11 +129,25 @@ import DeviceCheck
         firstKeyPreparation = preparation
         task = Task { [weak self] in
             guard let self else { preparation.close(); return }
+            let readiness: DJConnectClient.PairedLiveActivityReadiness?
             do {
-                try await beforePrepare?()
+                readiness = try await beforePrepare?()
+            } catch {
+                // Both requests were read-only and neither original authorization
+                // nor the durable first-key claim has begun. Allow a later recheck.
+                preparation.close()
+                self.firstKeyPreparation = nil
+                self.task = nil
+                self.ordinaryLiveActivityStarted = false
+                self.ordinaryRetryAfter = ContinuousClock.now.advanced(by: .seconds(30))
+                self.state = .closed
+                return
+            }
+            do {
                 let (key, storage, attempt) = try await preparation.generate(journal: {
                     guard preparation.isCurrent, actual.isStillCurrent else { throw HostWakeFirstKeyAttempt.Failure.closed }
                     if namespace == .pairedLiveActivity {
+                        guard readiness?.isFresh == true else { throw HostWakeFirstKeyAttempt.Failure.closed }
                         try FileManager.default.createDirectory(at: actual.support, withIntermediateDirectories: true)
                     }
                     return try HostWakeFirstKeyJournal(freshInExistingSupport: actual.support,

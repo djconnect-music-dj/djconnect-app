@@ -14570,6 +14570,7 @@ public final class DJConnectAppModel: ObservableObject {
         scheduleSessionSurfaceExpiry(write.snapshot)
         #if os(iOS) && canImport(ActivityKit)
         dispatchSessionSurfaceActivity(publication: publication, changedSubject: changedSubject, confirmed: confirmed)
+        reconcileLiveActivityEnrollment()
         #endif
     }
 

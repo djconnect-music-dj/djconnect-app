@@ -209,9 +209,10 @@ import UIKit
     var firstKeySurfaceData: String { custody.firstKeySurfaceData }
     var firstKeyPairSourceIsCurrent: Bool { custody.firstKeyPairSourceIsCurrent }
 
-    func confirmPairedLiveActivityOptIn(revision: Int64,
-        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
-        try await custody.confirmPairedLiveActivityOptIn(revision: revision, intentIsCurrent: intentIsCurrent)
+    func confirmPairedLiveActivityReadiness(revision: Int64, platform: String, environment: String,
+        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectClient.PairedLiveActivityReadiness {
+        try await custody.confirmPairedLiveActivityReadiness(revision: revision, platform: platform,
+            environment: environment, intentIsCurrent: intentIsCurrent)
     }
     var originalPurposeContext: DirectRichReadCustody.OriginalPurposeContext? { custody.originalPurposeContext }
 }

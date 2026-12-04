@@ -481,6 +481,27 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             request.httpBody = bytes
         }
         let count = lock.withLock { calls.append(request); return calls.count }
+        if scenario.hasPrefix("readiness") {
+            if scenario == "readinessUnavailable" { return (503, Data()) }
+            if scenario == "readinessMissingRoute" { return (404, Data()) }
+            if scenario == "readinessLostOwner" { lock.withLock { live = false } }
+            if scenario == "readinessDuplicate" {
+                return (200, Data(#"{"contract_version":1,"ready":false,"ready":true,"session_id":"fixture-session","platform":"ios","apns_environment":"sandbox"}"#.utf8))
+            }
+            var value: [String: Any] = ["contract_version": 1, "ready": scenario != "readinessFalse",
+                "session_id": "fixture-session", "platform": "ios", "apns_environment": "sandbox"]
+            switch scenario {
+            case "readinessTablet": value["platform"] = "ipados"; value["apns_environment"] = "production"
+            case "readinessWrongSession": value["session_id"] = "another-session"
+            case "readinessWrongPlatform": value["platform"] = "ipados"
+            case "readinessWrongEnvironment": value["apns_environment"] = "production"
+            case "readinessWrongContract": value["contract_version"] = 2
+            case "readinessExtra": value["key_id"] = "never-part-of-readiness"
+            case "readinessWrongType": value["ready"] = "true"
+            default: break
+            }
+            return (200, try JSONSerialization.data(withJSONObject: value))
+        }
         if scenario.hasPrefix("epoch") {
             let post = request.httpMethod == "POST"
             let current = String(repeating: "a", count: 64)
@@ -558,6 +579,31 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
     let request = try #require(JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
     #expect(request["operation_id"] as? String == fixture.operation.uuidString.lowercased())
     #expect(request["expected_revision"] as? Int == 0)
+}
+
+@Test(.isolatedClientResources, arguments: [
+    "readinessPhone", "readinessTablet", "readinessFalse", "readinessWrongSession", "readinessWrongPlatform",
+    "readinessWrongEnvironment", "readinessWrongContract", "readinessExtra", "readinessWrongType",
+    "readinessDuplicate", "readinessUnavailable", "readinessMissingRoute", "readinessLostOwner",
+])
+@MainActor func pairedLiveActivityReadinessAcceptsOnlyTheExactActiveScope(_ scenario: String) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let platform = scenario == "readinessTablet" ? "ipados" : "ios"
+    let environment = scenario == "readinessTablet" ? "production" : "sandbox"
+    let observed = try? await fixture.client().readPairedLiveActivityReadiness(
+        sessionID: "fixture-session", platform: platform, environment: environment, isCurrent: { fixture.current })
+    #expect((observed?.isFresh == true) == ["readinessPhone", "readinessTablet"].contains(scenario))
+    let request = try #require(fixture.requests.first)
+    #expect(fixture.requests.count == 1)
+    #expect(request.httpMethod == "GET" && request.httpBody == nil)
+    #expect(request.url?.path == "/api/djconnect/v1/push/native/readiness/live-activity-host")
+    #expect(request.value(forHTTPHeaderField: "X-DJConnect-Device-ID") == "djconnect-ios-ABCDEF123456")
+    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-ordinary-device-token")
+    let query = try #require(request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems })
+    #expect(query == [.init(name: "session_id", value: "fixture-session"), .init(name: "platform", value: platform),
+        .init(name: "apns_environment", value: environment)])
 }
 
 @Test(.isolatedClientResources)

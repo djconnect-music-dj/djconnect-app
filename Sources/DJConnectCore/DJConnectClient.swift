@@ -421,6 +421,34 @@ public final class DJConnectClient: Sendable {
         return current
     }
 
+    /// Short-lived service availability for the original paired Session only.
+    /// This carries no consent, SDK authority, key reference or enrollment ID.
+    struct PairedLiveActivityReadiness: Sendable {
+        private let expiresAt: ContinuousClock.Instant
+        fileprivate init(expiresAt: ContinuousClock.Instant) { self.expiresAt = expiresAt }
+        var isFresh: Bool { ContinuousClock.now < expiresAt }
+    }
+
+    func readPairedLiveActivityReadiness(sessionID: String, platform: String, environment: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> PairedLiveActivityReadiness {
+        guard identity.clientType == .ios, DJConnectHybridTransport.trustedOrigin(baseURL),
+              DirectRichRequest.matches(sessionID, "[A-Za-z0-9_-]{1,128}"),
+              ["ios", "ipados"].contains(platform), ["sandbox", "production"].contains(environment),
+              await isCurrent() else { throw DJConnectError.invalidResponse }
+        let expiresAt = ContinuousClock.now.advanced(by: .seconds(30))
+        let data = try await widgetPairExchange(route: "readiness/live-activity-host", body: nil, query: [
+            .init(name: "session_id", value: sessionID), .init(name: "platform", value: platform),
+            .init(name: "apns_environment", value: environment),
+        ], isCurrent: isCurrent)
+        try Task.checkCancellation()
+        guard await isCurrent(), ContinuousClock.now < expiresAt,
+              try DirectRichWireJSON.parse(data, maximumBytes: 512) == .object([
+                "contract_version": .integer(1), "ready": .bool(true), "session_id": .string(sessionID),
+                "platform": .string(platform), "apns_environment": .string(environment),
+              ]) else { throw DJConnectError.invalidResponse }
+        return .init(expiresAt: expiresAt)
+    }
+
     private func liveActivityPushConsentExchange(
         body: Data?, isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> LiveActivityPushConsent {
@@ -918,6 +946,7 @@ public final class DJConnectClient: Sendable {
 
     private func widgetPairExchange(
         route: String, body: Data?, expectedPairing: Data? = nil, reauthorization: Bool = false,
+        query: [URLQueryItem] = [],
         negotiatingWidgetConsentEpoch: Bool = false,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Data {
@@ -933,7 +962,8 @@ public final class DJConnectClient: Sendable {
             throw DJConnectError.invalidResponse
         }
         if reauthorization, !["challenge","register","status"].contains(route) { throw DJConnectError.invalidResponse }
-        let url = try endpoint(path: Self.apiV1Path((reauthorization ? "native/widget/reauthorize/" : "push/native/") + route))
+        let endpoint = try endpoint(path: Self.apiV1Path((reauthorization ? "native/widget/reauthorize/" : "push/native/") + route))
+        let url = query.isEmpty ? endpoint : endpoint.appending(queryItems: query)
         _ = try makeDJConnectIdentity(deviceToken: originalToken)
         var request = makeAuthenticatedRequest(url: url, token: originalToken)
         request.cachePolicy = .reloadIgnoringLocalCacheData
