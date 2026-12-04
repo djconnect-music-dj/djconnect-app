@@ -180,6 +180,51 @@ import Testing
         }
     }
 
+    @Test func retainedAttestationPublicKeyMustMatchTheEstablishedAppleKeyID() throws {
+        // Public self-signed P-256 fixture only. It is not an Apple receipt.
+        let certificate = try #require(Data(base64Encoded: """
+        MIIBfjCCASSgAwIBAgIUdzxtqTeO+qWxJKUvFWNiYmsqFlMwCgYIKoZIzj0EAwIw
+        JTEjMCEGA1UEAwwaREpDb25uZWN0IHRlc3QgY2VydGlmaWNhdGUwHhcNMjYxMjA0
+        MDg1NTEzWhcNMjYxMjA1MDg1NTEzWjAlMSMwIQYDVQQDDBpESkNvbm5lY3QgdGVz
+        dCBjZXJ0aWZpY2F0ZTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNIMku/wjHyd
+        YpjO+VhLRttiINSmee8DPCngEXKzZPclTSp4uXgmYlPIY+FvNOADVaRsX+P5r/Jy
+        U2vtQ7uOqPWjMjAwMB0GA1UdDgQWBBTvp90QfkS0crmF+4/zYOpmnv0l3jAPBgNV
+        HRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIDLq+i0CfguSKYXjhnK1x+Co
+        zQSHt57kkyDJBuPOc6ZuAiEAraxXA5Aon1v8se3T7imT2ojWuEExy2VwVzyC7Snj
+        4sk=
+        """, options: .ignoreUnknownCharacters))
+        let publicSPKI = try #require(Data(base64Encoded:
+            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE0gyS7/CMfJ1imM75WEtG22Ig1KZ57wM8KeARcrNk9yVNKni5eCZiU8hj4W804ANVpGxf4/mv8nJTa+1Du46o9Q=="))
+        let keyID = "nkAX+zWLVo05v6YXUIVKbVUovc5/H5DjgC3pHBM+2a4="
+
+        func item(_ major: UInt8, _ body: Data) -> Data {
+            let count = body.count
+            let prefix: [UInt8] = count < 24 ? [major << 5 | UInt8(count)]
+                : [major << 5 | 25, UInt8(count >> 8), UInt8(count & 255)]
+            return Data(prefix) + body
+        }
+        func text(_ value: String) -> Data { item(3, Data(value.utf8)) }
+        let fmt = text("fmt") + text("apple-appattest")
+        let authentication = text("authData") + item(2, Data(repeating: 0, count: 100))
+        let chain = text("x5c") + Data([0x82]) + item(2, certificate) + item(2, Data([1]))
+        let statement = text("attStmt") + Data([0xA2]) + text("receipt") + item(2, Data([1])) + chain
+        let valid = Data([0xA3]) + statement + authentication + fmt
+        #expect(try NeutralAppAttestPublicEvidence.publicKey(attestation: valid, keyID: keyID) == publicSPKI)
+        let duplicate = Data([0xA3]) + fmt + fmt + statement
+        let missingReceipt = text("attStmt") + Data([0xA1]) + chain
+        let incomplete = Data([0xA3]) + fmt + authentication + missingReceipt
+        let malformedInputs: [Data] = [Data(valid.dropLast()), valid + Data([0]), duplicate, incomplete]
+        for malformed in malformedInputs {
+            #expect(throws: (any Error).self) {
+                _ = try NeutralAppAttestPublicEvidence.publicKey(attestation: malformed, keyID: keyID)
+            }
+        }
+        #expect(throws: (any Error).self) {
+            _ = try NeutralAppAttestPublicEvidence.publicKey(attestation: valid,
+                keyID: Data(repeating: 0, count: 32).base64EncodedString())
+        }
+    }
+
     @Test func unavailableOrWithdrawnChallengeCannotClaimOrEnterTheSDK() async throws {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let (challenge, original) = fields(now: now)

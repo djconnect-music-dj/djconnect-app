@@ -326,6 +326,21 @@ import DJConnectUI
     #expect(DJConnectWidgetPushToken.load(from: defaults) == widget)
 }
 
+@Test func freshActivityObservationsMatchOnlyTheSameDeliveryTarget() throws {
+    let first = try #require(DJConnectActivityPushToken(token: Data([1]), activityID: "activity-a",
+        presentationID: "presentation-a", at: Date(timeIntervalSince1970: 1)))
+    let observedAgain = try #require(DJConnectActivityPushToken(token: Data([1]), activityID: "activity-a",
+        presentationID: "presentation-a", at: Date(timeIntervalSince1970: 2)))
+    #expect(first != observedAgain)
+    #expect(first.matchesDeliveryTarget(observedAgain))
+
+    for (bytes, activity, presentation) in [(Data([2]), "activity-a", "presentation-a"),
+        (Data([1]), "activity-b", "presentation-a"), (Data([1]), "activity-a", "presentation-b")] {
+        let changed = try #require(DJConnectActivityPushToken(token: bytes, activityID: activity, presentationID: presentation))
+        #expect(!first.matchesDeliveryTarget(changed))
+    }
+}
+
 @Test(.isolatedClientResources) func activityTokenCallbacksCannotOverwriteSuccessorOrRestoreWithdrawnPresentation() throws {
     let name = "activity-push-owner-test-" + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: name))
