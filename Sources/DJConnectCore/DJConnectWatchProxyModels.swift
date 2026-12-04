@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct DJConnectWatchProxyDJResponseRequest: Codable, Sendable {
@@ -355,12 +356,25 @@ public struct DJConnectWatchWidgetTimelineStore: Sendable {
         defer { try? handle.close() }
         guard let bytes = try? handle.read(upToCount: Self.maximumBytes + 1), bytes.count <= Self.maximumBytes,
               let value = try? JSONDecoder().decode(Snapshot.self, from: bytes),
-              value.playback.isCurrent(at: now, uptime: uptime) else { return nil }
+              value.playback.isCurrent(at: now, uptime: uptime),
+              containsOpenSnapshot(handle) else { return nil }
         return value
     }
 
-    /// Call immediately before handing the timeline to WidgetKit. A retired or
-    /// replaced snapshot cannot commit even when a successor has identical pixels.
+    // An open descriptor can still return the old contents after atomic unlink
+    // or replacement. Verify that the name still refers to the same file.
+    func containsOpenSnapshot(_ handle: FileHandle) -> Bool {
+        var opened = stat()
+        guard fstat(handle.fileDescriptor, &opened) == 0 else { return false }
+        return file.withUnsafeFileSystemRepresentation { path in
+            var current = stat()
+            guard let path, lstat(path, &current) == 0 else { return false }
+            return opened.st_dev == current.st_dev && opened.st_ino == current.st_ino
+        }
+    }
+
+    /// Recheck immediately before submitting a timeline. This observes the
+    /// current file; WidgetKit owns publication and already accepted timelines.
     public func isCurrent(_ original: Snapshot, at now: Date,
                           uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         snapshot(at: now, uptime: uptime)?.revision == original.revision
