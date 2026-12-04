@@ -14345,6 +14345,54 @@ private extension String {
     #expect(model.homeScreenActionRequest?.action == .askDJ)
 }
 
+@MainActor @Test(.isolatedClientResources)
+func pairedPushUpgradeRefreshesMissingReceiptWithoutChangingNotificationChoices() async throws {
+    let defaults = try visiblePushOptInDefaults()
+    defaults.set(true, forKey: "DJConnectMomentNotificationsEnabled")
+    let host = "push-receipt-upgrade.local"
+    let registrations = RequestJSONRecorder()
+    let session = mockSession(host: host) { request in
+        let response = try httpResponse(for: request, statusCode: 200)
+        switch request.url?.path {
+        case "/api/djconnect/v1/push/register":
+            try registrations.append(request)
+            if registrations.payloads.count == 1 {
+                // The old Core acknowledged the exact token without a durable relay receipt.
+                return (response, Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8))
+            }
+            return (response, Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox","push_registration_id":"ordinary-receipt"}"#.utf8))
+        case "/api/djconnect/v1/status":
+            return (response, Data(#"{"success":true,"backend_available":true,"ha_install_id":"paired-install","push_supported":true,"push_registered":false,"last_push_error":"push_registration_receipt_required"}"#.utf8))
+        default:
+            return (response, Data(#"{"success":true}"#.utf8))
+        }
+    }
+    let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
+    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x13]))
+    for _ in 0..<100 where !defaults.bool(forKey: "DJConnectPushRegistered") {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(defaults.string(forKey: "DJConnectRegisteredPushSignature") != nil)
+    #expect(registrations.payloads.count == 1)
+
+    _ = await model.refreshNowPlaying()
+    for _ in 0..<100 where registrations.payloads.count < 2 || !defaults.bool(forKey: "DJConnectPushRegistered") {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let original = try #require(registrations.payloads.first)
+    let renewed = try #require(registrations.payloads.last)
+    #expect(registrations.payloads.count == 2)
+    #expect(renewed["push_token"] as? String == original["push_token"] as? String)
+    #expect(renewed["device_id"] as? String == original["device_id"] as? String)
+    let categories = try #require(renewed["categories"] as? [String])
+    #expect(Set(categories) == ["ask_dj", "dj_moments_v1"])
+    #expect(renewed["replaces_revoked_registration_id"] == nil)
+    #expect(defaults.bool(forKey: "DJConnectAskDJNotificationsEnabled"))
+    #expect(model.momentNotificationsEnabled)
+    #expect(defaults.bool(forKey: "DJConnectPushRegistered"))
+    #expect(defaults.string(forKey: "DJConnectLastPushError") == nil)
+}
+
 @MainActor @Test(.isolatedClientResources) func visiblePushWithdrawalCompletesBetweenTwoRegistrations() async throws {
     let defaults = try visiblePushOptInDefaults(), first = PushReplyGate(), withdrawal = PushReplyGate()
     let recorder = RequestRecorder(), registrations = RequestCounter()

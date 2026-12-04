@@ -16124,8 +16124,11 @@ public final class DJConnectAppModel: ObservableObject {
         if response.pushRegistered == true, let id = response.pushRegistrationID {
             observeActiveVisiblePushRegistration(id)
         }
-        if response.pushRegistered == false, response.lastPushError == "missing_install_token" {
-            recordPushRegistrationFailure("missing_install_token")
+        if response.pushRegistered == false, let reason = response.lastPushError,
+           reason == "missing_install_token" || reason == "push_registration_receipt_required" {
+            // Core can require a real relay receipt when upgrading a legacy registration.
+            // Keep the existing notification choices and let the normal paired path renew it.
+            recordPushRegistrationFailure(reason)
         }
         guard let revokedID = response.pushRevokedRegistrationID, Self.isVisiblePushRegistrationID(revokedID),
               let categories = response.pushRevokedCategories,
