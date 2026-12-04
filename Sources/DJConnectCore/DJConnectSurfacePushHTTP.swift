@@ -125,7 +125,7 @@ public struct DJConnectSurfacePushStatus: Decodable, Sendable {
 
 /// Comparison state for one retained Watch grant. It contains no credentials
 /// and can never establish registration, consent or a local clock deadline.
-struct DJConnectWatchWidgetReadFloor: Sendable {
+struct DJConnectWatchWidgetReadFloor: Codable, Sendable {
     private let grantID: String
     private let session: String
     private let binding: String
@@ -156,6 +156,11 @@ struct DJConnectWatchWidgetReadFloor: Sendable {
     func matches(_ grant: DJConnectWatchWidgetResponse) -> Bool {
         grant.validates(sessionID: session) && grant.grant_id == grantID
             && matches(grant.passive_session)
+    }
+
+    var isValidForRetention: Bool {
+        [grantID, session, binding, generation].allSatisfy(DJConnectSurfacePushCoordinate.identifier)
+            && sequence >= 0 && moodRevision >= 0 && observedAt <= asOf && asOf < expiresAt
     }
 
     func advancing(to frame: DJConnectWatchWidgetProjection) throws -> Self {
@@ -238,9 +243,18 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
                          originalDeadline: ContinuousClock.Instant, floor: DJConnectWatchWidgetReadFloor? = nil,
                          isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectWatchWidgetCache {
         let grantFloor = try DJConnectWatchWidgetReadFloor(grant: grant)
+        guard floor?.matches(grant) ?? true else { throw DJConnectError.invalidResponse }
+        return try await watchWidgetRead(credential, original: original, originalDeadline: originalDeadline,
+            floors: [grantFloor] + (floor.map { [$0] } ?? []), isCurrent: isCurrent)
+    }
+
+    func watchWidgetRead(_ credential: DJConnectSurfaceBackgroundRead,
+                         original: DJConnectSurfacePushReceipt, originalDeadline: ContinuousClock.Instant,
+                         floors: [DJConnectWatchWidgetReadFloor],
+                         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectWatchWidgetCache {
         guard credential.matches(original), original.coordinate.isValid, original.state == "registered",
               original.platform == "watchos", original.token_role == "widget", original.cache_policy == "private,no-store",
-              floor?.matches(grant) ?? true, nowMS() < original.expires_at_ms,
+              !floors.isEmpty, nowMS() < original.expires_at_ms,
               original.expires_at_ms <= 9_007_199_254_740_991, ContinuousClock.now < originalDeadline else {
             throw DJConnectError.invalidResponse
         }
@@ -261,8 +275,7 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
               ContinuousClock.now.advanced(by: .seconds(frameExpiry.timeIntervalSince(now))) <= originalDeadline else {
             throw DJConnectError.invalidResponse
         }
-        _ = try grantFloor.advancing(to: frame)
-        if let floor { _ = try floor.advancing(to: frame) }
+        for floor in floors { _ = try floor.advancing(to: frame) }
         let image: Data?
         if let encoded = read.artwork_b64 {
             guard encoded.utf8.count <= 32_000, let decoded = Data(base64Encoded: encoded),

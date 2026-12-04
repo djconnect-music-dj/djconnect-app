@@ -292,7 +292,7 @@ extension SurfacePushHTTPTests {
         #expect(request(start,export) == nil)
     }
     @Test(.isolatedClientResources) func watchBackgroundReadUsesOnlyItsRegistrationAndGrant() async throws {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
         let nowMS = Int64(now.timeIntervalSince1970 * 1000)
         let date = ISO8601DateFormatter()
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
@@ -382,6 +382,57 @@ extension SurfacePushHTTPTests {
                 originalDeadline: deadline, floor: floor, isCurrent: { true })
         }
         #expect(SurfacePushHTTPWire.captured.isEmpty)
+
+        // A fresh extension has just the retained Watch receipt and floor. It
+        // performs a live read, without any foreground owner or paired bearer.
+        let origin = try #require(URL(string: "https://watch-ha.example.test"))
+        let record = try DJConnectWatchWidgetRetainedRead.Record(origin: origin, environment: .sandbox,
+            receipt: original, credential: token, floor: floor, savedAt: now, expiresAt: now.addingTimeInterval(50))
+        let stored = try JSONEncoder().encode(record)
+        #expect(!record.isCurrent(at: now.addingTimeInterval(-1), environment: .sandbox))
+        #expect(!record.isCurrent(at: now.addingTimeInterval(50), environment: .sandbox))
+        #expect(!record.isCurrent(at: now, environment: .production))
+
+        SurfacePushHTTPWire.setup(try JSONSerialization.data(withJSONObject: acceptedResponse))
+        let absent = try await DJConnectWatchWidgetRetainedRead.read(environment: .sandbox, load: { nil }) { _ in
+            Issue.record("Missing shared Keychain item opened an HTTP transport")
+            return wire
+        }
+        #expect(absent == nil && SurfacePushHTTPWire.captured.isEmpty)
+        @MainActor final class SharedItem {
+            var data: Data?
+        }
+        let shared = SharedItem()
+        shared.data = stored
+        let restored = try await DJConnectWatchWidgetRetainedRead.read(environment: .sandbox, load: { shared.data }) { selected in
+            #expect(selected == origin)
+            return try DJConnectSurfaceBackgroundHTTP(baseURL: selected, configuration: pushHTTPConfig())
+        }
+        #expect(restored?.playback.projection.delivery_sequence == 4)
+        #expect(restored?.isCurrent == true)
+        let coldRequest = try #require(SurfacePushHTTPWire.captured.first)
+        #expect(coldRequest.url?.absoluteString == "https://watch-ha.example.test/api/djconnect/v1/push/surface/watch-read")
+        #expect(coldRequest.value(forHTTPHeaderField: "Authorization") == "Bearer " + credential)
+        #expect(coldRequest.value(forHTTPHeaderField: "X-Ambient-Identity") == nil)
+        let body = try #require(coldRequest.httpBody)
+        #expect(try DirectRichWireJSON.parse(body, maximumBytes: 512) ==
+            .object(["contract_version": .integer(1), "registration_id": .string("watch-reg")]))
+        shared.data = nil
+        #expect(restored?.isCurrent == false)
+
+        // The serialized floor cannot turn a stale frame or a server refusal into a timeline.
+        SurfacePushHTTPWire.setup(try JSONSerialization.data(withJSONObject: response))
+        await #expect(throws: DJConnectError.invalidResponse) {
+            _ = try await DJConnectWatchWidgetRetainedRead.read(environment: .sandbox, load: { stored }) {
+                try DJConnectSurfaceBackgroundHTTP(baseURL: $0, configuration: pushHTTPConfig())
+            }
+        }
+        SurfacePushHTTPWire.setup(Data("{}".utf8), code: 403)
+        await #expect(throws: DJConnectError.self) {
+            _ = try await DJConnectWatchWidgetRetainedRead.read(environment: .sandbox, load: { stored }) {
+                try DJConnectSurfaceBackgroundHTTP(baseURL: $0, configuration: pushHTTPConfig())
+            }
+        }
     }
 
     @Test(.isolatedClientResources) func backgroundReadCannotDispatchAfterWithdrawalOrOriginalExpiry() async throws {

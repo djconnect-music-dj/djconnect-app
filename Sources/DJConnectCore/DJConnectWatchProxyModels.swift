@@ -337,6 +337,7 @@ public struct DJConnectWatchWidgetTimelineStore: Sendable {
         fileprivate let revision: UUID
         fileprivate let bootSession: UUID?
         public let playback: DJConnectWatchWidgetCache
+        public var hasBootIdentity: Bool { bootSession != nil }
     }
 
     private static let maximumBytes = 40_000

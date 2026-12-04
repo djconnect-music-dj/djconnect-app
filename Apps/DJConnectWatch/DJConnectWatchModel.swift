@@ -1125,7 +1125,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     private func clearWatchWidgetChoice(retiredPairing: String? = nil, retiredEpoch: String? = nil) {
+        let removedRetainedRead = DJConnectWatchWidgetRetainedRead.withdraw()
         clearOwnWatchWidget()
+        if removedRetainedRead { WidgetCenter.shared.reloadAllTimelines() }
         preparedWatchWidgetSource = nil
         watchWidgetPreparation = nil
         watchWidgetEnrollmentRetryAfter = .distantPast

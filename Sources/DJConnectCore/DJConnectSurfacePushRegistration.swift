@@ -12,7 +12,7 @@ public struct DJConnectSurfacePushCoordinate: Codable, Equatable, Sendable {
     }
 }
 
-public struct DJConnectSurfacePushReceipt: Decodable, Sendable {
+public struct DJConnectSurfacePushReceipt: Codable, Sendable {
     public let registration_id: String
     public let generation: String
     public let revision: Int
@@ -26,7 +26,7 @@ public struct DJConnectSurfacePushReceipt: Decodable, Sendable {
     }
 }
 
-public struct DJConnectSurfaceBackgroundRead: Decodable, Sendable {
+public struct DJConnectSurfaceBackgroundRead: Codable, Sendable {
     public let credential: String
     public let expires_at_ms: Int64
     public let registration_id: String
