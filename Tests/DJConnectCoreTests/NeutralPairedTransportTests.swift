@@ -225,6 +225,111 @@ import Testing
         }
     }
 
+    @Test func ordinaryActivityReadinessAcceptsOnlyTheExactTerminalScope() throws {
+        let reply: [String: DirectRichWireJSON] = [
+            "contract_version": .integer(1), "ready": .bool(true), "installation_id": .string("installation"),
+            "session_id": .string("session"), "consent_revision": .integer(7), "platform": .string("ipados"),
+            "apns_environment": .string("production"), "token_role": .string("live_activity_update"),
+            "terminal_end_only": .bool(true),
+        ]
+        func check(_ values: [String: DirectRichWireJSON]) throws {
+            try OrdinaryLiveActivityTargetProof.validateTerminalReadiness(
+                DirectRichWireJSON.object(values).canonicalData(), installation: "installation", session: "session",
+                consentRevision: 7, platform: "ipados", environment: "production")
+        }
+        try check(reply)
+        let changes: [(String, DirectRichWireJSON)] = [
+            ("terminal_end_only", .bool(false)), ("ready", .bool(false)), ("token_role", .string("host_wake")),
+            ("session_id", .string("other")), ("consent_revision", .integer(6)), ("apns_environment", .string("sandbox")),
+            ("installation_id", .string("other")), ("allows_updates", .bool(true)),
+        ]
+        for (field, value) in changes {
+            let modified = reply.merging([field: value]) { _, new in new }
+            #expect(throws: DJConnectError.self) { try check(modified) }
+        }
+    }
+
+    @Test func ordinaryActivityChallengeBindsRotationAndUsesExactAPITranscript() throws {
+        let now: Int64 = 1_800_000_000_000
+        let observation = try #require(DJConnectActivityPushToken(token: Data(repeating: 1, count: 32),
+            activityID: "activity-id", presentationID: "present-id"))
+        let attributes = Data(#"{"presentationID":"present-id"}"#.utf8)
+        let tokenDigest = OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: observation.token)))
+        let attributeDigest = OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: attributes)))
+        let operation = "11111111-2222-4333-8444-555555555555"
+        let consent = "11111111-2222-4333-8444-666666666666"
+        let previous = "11111111-2222-4333-8444-777777777777"
+        let challengeID = "11111111-2222-4333-8444-888888888888"
+        let authorization = String(repeating: "f", count: 64)
+        let target = DJConnectOrdinaryLiveActivityTarget(observation: observation,
+            presentationGeneration: "present-epoch", attributesUTF8: attributes)
+        let expected = OrdinaryLiveActivityTargetProof.Expected(sessionID: "session", purposeID: "purpose",
+            authorizationSHA256: authorization, purposeExpiresAt: now + 900_000,
+            consentRevision: 7, consentGeneration: consent, transportOperation: "transport",
+            platform: "ios", environment: "sandbox", target: target, previousOperation: previous)
+        let request = try #require(try DirectRichWireJSON.parse(expected.challengeRequest(now: now), maximumBytes: 4096).object)
+        #expect(request["native_token_sha256"] == .string(tokenDigest))
+        #expect(request["apns_token"] == nil)
+        #expect(request["expected_registration_operation_id"] == .string(previous))
+        let original: [String: DirectRichWireJSON] = [
+            "version": .integer(1), "token_role": .string("live_activity_update"),
+            "transport_operation_id": .string("transport"), "operation_id": .string(operation),
+            "role_core_key_thumbprint": .string(String(repeating: "a", count: 64)),
+            "owner_binding_sha256": .string(String(repeating: "b", count: 64)),
+            "device_binding_sha256": .string(String(repeating: "c", count: 64)),
+            "source_binding_sha256": .string(String(repeating: "d", count: 64)),
+            "session_binding_sha256": .string(String(repeating: "e", count: 64)),
+            "platform": .string("ios"), "apns_environment": .string("sandbox"),
+            "consent_generation": .string(consent), "original_authorize_request_sha256": .string(authorization),
+            "activity_id": .string(observation.activityID), "presentation_id": .string(observation.presentationID),
+            "presentation_generation": .string(target.presentationGeneration),
+            "attributes_utf8_sha256": .string(attributeDigest), "native_token_sha256": .string(tokenDigest),
+            "expected_registration_operation_id": .string(previous), "issued_at_ms": .integer(now),
+            "expires_at_ms": .integer(now + 4_000), "original_activity_expires_at_ms": .integer(now + 900_000),
+        ]
+        let challenge: [String: DirectRichWireJSON] = [
+            "version": .integer(1), "challenge_id": .string(challengeID), "first_role": .bool(true),
+            "nonce_b64url": .string(String(repeating: "A", count: 43)), "deadline_ms": .integer(now + 3_500),
+            "original_sha256": .string(try DirectRichWireJSON.object(original).digest()),
+        ]
+        func parse(_ original: [String: DirectRichWireJSON], _ challenge: [String: DirectRichWireJSON]) throws
+            -> OrdinaryLiveActivityTargetProof {
+            let outer = DirectRichWireJSON.object([
+                "contract_version": .integer(1), "original": .object(original), "challenge": .object(challenge),
+            ])
+            return try .init(reply: outer.canonicalData(), expected: expected, started: .now, now: now)
+        }
+        let proof = try parse(original, challenge)
+        #expect(proof.challengeID == challengeID)
+        #expect(OrdinaryLiveActivityTargetProof.hex(proof.clientDataHash) == "34a4785e2894ee1e8b88cd53e6a2a2f826ab3f264e86118afc4efff56616649f")
+        let receipt: [String: DirectRichWireJSON] = [
+            "version": .integer(1), "state": .string("registered"), "token_role": .string("live_activity_update"),
+            "activity_id": .string(observation.activityID), "presentation_id": .string(observation.presentationID),
+            "presentation_generation": .string(target.presentationGeneration),
+            "registration_operation_id": .string(operation), "consent_generation": .string(consent),
+            "apns_environment": .string("sandbox"), "expires_at_ms": .integer(now + 900_000),
+        ]
+        #expect(try proof.registration(from: DirectRichWireJSON.object(receipt).canonicalData()).operationID == operation)
+        let wrongReceipt = receipt.merging(["registration_operation_id": .string(previous)]) { _, new in new }
+        #expect(throws: DJConnectError.self) {
+            _ = try proof.registration(from: DirectRichWireJSON.object(wrongReceipt).canonicalData())
+        }
+
+        let wrongOriginal: [(String, DirectRichWireJSON)] = [
+            ("token_role", .string("host_wake")), ("native_token_sha256", .string(attributeDigest)),
+            ("expected_registration_operation_id", .null), ("consent_generation", .string(previous)),
+            ("original_activity_expires_at_ms", .integer(now + 900_001)),
+        ]
+        for (field, wrongValue) in wrongOriginal {
+            let changed = original.merging([field: wrongValue]) { _, new in new }
+            let changedDigest = try DirectRichWireJSON.object(changed).digest()
+            let supplied = challenge.merging(["original_sha256": .string(changedDigest)]) { _, new in new }
+            #expect(throws: DJConnectError.self) { _ = try parse(changed, supplied) }
+        }
+        let late = challenge.merging(["deadline_ms": .integer(now + 4_001)]) { _, new in new }
+        #expect(throws: DJConnectError.self) { _ = try parse(original, late) }
+    }
+
     @Test func unavailableOrWithdrawnChallengeCannotClaimOrEnterTheSDK() async throws {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let (challenge, original) = fields(now: now)
