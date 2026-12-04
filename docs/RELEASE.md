@@ -716,25 +716,24 @@ the uploaded IPA. Development evidence seals the signed app tree. The relay can
 use these records alongside current pairing and channel consent. A release
 receipt cannot grant consent or establish a push registration.
 
-Required GitHub Actions secrets for TestFlight beta upload:
+The designated TestFlight runner selects its installed Apple Distribution
+identity and four App Store provisioning profiles for the DJConnect team. It
+requires profile authorization for the selected signing identity and writes its
+selection to a temporary export configuration. Private signing material and
+profiles stay on the runner.
+
+The protected TestFlight environment holds the App Store Connect upload
+authorization:
 
 ```text
-APPLE_TEAM_ID
-IOS_DISTRIBUTION_CERTIFICATE_BASE64
-IOS_DISTRIBUTION_CERTIFICATE_PASSWORD
-IOS_APP_STORE_PROFILE_BASE64
-WIDGET_APP_STORE_PROFILE_BASE64
-WATCH_APP_STORE_PROFILE_BASE64
-SMART_STACK_APP_STORE_PROFILE_BASE64
 APP_STORE_CONNECT_API_KEY_ID
 APP_STORE_CONNECT_API_ISSUER_ID
 APP_STORE_CONNECT_API_KEY_BASE64
 ```
 
-Keep Developer ID certificates, notary credentials, App Store Connect API keys,
-private signing certificates, and provisioning profiles restricted to protected
-repository environments/secrets. Configure required reviewers on the
-`testflight-beta` environment. Do not add automatic TestFlight triggers.
+The upload key is materialized in a private temporary directory for the upload
+step and removed after the job. Keep TestFlight restricted to protected main
+and required owner review. TestFlight upload remains an explicit release action.
 
 ## TestFlight
 
