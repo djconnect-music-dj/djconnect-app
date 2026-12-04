@@ -14861,6 +14861,8 @@ public final class DJConnectAppModel: ObservableObject {
                     }) {
                     self.log(.info, status)
                 }
+                // The native Activity can be owned before its direct APNs token arrives.
+                if publication.isOwnerCurrent { self.reconcileLiveActivityEnrollment() }
             }
         }
     }
@@ -14889,30 +14891,35 @@ public final class DJConnectAppModel: ObservableObject {
 
     /// A confirmed device opt-in can start the ordinary iPhone or iPad path when the
     /// original paired Session and actual Activity are both live.
-    /// The content-free wake lane enrolls the host APNs token. An ActivityKit
-    /// token is local evidence of the original Activity, never a host token.
+    /// The ordinary content-free wake uses the UIApplication token and the
+    /// retained native Activity. The separately reviewed pilot also pins its
+    /// original direct ActivityKit token.
     private func reconcileLiveActivityEnrollment() {
         reconcileCurrentOrdinaryActivityTerminalTarget()
-        guard startBackgroundTasks, !isDemoMode, !privateSurfaceFallbackSuppressed,
+        guard startBackgroundTasks, !isDemoMode, !isPresentingLiveGuest, !privateSurfaceFallbackSuppressed,
               isAppInForeground, pairingStatus == .paired,
               let owner = liveActivityEnrollmentOwner,
               let consent = nativePushConsentGeneration(.liveActivityUpdate),
               let session = activeDJSession, session.runtimeState == "active",
               profileDJSettings.active, let settings = profileDJSettings.response, settings.isValid,
               let presentation = sessionSurfaceIdentity,
-              let target = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation),
-              let activityToken = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation),
-              activityToken.activityID == target.activityID else { return }
+              let target = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation)
+        else { return }
         let ordinaryConsentRevision: Int64?
+        let reviewedActivityToken: DJConnectActivityPushToken?
         if UIDevice.current.userInterfaceIdiom == .pad,
            owner.showsOperatorAction, owner.originalSurfacesData == [.liveActivity] {
+            guard let token = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation),
+                  token.activityID == target.activityID else { return }
             ordinaryConsentRevision = nil
+            reviewedActivityToken = token
         } else {
             guard !monkeyTestingMode, owner.acceptsPairedLiveActivityOptIn,
                   let intent = liveActivityConsentIntent, intent.enabled,
                   intent.pairing == nativePushConsentPairing, intent.operationID == consent,
                   let revision = intent.confirmedRevision, revision > 0 else { return }
             ordinaryConsentRevision = revision
+            reviewedActivityToken = nil
         }
         guard let hostToken = hostWakeOriginalAPNSToken else {
             guard liveActivityHostTokenRequestedForConsent != consent else { return }
@@ -14932,16 +14939,17 @@ public final class DJConnectAppModel: ObservableObject {
                       intent.pairing == self.nativePushConsentPairing, intent.operationID == consent,
                       intent.confirmedRevision == ordinaryConsentRevision else { return false }
             }
-            return self.startBackgroundTasks && !self.isDemoMode && !self.privateSurfaceFallbackSuppressed &&
-                self.isAppInForeground && self.pairingStatus == .paired &&
+            if let reviewedActivityToken,
+               DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation)?
+                .matchesDeliveryTarget(reviewedActivityToken) != true { return false }
+            return self.startBackgroundTasks && !self.isDemoMode && !self.isPresentingLiveGuest &&
+                !self.privateSurfaceFallbackSuppressed && self.isAppInForeground && self.pairingStatus == .paired &&
                 self.activeDJSession?.id == sessionID && self.activeDJSession?.runtimeState == "active" &&
                 self.profileDJSettings.active && self.profileDJSettings.response?.binding == binding &&
                 self.nativePushConsentGeneration(.liveActivityUpdate) == consent &&
                 self.hostWakeAPNSTokenEpoch == tokenEpoch && self.hostWakeOriginalAPNSToken == hostToken &&
                 self.sessionSurfaceIdentity == presentation &&
-                DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation) === target &&
-                DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation)?
-                    .matchesDeliveryTarget(activityToken) == true
+                DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation) === target
         })
     }
 
@@ -17185,7 +17193,8 @@ public final class DJConnectAppModel: ObservableObject {
 
     public func shouldPresentRemoteNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
         // This method is used only by UNUserNotificationCenter.willPresent.
-        Self.pushEventType(in: userInfo) != "dj_moment_published"
+        !RegisteredHostWakeRefreshOwner.isContentFreeHint(userInfo)
+            && Self.pushEventType(in: userInfo) != "dj_moment_published"
             && userInfo["open_target"] as? String != "ask_dj_private"
             && askDJNotificationsEnabled
     }
