@@ -1,0 +1,94 @@
+name: Apple internal unsigned package
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Exact Apple source SHA already qualified by main CI.
+        required: true
+        type: string
+      qualification_run_id:
+        description: Successful main CI run for that source.
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: apple-internal-unsigned-package
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.repository_id == '1264041589' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, internal-release, qualification, apple, macmini-build]
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      QUALIFICATION_RUN_ID: ${{ inputs.qualification_run_id }}
+    steps:
+      - name: Verify the exact successful Apple main qualification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$QUALIFICATION_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          workflow_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml" --jq .id)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QUALIFICATION_RUN_ID" |
+            jq -e --arg sha "$CANDIDATE_SHA" --argjson workflow "$workflow_id" '
+              .head_repository.id == 1264041589 and .event == "push" and
+              .head_branch == "main" and .head_sha == $sha and .workflow_id == $workflow and
+              .status == "completed" and .conclusion == "success"
+            ' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/compare/$CANDIDATE_SHA...${GITHUB_SHA}" |
+            jq -e '.status == "ahead" or .status == "identical"' >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: release-tools
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Build exact unsigned iOS and macOS release bundles
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          scratch="$RUNNER_TEMP/apple-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 "$scratch"
+          cd candidate
+          for target in ios macos; do
+            case "$target" in
+              ios) scheme=DJConnectIOS; destination='generic/platform=iOS' ;;
+              macos) scheme=DJConnectMac; destination='platform=macOS' ;;
+            esac
+            xcodebuild -project DJConnectApp.xcodeproj -scheme "$scheme" -configuration Release \
+              -destination "$destination" -derivedDataPath "$scratch/$target" \
+              -parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
+            rm -rf -- "$scratch/$target/Build/Intermediates.noindex"
+          done
+      - name: Seal private runner-local packages and record checksums
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$RUNNER_TEMP/apple-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          staging="$HOME/Library/Application Support/DJConnect/InternalRelease"
+          mkdir -p "$staging"
+          test ! -L "$staging"
+          chmod 700 "$staging"
+          python3 release-tools/Tools/release/stage_internal_apple_packages.py \
+            "$scratch/ios/Build/Products/Release-iphoneos/DJConnect.app" \
+            "$scratch/macos/Build/Products/Release/DJConnect.app" \
+            "$staging/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cp "$staging/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/package-evidence.json" "$scratch/package-evidence.json"
+      - name: Upload source and checksum evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: apple-internal-unsigned-package-evidence
+          path: ${{ runner.temp }}/apple-package-${{ github.run_id }}-${{ github.run_attempt }}/package-evidence.json
+          if-no-files-found: error
