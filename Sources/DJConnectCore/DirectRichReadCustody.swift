@@ -270,9 +270,9 @@ import Foundation
 
     private var ordinaryHostWakeOriginWasAttempted = false
 
-    func prepareOrdinaryHostWakeOriginProof(role: OrdinaryHostWakeWire.VerifiedRole,
+    func verifyOrdinaryHostWakeOrigin(role: OrdinaryHostWakeWire.VerifiedRole,
         consentGeneration: UUID, intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
-        -> OrdinaryHostWakeOriginProof {
+        -> OrdinaryHostWakeWire.VerifiedOrigin {
         guard !ordinaryHostWakeOriginWasAttempted, let parent = originalPurposeContext, parent.isActive,
               parent.surface == DJConnectPassiveSurface.liveActivity.rawValue,
               role.expected.consentGeneration == consentGeneration.uuidString.lowercased(),
@@ -282,7 +282,7 @@ import Foundation
         let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
         let consent = try await client.readLiveActivityPushConsent(isCurrent: current)
         guard current(), consent.enabled, consent.revision == role.expected.consentRevision else { throw CancellationError() }
-        return try await client.prepareOrdinaryHostWakeOriginProof(purpose: parent, role: role, isCurrent: current)
+        return try await client.verifyOrdinaryHostWakeOrigin(purpose: parent, role: role, isCurrent: current)
     }
 
     private var ordinaryActivitySDKClaims: Set<Data> = []

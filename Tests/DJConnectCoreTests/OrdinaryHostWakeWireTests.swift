@@ -5,7 +5,7 @@ import Testing
 @Suite struct OrdinaryHostWakeWireTests {
     private typealias JSON = DirectRichWireJSON
 
-    private let now: Int64 = 1_800_000_000_000
+    private var now: Int64 = 1_800_000_000_000
     private let operation = "11111111-2222-4333-8444-555555555555"
     private let consent = "11111111-2222-4333-8444-666666666666"
     private let offerID = "11111111-2222-4333-8444-888888888888"
@@ -17,6 +17,8 @@ import Testing
     private let coreThumbprint = String(repeating: "b", count: 64)
     private let receiptDigest = String(repeating: "d", count: 64)
     private let sessionDigest = "9b8e66e741200b33a7714f85434938b6269bcf44a9c1768f9f37b3e9cf0fe606"
+    private let originDigest = "da2c907150f7fe0cd4dd12d7570e92131ef7cf0fe0c54d0f9f9dd75bb9a8f1e1"
+    private let originChallengeID = "11111111-2222-4333-8444-777777777777"
     private let origin = URL(string: "https://ha.example.test")!
 
     private var expected: OrdinaryHostWakeWire.Expected {
@@ -104,7 +106,7 @@ import Testing
     private var pairedOriginOriginal: [String: JSON] {
         ["version": .integer(1), "ha_install_id": .string("install"), "transport_operation_id": .string("paired-transport"),
             "pairing_generation": .string("generation"), "role_operation_id": .string(roleID),
-            "selected_ha_origin_sha256": .string("da2c907150f7fe0cd4dd12d7570e92131ef7cf0fe0c54d0f9f9dd75bb9a8f1e1"),
+            "selected_ha_origin_sha256": .string(originDigest),
             "session_binding_sha256": .string(sessionDigest), "consent_generation": .string(consent),
             "original_authorize_request_sha256": .string(authorization), "issued_at_ms": .integer(now),
             "expires_at_ms": .integer(now + 12_000)]
@@ -112,14 +114,20 @@ import Testing
 
     private var pairedOriginChallenge: [String: JSON] {
         ["version": .integer(1), "audience": .string("djconnect-host-wake-ordinary-paired-origin"),
-            "challenge_id": .string("11111111-2222-4333-8444-777777777777"),
+            "challenge_id": .string(originChallengeID),
             "nonce_b64url": .string(String(repeating: "A", count: 43)), "expires_at_ms": .integer(now + 4000)]
+    }
+
+    private var pairedOriginACK: [String: JSON] {
+        ["version": .integer(1), "state": .string("verified"),
+            "challenge_id": .string(originChallengeID), "selected_ha_origin_sha256": .string(originDigest),
+            "expires_at_ms": .integer(now + 12_000)]
     }
 
     @Test func pairedOriginUsesCanonicalTLSOriginAndAgreedProofBytes() throws {
         let local = try #require(URL(string: "https://HA.Example.Test:443/"))
         let digest = try OrdinaryHostWakeWire.OriginWitness.originDigest(local)
-        #expect(digest == "da2c907150f7fe0cd4dd12d7570e92131ef7cf0fe0c54d0f9f9dd75bb9a8f1e1")
+        #expect(digest == originDigest)
         let otherPort = try #require(URL(string: "https://ha.example.test:8123/"))
         #expect(try OrdinaryHostWakeWire.OriginWitness.originDigest(otherPort) != digest)
         let exactRole = try role().verify(JSON.object(receipt).canonicalData(), now: now)
@@ -155,6 +163,67 @@ import Testing
         #expect(throws: DJConnectError.self) {
             _ = try OrdinaryHostWakeWire.OriginWitness(challenge: lateChallenge, original: pairedOriginOriginal,
                 role: exactRole, selectedOrigin: origin, now: now)
+        }
+    }
+
+    @Test func pairedOriginACKRequiresExactOriginalExpiryAndChallenge() throws {
+        let exactRole = try role().verify(JSON.object(receipt).canonicalData(), now: now)
+        let witness = try OrdinaryHostWakeWire.OriginWitness(reply(pairedOriginOriginal, pairedOriginChallenge),
+            role: exactRole, selectedOrigin: origin, now: now)
+        let verified = try witness.verify(JSON.object(pairedOriginACK).canonicalData(), now: now)
+        #expect(verified.roleOperationID == roleID)
+        #expect(verified.expiresAt == now + 12_000)
+        for (field, value) in [("expires_at_ms", .integer(now + 4000)), ("challenge_id", .string(operation)),
+            ("selected_ha_origin_sha256", .string(authorization)), ("state", .string("registered")),
+            ("registration_id", .string(operation))] as [(String, JSON)] {
+            let altered = pairedOriginACK.merging([field: value]) { _, new in new }
+            #expect(throws: DJConnectError.self) {
+                _ = try witness.verify(JSON.object(altered).canonicalData(), now: now)
+            }
+        }
+        #expect(throws: DJConnectError.self) {
+            _ = try witness.verify(JSON.object(pairedOriginACK).canonicalData(), now: now + 4000)
+        }
+    }
+
+    @Test @MainActor func pairedOriginExchangeUsesLocalWitnessOperationAndDoesNotReplayConfirm() async throws {
+        var fixture = self
+        fixture.now = OrdinaryHostWakeWire.wallNow
+        let exactRole = try fixture.role().verify(JSON.object(fixture.receipt).canonicalData(), now: fixture.now)
+        let challenge = try fixture.reply(fixture.pairedOriginOriginal, fixture.pairedOriginChallenge)
+        let ack = try JSON.object(fixture.pairedOriginACK).canonicalData()
+        let spki = Data(repeating: 80, count: 91)
+        let expectedProof: JSON = .object(["key_id_b64": .string(neutralKey),
+            "public_key_spki_b64": .string(spki.base64EncodedString()), "assertion_b64": .string("AQ==")])
+        for confirmSucceeds in [true, false] {
+            let proof = OrdinaryHostWakeOriginProof(role: exactRole, origin: origin, neutralKeyID: neutralKey,
+                publicSPKI: spki, current: { true }) { _ in Data([1]) }
+            var phases: [OrdinaryHostWakeWire.Phase] = []
+            let exchange: (OrdinaryHostWakeWire.Phase, Data, @escaping @MainActor @Sendable () -> Bool) async throws -> Data = {
+                phase, body, isCurrent in
+                #expect(isCurrent())
+                phases.append(phase)
+                let fields = try #require(JSON.parse(body, maximumBytes: 4096).object)
+                var expected: [String: JSON] = ["contract_version": .integer(1), "operation_id": .string(operation)]
+                if phase == .originChallenge {
+                    #expect(fields == expected)
+                    return challenge
+                }
+                #expect(phase == .originConfirm)
+                expected["apple_proof"] = expectedProof
+                #expect(fields == expected)
+                guard confirmSucceeds else { throw URLError(.networkConnectionLost) }
+                return ack
+            }
+            if confirmSucceeds {
+                let verified = try await proof.verify(exchange: exchange)
+                #expect(verified.deadline.isCurrent)
+                #expect(verified.roleOperationID == roleID)
+            } else {
+                await #expect(throws: URLError.self) { _ = try await proof.verify(exchange: exchange) }
+            }
+            await #expect(throws: CancellationError.self) { _ = try await proof.verify(exchange: exchange) }
+            #expect(phases == [.originChallenge, .originConfirm])
         }
     }
 
