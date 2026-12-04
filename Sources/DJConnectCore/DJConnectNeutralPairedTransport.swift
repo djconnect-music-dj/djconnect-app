@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import Security
 #if os(iOS) && !targetEnvironment(simulator)
+@preconcurrency import ActivityKit
 import DeviceCheck
 import UIKit
 #elseif os(macOS)
@@ -546,9 +547,7 @@ public extension DJConnectClient {
             isCurrent() && Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment &&
                 (try? self.tokenStore.loadToken()) == token
         }
-        let identityFields = [expectedInstallation, identity.deviceID, identity.clientType.rawValue, environment, token]
-        let scope = identityFields.map { "\($0.utf8.count):\($0)" }.joined()
-        let scopeDigest = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        let scopeDigest = neutralPairedKeyScope(installation: expectedInstallation, environment: environment, token: token)
         let journal = try NeutralPairedTransportJournal(name: scopeDigest)
         let lock = try journal.lock()
         defer { close(lock) }
@@ -739,6 +738,356 @@ public extension DJConnectClient {
         case "production": return "production"
         default: return nil
         }
+    }
+    #endif
+}
+
+/// Exact native placement evidence. The shipping caller must keep both its
+/// live owner and the actual ActivityKit object current through the operation.
+public struct DJConnectOrdinaryLiveActivityTarget: Sendable {
+    let observation: DJConnectActivityPushToken
+    let presentationGeneration: String
+    let attributesUTF8: Data
+
+    public init(observation: DJConnectActivityPushToken, presentationGeneration: String, attributesUTF8: Data) {
+        self.observation = observation
+        self.presentationGeneration = presentationGeneration
+        self.attributesUTF8 = attributesUTF8
+    }
+}
+
+public struct DJConnectOrdinaryLiveActivityRegistration: Sendable {
+    public let operationID: String
+    public let expiresAtMilliseconds: Int64
+}
+
+/// The app compares every locally known native and consent coordinate before
+/// the platform SDK can sign the API's exact, domain-separated transcript.
+struct OrdinaryLiveActivityTargetProof: Sendable {
+    static let path = "/api/djconnect/v1/push/native/live-activity/target/"
+    private static let apiConfirmPath = "/v1/push/live-activity/ordinary/target/confirm"
+    private static let role = "live_activity_update"
+    private static let hashPattern = "[a-f0-9]{64}"
+    private static let idPattern = "[A-Za-z0-9_-]{1,128}"
+    private static let uuidPattern = "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"
+
+    let challengeID: String
+    let clientDataHash: Data
+    private let expectedReceipt: DirectRichWireJSON
+    private let monotonicDeadline: ContinuousClock.Instant
+    private let wallDeadline: Int64
+    var isCurrent: Bool {
+        ContinuousClock.now < monotonicDeadline && Self.wallMilliseconds < wallDeadline
+    }
+
+    struct Expected {
+        let sessionID: String
+        let purposeID: String
+        let authorizationSHA256: String
+        let purposeExpiresAt: Int64
+        let consentRevision: Int64
+        let consentGeneration: String
+        let transportOperation: String
+        let platform: String
+        let environment: String
+        let target: DJConnectOrdinaryLiveActivityTarget
+        let previousOperation: String?
+
+        fileprivate var comparedOriginal: [String: DirectRichWireJSON] {
+            ["version": .integer(1), "token_role": .string(OrdinaryLiveActivityTargetProof.role),
+             "transport_operation_id": .string(transportOperation), "platform": .string(platform),
+             "apns_environment": .string(environment), "consent_generation": .string(consentGeneration),
+             "original_authorize_request_sha256": .string(authorizationSHA256),
+             "activity_id": .string(target.observation.activityID), "presentation_id": .string(target.observation.presentationID),
+             "presentation_generation": .string(target.presentationGeneration),
+             "attributes_utf8_sha256": .string(OrdinaryLiveActivityTargetProof.hash(target.attributesUTF8)),
+             "native_token_sha256": .string(OrdinaryLiveActivityTargetProof.hash(target.observation.token)),
+             "expected_registration_operation_id": previousOperation.map(DirectRichWireJSON.string) ?? .null]
+        }
+
+        func challengeRequest(now: Int64 = OrdinaryLiveActivityTargetProof.wallMilliseconds) throws -> Data {
+            let observation = target.observation
+            let activityID = observation.activityID
+            let attributeValues = try DirectRichWireJSON.parse(target.attributesUTF8, maximumBytes: 1024)
+            guard (16...2048).contains(observation.token.count),
+                  (1...200).contains(activityID.unicodeScalars.count),
+                  activityID.unicodeScalars.allSatisfy({ $0.value > 32 && $0.value != 127 }),
+                  [sessionID, purposeID, transportOperation, observation.presentationID, target.presentationGeneration]
+                    .allSatisfy({ DirectRichRequest.matches($0, OrdinaryLiveActivityTargetProof.idPattern) }),
+                  DirectRichRequest.matches(authorizationSHA256, OrdinaryLiveActivityTargetProof.hashPattern),
+                  DirectRichRequest.matches(consentGeneration, OrdinaryLiveActivityTargetProof.uuidPattern),
+                  previousOperation.map({ DirectRichRequest.matches($0, OrdinaryLiveActivityTargetProof.uuidPattern) }) ?? true,
+                  ["ios", "ipados"].contains(platform), ["sandbox", "production"].contains(environment),
+                  consentRevision > 0, purposeExpiresAt > now,
+                  attributeValues == .object(["presentationID": .string(observation.presentationID)])
+            else { throw DJConnectError.invalidResponse }
+            return try DirectRichWireJSON.object([
+                "contract_version": .integer(1), "session_id": .string(sessionID), "purpose_id": .string(purposeID),
+                "original_authorize_request_sha256": .string(authorizationSHA256), "consent_revision": .integer(consentRevision),
+                "transport_operation_id": .string(transportOperation), "activity_id": .string(activityID),
+                "presentation_id": .string(observation.presentationID), "presentation_generation": .string(target.presentationGeneration),
+                "apns_environment": .string(environment), "platform": .string(platform),
+                "attributes_utf8_b64u": .string(OrdinaryLiveActivityTargetProof.base64URL(target.attributesUTF8)),
+                "native_token_sha256": .string(OrdinaryLiveActivityTargetProof.hash(observation.token)),
+                "expected_registration_operation_id": previousOperation.map(DirectRichWireJSON.string) ?? .null,
+            ]).canonicalData()
+        }
+    }
+
+    static func validateTerminalReadiness(_ response: Data, installation: String, session: String,
+        consentRevision: Int64, platform: String, environment: String) throws {
+        guard try DirectRichWireJSON.parse(response, maximumBytes: 512) == .object([
+            "contract_version": .integer(1), "ready": .bool(true), "installation_id": .string(installation),
+            "session_id": .string(session), "consent_revision": .integer(consentRevision),
+            "platform": .string(platform), "apns_environment": .string(environment),
+            "token_role": .string(Self.role), "terminal_end_only": .bool(true),
+        ]) else { throw DJConnectError.invalidResponse }
+    }
+
+    init(reply: Data, expected: Expected, started: ContinuousClock.Instant,
+         now: Int64 = Self.wallMilliseconds) throws {
+        let local = expected.comparedOriginal
+        let hashes = ["role_core_key_thumbprint", "owner_binding_sha256", "device_binding_sha256",
+                      "source_binding_sha256", "session_binding_sha256"]
+        let originalFields = Set(local.keys).union(hashes).union(
+            ["operation_id", "issued_at_ms", "expires_at_ms", "original_activity_expires_at_ms"])
+        guard let envelope = try DirectRichWireJSON.parse(reply, maximumBytes: 4096).object,
+              envelope.keys.count == 3, envelope["contract_version"] == .integer(1),
+              let original = envelope["original"]?.object, Set(original.keys) == originalFields,
+              local.allSatisfy({ original[$0.key] == $0.value }),
+              hashes.allSatisfy({ Self.matches(original[$0]?.string, Self.hashPattern) }),
+              let operation = original["operation_id"]?.string, Self.matches(operation, Self.uuidPattern),
+              operation != expected.previousOperation,
+              let issued = original["issued_at_ms"]?.integer, let expires = original["expires_at_ms"]?.integer,
+              let activityEnd = original["original_activity_expires_at_ms"]?.integer,
+              issued >= 0, issued <= now + 1000, now < expires, expires > issued, expires - issued <= 15_000,
+              expires <= activityEnd, activityEnd <= expected.purposeExpiresAt, activityEnd - issued <= 28_800_000,
+              let challenge = envelope["challenge"]?.object,
+              Set(challenge.keys) == ["version", "challenge_id", "nonce_b64url", "first_role", "original_sha256", "deadline_ms"],
+              challenge["version"] == .integer(1), let id = challenge["challenge_id"]?.string,
+              Self.matches(id, Self.uuidPattern),
+              [.bool(true), .bool(false)].contains(challenge["first_role"] ?? .null),
+              let nonce = challenge["nonce_b64url"]?.string, Self.validNonce(nonce),
+              challenge["original_sha256"] == .string(try DirectRichWireJSON.object(original).digest()),
+              let end = challenge["deadline_ms"]?.integer, now < end, end <= min(now + 5000, expires)
+        else { throw DJConnectError.invalidResponse }
+        let bytes = try DirectRichWireJSON.array([
+            .string("DJC-ORDINARY-ACTIVITY-TARGET-V1"), .string("POST"), .string(Self.apiConfirmPath),
+            .object(challenge), .object(original),
+        ]).canonicalData()
+        clientDataHash = Data(SHA256.hash(data: bytes))
+        challengeID = id
+        monotonicDeadline = min(started.advanced(by: .seconds(15)), ContinuousClock.now.advanced(by: .milliseconds(end - now)))
+        wallDeadline = end
+        expectedReceipt = .object([
+            "version": .integer(1), "state": .string("registered"), "token_role": .string(Self.role),
+            "activity_id": .string(expected.target.observation.activityID),
+            "presentation_id": .string(expected.target.observation.presentationID),
+            "presentation_generation": .string(expected.target.presentationGeneration),
+            "registration_operation_id": .string(operation), "consent_generation": .string(expected.consentGeneration),
+            "apns_environment": .string(expected.environment), "expires_at_ms": .integer(activityEnd),
+        ])
+    }
+
+    func registration(from response: Data) throws -> DJConnectOrdinaryLiveActivityRegistration {
+        let received = try DirectRichWireJSON.parse(response, maximumBytes: 2048)
+        guard received == expectedReceipt, let fields = received.object,
+              let id = fields["registration_operation_id"]?.string,
+              let expires = fields["expires_at_ms"]?.integer else { throw DJConnectError.invalidResponse }
+        return .init(operationID: id, expiresAtMilliseconds: expires)
+    }
+
+    static var wallMilliseconds: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+    static func hex(_ bytes: Data) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
+    private static func hash(_ bytes: Data) -> String { hex(Data(SHA256.hash(data: bytes))) }
+    private static func matches(_ value: String?, _ expression: String) -> Bool {
+        value.map { DirectRichRequest.matches($0, expression) } ?? false
+    }
+    private static func base64URL(_ bytes: Data) -> String {
+        bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+    private static func validNonce(_ nonce: String) -> Bool {
+        guard matches(nonce, "[A-Za-z0-9_-]{43}"),
+              let bytes = Data(base64Encoded: nonce.replacingOccurrences(of: "-", with: "+")
+                .replacingOccurrences(of: "_", with: "/") + "=") else { return false }
+        return bytes.count == 32 && base64URL(bytes) == nonce
+    }
+}
+
+private extension DJConnectClient {
+    func neutralPairedKeyScope(installation: String, environment: String, token: String) -> String {
+        let identityFields = [installation, identity.deviceID, identity.clientType.rawValue, environment, token]
+        let scope = identityFields.map { "\($0.utf8.count):\($0)" }.joined()
+        return OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: Data(scope.utf8))))
+    }
+}
+
+public struct DJConnectOrdinaryLiveActivityTerminalReadiness: Sendable {
+    fileprivate let installation: String
+    fileprivate let session: String
+    fileprivate let revision: Int64
+    fileprivate let transportOperation: String
+    fileprivate let environment: String
+    fileprivate let expiresAt: ContinuousClock.Instant
+}
+
+extension DJConnectClient {
+    @MainActor public func readOrdinaryLiveActivityTerminalReadiness(installation: String, session: String,
+        consentRevision: Int64, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
+        -> DJConnectOrdinaryLiveActivityTerminalReadiness {
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard !DJConnectLocalization.isQualificationProcess, DJConnectHybridTransport.trustedOrigin(baseURL),
+              DirectRichRequest.matches(installation, "[A-Za-z0-9_-]{1,128}"),
+              DirectRichRequest.matches(session, "[A-Za-z0-9_-]{1,128}"), consentRevision > 0,
+              let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
+              let token = try tokenStore.loadToken(), !token.isEmpty, isCurrent() else {
+            throw DJConnectError.invalidResponse
+        }
+        let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        let keyStore = NeutralPairedTransportEstablishedKey(
+            scope: neutralPairedKeyScope(installation: installation, environment: environment, token: token))
+        guard let pairedKey = try keyStore.load(), pairedKey.publicSPKI != nil else { throw DJConnectError.invalidResponse }
+        let current: @MainActor @Sendable () -> Bool = {
+            isCurrent() && Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment &&
+                (try? self.tokenStore.loadToken()) == token
+        }
+        let transport = Self.ordinaryActivitySession()
+        defer { transport.invalidateAndCancel() }
+        let expiry = ContinuousClock.now.advanced(by: .seconds(30))
+        let response = try await ordinaryActivityExchange("readiness", body: nil, token: token, transport: transport,
+            query: [.init(name: "session_id", value: session), .init(name: "consent_revision", value: String(consentRevision)),
+                    .init(name: "platform", value: platform), .init(name: "apns_environment", value: environment),
+                    .init(name: "transport_operation_id", value: pairedKey.operation)], current: current)
+        guard current(), ContinuousClock.now < expiry else { throw CancellationError() }
+        try OrdinaryLiveActivityTargetProof.validateTerminalReadiness(response, installation: installation,
+            session: session, consentRevision: consentRevision, platform: platform, environment: environment)
+        return .init(installation: installation, session: session, revision: consentRevision,
+            transportOperation: pairedKey.operation, environment: environment, expiresAt: expiry)
+        #else
+        throw DJConnectError.invalidResponse
+        #endif
+    }
+
+    @MainActor func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
+        session: String, purpose: String, authorizationSHA256: String, purposeExpiresAt: Int64,
+        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: String, previousOperation: String?,
+        claimBeforeSigning: @escaping @MainActor @Sendable () throws -> Void,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryLiveActivityRegistration {
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard !DJConnectLocalization.isQualificationProcess, DJConnectHybridTransport.trustedOrigin(baseURL),
+              DirectRichRequest.matches(installation, "[A-Za-z0-9_-]{1,128}"),
+              let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
+              let token = try tokenStore.loadToken(), !token.isEmpty, isCurrent(),
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              DirectRichRequest.matches(build, "[1-9][0-9]{0,15}") else { throw DJConnectError.invalidResponse }
+        let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        let keyStore = NeutralPairedTransportEstablishedKey(
+            scope: neutralPairedKeyScope(installation: installation, environment: environment, token: token))
+        guard let pairedKey = try keyStore.load(), let publicSPKI = pairedKey.publicSPKI,
+              readiness.installation == installation, readiness.session == session, readiness.revision == consentRevision,
+              readiness.transportOperation == pairedKey.operation, readiness.environment == environment,
+              ContinuousClock.now < readiness.expiresAt else { throw DJConnectError.invalidResponse }
+        let transport = Self.ordinaryActivitySession()
+        defer { transport.invalidateAndCancel() }
+        let expected = OrdinaryLiveActivityTargetProof.Expected(sessionID: session, purposeID: purpose,
+            authorizationSHA256: authorizationSHA256, purposeExpiresAt: purposeExpiresAt,
+            consentRevision: consentRevision, consentGeneration: consentGeneration,
+            transportOperation: pairedKey.operation, platform: platform, environment: environment,
+            target: target, previousOperation: previousOperation)
+        let current: @MainActor @Sendable () -> Bool = {
+            guard isCurrent(), ContinuousClock.now < readiness.expiresAt,
+                  Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment,
+                  (try? self.tokenStore.loadToken()) == token, ActivityAuthorizationInfo().areActivitiesEnabled else {
+                return false
+            }
+            let candidates = Activity<DJConnectSessionLiveActivityAttributes>.activities.filter {
+                $0.id == target.observation.activityID
+            }
+            guard candidates.count == 1, let activity = candidates.first,
+                  activity.activityState == .active || activity.activityState == .stale,
+                  activity.attributes.presentationID == target.observation.presentationID,
+                  (try? JSONEncoder().encode(activity.attributes)) == target.attributesUTF8,
+                  activity.pushToken == target.observation.token else { return false }
+            return true
+        }
+        let requestBody = try expected.challengeRequest()
+        let started = ContinuousClock.now
+        let reply = try await ordinaryActivityExchange("challenge", body: requestBody, token: token,
+            transport: transport, current: current)
+        let challenge = try OrdinaryLiveActivityTargetProof(reply: reply, expected: expected, started: started)
+        return try await RendezvousAppKeyOperations.shared.perform(keyIdentifier: pairedKey.key) {
+            try await self.confirmOrdinaryLiveActivity(challenge, target: target, transport: transport,
+                token: token, key: pairedKey.key, publicSPKI: publicSPKI, build: build,
+                claimBeforeSigning: claimBeforeSigning, current: current)
+        }
+        #else
+        throw DJConnectError.invalidResponse
+        #endif
+    }
+
+    #if os(iOS) && !targetEnvironment(simulator)
+    @MainActor private func confirmOrdinaryLiveActivity(_ challenge: OrdinaryLiveActivityTargetProof,
+        target: DJConnectOrdinaryLiveActivityTarget, transport: URLSession, token: String, key: String,
+        publicSPKI: Data, build: String, claimBeforeSigning: @escaping @MainActor @Sendable () throws -> Void,
+        current: @escaping @MainActor @Sendable () -> Bool) async throws
+        -> DJConnectOrdinaryLiveActivityRegistration {
+        let live: @MainActor @Sendable () -> Bool = { current() && challenge.isCurrent }
+        try Task.checkCancellation()
+        guard live() else { throw CancellationError() }
+        try claimBeforeSigning()
+        let assertion = try await DCAppAttestService.shared.generateAssertion(key, clientDataHash: challenge.clientDataHash)
+        try Task.checkCancellation()
+        guard live(), (1...2048).contains(assertion.count) else { throw CancellationError() }
+        let body = try DirectRichWireJSON.object([
+            "contract_version": .integer(1), "challenge_id": .string(challenge.challengeID),
+            "apple_proof": .object(["key_id_b64": .string(key), "public_key_spki_b64": .string(publicSPKI.base64EncodedString()),
+                "assertion_b64": .string(assertion.base64EncodedString()), "bundle_version": .string(build)]),
+            "apns_token": .string(OrdinaryLiveActivityTargetProof.hex(target.observation.token)),
+        ]).canonicalData()
+        let receipt = try await ordinaryActivityExchange("confirm", body: body, token: token, transport: transport, current: live)
+        return try challenge.registration(from: receipt)
+    }
+
+    private static func ordinaryActivitySession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 8
+        return URLSession(configuration: config)
+    }
+
+    @MainActor private func ordinaryActivityExchange(_ action: String, body: Data?, token: String,
+        transport: URLSession, query: [URLQueryItem] = [],
+        current: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
+        guard current(), var origin = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
+              ["", "/"].contains(origin.percentEncodedPath) else { throw CancellationError() }
+        origin.percentEncodedPath = OrdinaryLiveActivityTargetProof.path + action
+        if !query.isEmpty { origin.queryItems = query }
+        guard let url = origin.url else { throw DJConnectError.invalidResponse }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        request.httpMethod = body == nil ? "GET" : "POST"
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
+        request.setValue(identity.clientType.rawValue, forHTTPHeaderField: "X-DJConnect-Client-Type")
+        let response = try await DJConnectBoundedHTTPTransport.send(
+            request, using: transport, maximumBytes: 4096,
+            beforeDispatch: { guard current() else { throw CancellationError() } },
+            validateResponse: { response in
+                guard response.mimeType?.lowercased() == "application/json",
+                      response.value(forHTTPHeaderField: "Cache-Control") == "no-store",
+                      response.statusCode == 200 else { throw DJConnectError.invalidResponse }
+                return "application/json"
+            })
+        guard current() else { throw CancellationError() }
+        return response.data
     }
     #endif
 }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// One process-local resource window, captured by the real read owner before
@@ -249,6 +250,42 @@ import Foundation
         guard current(), consent.enabled, consent.revision == revision else { throw CancellationError() }
         return try await pairedClient.readPairedLiveActivityReadiness(sessionID: sessionID,
             platform: platform, environment: environment, isCurrent: current)
+    }
+
+    private var ordinaryActivitySDKClaims: Set<Data> = []
+
+    func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
+        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID, previousOperation: String?,
+        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryLiveActivityRegistration {
+        guard let parent = originalPurposeContext, parent.isActive,
+              parent.surface == DJConnectPassiveSurface.liveActivity.rawValue,
+              authorization.fields["locked_display"] == .bool(true), intentIsCurrent() else {
+            throw CancellationError()
+        }
+        let current: @MainActor @Sendable () -> Bool = {
+            parent.isActive && intentIsCurrent()
+        }
+        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
+        let consent = try await client.readLiveActivityPushConsent(isCurrent: current)
+        guard current(), consent.enabled, consent.revision == consentRevision else { throw CancellationError() }
+
+        let candidate = try DirectRichWireJSON.array([
+            .string(target.observation.activityID), .string(target.presentationGeneration),
+            .string(consentGeneration.uuidString.lowercased()),
+            .string(OrdinaryLiveActivityTargetProof.hex(target.observation.token)),
+        ]).canonicalData()
+        let key = Data(SHA256.hash(data: candidate))
+        guard ordinaryActivitySDKClaims.count < 16, !ordinaryActivitySDKClaims.contains(key) else {
+            throw CancellationError()
+        }
+        return try await client.registerOrdinaryLiveActivity(target: target, installation: installation,
+            session: parent.sessionID, purpose: parent.purposeID, authorizationSHA256: parent.originalAuthorizationSHA256,
+            purposeExpiresAt: parent.expiresMS, readiness: readiness, consentRevision: consentRevision,
+            consentGeneration: consentGeneration.uuidString.lowercased(), previousOperation: previousOperation,
+            claimBeforeSigning: { [self] in
+                guard current(), ordinaryActivitySDKClaims.count < 16,
+                      ordinaryActivitySDKClaims.insert(key).inserted else { throw CancellationError() }
+            }, isCurrent: current)
     }
 
     private(set) var state: State = .idle

@@ -65,6 +65,14 @@ import UIKit
         candidate = received
     }
 
+    public func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
+        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID, previousOperation: String?,
+        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryLiveActivityRegistration {
+        try await custody.registerOrdinaryLiveActivity(target: target, installation: installation,
+            readiness: readiness, consentRevision: consentRevision, consentGeneration: consentGeneration, previousOperation: previousOperation,
+            intentIsCurrent: intentIsCurrent)
+    }
+
     /// Reads retain the same original operation, purpose and pre-await C0.
     /// This never replaces a failed/unknown authorization with a new UUID.
     public func read() async throws {
