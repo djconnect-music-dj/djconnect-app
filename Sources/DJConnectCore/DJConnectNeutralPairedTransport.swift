@@ -1,13 +1,13 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 #if os(iOS) && !targetEnvironment(simulator)
 import DeviceCheck
 import UIKit
 #elseif os(macOS)
 import AppKit
 import DeviceCheck
-import Security
 #endif
 
 /// Closed wire for the neutral installation transport. None of its replies
@@ -20,11 +20,13 @@ struct NeutralPairedTransportChallenge {
     let operationID: String
     let clientDataHash: Data
     private let receiptBinding: [String: DirectRichWireJSON]
+    private let pairing: [String: DirectRichWireJSON]
     private let deadline: ContinuousClock.Instant
-    private let expiresAt: Int64
+    let expiresAt: Int64
+    private let metadataOnly: Bool
 
     init(reply: Data, installation: String, clientType: String, environment: String,
-         started: ContinuousClock.Instant, now: Int64 = Self.wallMilliseconds) throws {
+         started: ContinuousClock.Instant, now: Int64 = Self.wallMilliseconds, metadataOnly: Bool = false) throws {
         guard let envelope = try DirectRichWireJSON.parse(reply, maximumBytes: 4_096).object,
               Set(envelope.keys) == ["version", "challenge", "original"], envelope["version"] == .integer(1),
               let challenge = envelope["challenge"]?.object, let original = envelope["original"]?.object,
@@ -44,7 +46,8 @@ struct NeutralPairedTransportChallenge {
                 Self.matches(original[$0]?.string, "[a-f0-9]{64}")
               }),
               let nonce = challenge["challenge_nonce"]?.string, Self.validNonce(nonce),
-              let expiry = challenge["expires_at_ms"]?.integer, expiry > now, expiry <= now + 120_000
+              let expiry = challenge["expires_at_ms"]?.integer, expiry > 0,
+              metadataOnly || (expiry > now && expiry <= now + 120_000)
         else { throw DJConnectError.invalidResponse }
 
         let transcript = try DirectRichWireJSON.array([
@@ -56,7 +59,10 @@ struct NeutralPairedTransportChallenge {
         operationID = operation
         clientDataHash = hash
         expiresAt = expiry
-        deadline = min(started.advanced(by: .seconds(120)), ContinuousClock.now.advanced(by: .milliseconds(expiry - now)))
+        self.metadataOnly = metadataOnly
+        pairing = original.filter { $0.key != "operation_id" }
+        deadline = metadataOnly ? .now
+            : min(started.advanced(by: .seconds(120)), ContinuousClock.now.advanced(by: .milliseconds(expiry - now)))
         receiptBinding = [
             "version": .integer(1), "state": .string("registered"), "audience": .string(Self.audience),
             "operation_id": .string(operation), "ha_install_id": .string(installation),
@@ -67,7 +73,13 @@ struct NeutralPairedTransportChallenge {
         ]
     }
 
-    var isCurrent: Bool { ContinuousClock.now < deadline && Self.wallMilliseconds < expiresAt }
+    var isCurrent: Bool { !metadataOnly && ContinuousClock.now < deadline && Self.wallMilliseconds < expiresAt }
+
+    func isSuccessor(of predecessor: Self) -> Bool {
+        isCurrent && operationID != predecessor.operationID && pairing == predecessor.pairing &&
+            receiptBinding["install_credential_id"] == predecessor.receiptBinding["install_credential_id"] &&
+            receiptBinding["ha_install_id"] == predecessor.receiptBinding["ha_install_id"]
+    }
 
     func registration(key: String, proof: Data) throws -> Data {
         guard let bytes = Data(base64Encoded: key), bytes.count == 32, bytes.base64EncodedString() == key,
@@ -78,10 +90,12 @@ struct NeutralPairedTransportChallenge {
         ]).canonicalData()
     }
 
-    func validateReceipt(_ bytes: Data, now: Int64 = Self.wallMilliseconds) throws {
+    func validateReceipt(_ bytes: Data, now: Int64 = Self.wallMilliseconds, forCustodyOnly: Bool = false) throws {
         guard var reply = try DirectRichWireJSON.parse(bytes, maximumBytes: 4_096).object,
               let expiry = reply.removeValue(forKey: "evidence_expires_at_ms")?.integer,
-              expiry > now, reply == receiptBinding else { throw DJConnectError.invalidResponse }
+              expiry > 0, (forCustodyOnly || expiry > now), reply == receiptBinding else {
+            throw DJConnectError.invalidResponse
+        }
     }
 
     private static var wallMilliseconds: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
@@ -121,6 +135,38 @@ enum NeutralPairedTransportBootstrapReply: Equatable {
     }
 }
 
+/// Server status is comparison data for this one original. It cannot confer
+/// SDK, assertion or push authority. An unknown response must remain closed.
+struct NeutralPairedTransportStatus {
+    enum State: String { case absent, pending, registered, expired, stale, retired }
+    let state: State
+    let expiry: Int64?
+
+    init(body: Data) throws {
+        guard let fields = try DirectRichWireJSON.parse(body, maximumBytes: 512).object,
+              Set(fields.keys) == ["version", "state", "expires_at_ms"],
+              fields["version"] == .integer(1), let label = fields["state"]?.string,
+              let state = State(rawValue: label) else { throw DJConnectError.invalidResponse }
+        if state == .absent {
+            guard fields["expires_at_ms"] == .null else { throw DJConnectError.invalidResponse }
+            expiry = nil
+        } else {
+            guard let expiry = fields["expires_at_ms"]?.integer, expiry > 0 else {
+                throw DJConnectError.invalidResponse
+            }
+            self.expiry = expiry
+        }
+        self.state = state
+    }
+
+    func permitsNewChallenge(predecessorExpiry: Int64, submitted: Bool, hasReceipt: Bool,
+                             hasEstablishedKey: Bool) -> Bool {
+        // Older producers might label expired registered evidence "expired".
+        // A staged submission may already have registered despite a lost ACK.
+        state == .expired && expiry == predecessorExpiry && !submitted && !hasReceipt && !hasEstablishedKey
+    }
+}
+
 /// Holds the only effect sequence. The challenge supplier runs before the
 /// durable claim and the SDK. No recorded bytes select a fresh SDK operation.
 @MainActor enum NeutralPairedTransportOperation {
@@ -157,6 +203,7 @@ enum NeutralPairedTransportBootstrapReply: Equatable {
 /// keep the original credential and proof out of application-group storage.
 private struct NeutralPairedTransportJournal {
     private let root: URL
+    private let scope: String
     private let name: String
     private var directory: URL { root.appendingPathComponent(name, isDirectory: true) }
 
@@ -168,7 +215,12 @@ private struct NeutralPairedTransportJournal {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try root.setResourceValues(values)
+        self.init(root: root, scope: name, name: name)
+    }
+
+    private init(root: URL, scope: String, name: String) {
         self.root = root
+        self.scope = scope
         self.name = name
     }
 
@@ -177,6 +229,20 @@ private struct NeutralPairedTransportJournal {
         guard folder >= 0 else { throw DJConnectError.invalidResponse }
         defer { close(folder) }
         return try work(folder)
+    }
+
+    /// The lock spans status selection and SDK entry for this exact local pair.
+    /// No second process can claim a successor while the first is recording it.
+    func lock() throws -> Int32 {
+        try withRoot { root in
+            let handle = openat(root, "lock-" + scope, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+            guard handle >= 0 else { throw DJConnectError.invalidResponse }
+            guard flock(handle, LOCK_EX | LOCK_NB) == 0 else {
+                close(handle)
+                throw DJConnectError.invalidResponse
+            }
+            return handle
+        }
     }
 
     func isOccupied() throws -> Bool {
@@ -188,19 +254,43 @@ private struct NeutralPairedTransportJournal {
         }
     }
 
+    private func journal(for operation: String) -> Self {
+        let hash = SHA256.hash(data: Data(operation.utf8)).map { String(format: "%02x", $0) }.joined()
+        return .init(root: root, scope: scope, name: scope + "-" + hash)
+    }
+
+    func current() throws -> (journal: Self, successor: String?) {
+        guard let pointer = try read("current-operation", maximum: 128) else { return (self, nil) }
+        guard let operation = String(data: pointer, encoding: .utf8),
+              DirectRichRequest.matches(operation, "[A-Za-z0-9_-]{1,128}") else { throw DJConnectError.invalidResponse }
+        let selected = journal(for: operation)
+        guard try selected.isOccupied() else { throw DJConnectError.invalidResponse }
+        return (selected, operation)
+    }
+
     func claim(original: Data) throws {
         try withRoot { root in
             guard mkdirat(root, name, 0o700) == 0, fsync(root) == 0 else { throw DJConnectError.invalidResponse }
-            let folder = openat(root, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard folder >= 0 else { throw DJConnectError.invalidResponse }
-            defer { close(folder) }
-            let file = directory.appendingPathComponent("original.json")
-            try original.write(to: file, options: [.atomic, .completeFileProtection])
-            let handle = try FileHandle(forWritingTo: file)
-            defer { try? handle.close() }
-            try handle.synchronize()
-            guard fsync(folder) == 0 else { throw DJConnectError.invalidResponse }
         }
+        try persist(original, at: "original.json")
+    }
+
+    func claimSuccessor(_ challenge: NeutralPairedTransportChallenge) throws -> Self {
+        let candidate = journal(for: challenge.operationID)
+        if try candidate.isOccupied() {
+            guard try candidate.original() == challenge.reply else { throw DJConnectError.invalidResponse }
+        } else {
+            try candidate.claim(original: challenge.reply)
+        }
+        // The verified original and exclusive claim are durable before this
+        // exact SDK operation becomes the current one for the local pair.
+        try persist(Data(challenge.operationID.utf8), at: "current-operation")
+        return candidate
+    }
+
+    func original() throws -> Data {
+        guard let value = try read("original.json", maximum: 4_096) else { throw DJConnectError.invalidResponse }
+        return value
     }
 
     struct Pending: Codable {
@@ -209,28 +299,108 @@ private struct NeutralPairedTransportJournal {
         let proof: Data
     }
 
-    func pending() throws -> Pending {
-        let raw = try Data(contentsOf: directory.appendingPathComponent("registration.json"))
-        guard raw.count <= 20_000 else { throw DJConnectError.invalidResponse }
+    func pending() throws -> Pending? {
+        guard let raw = try read("registration.json", maximum: 20_000) else { return nil }
         let pending = try JSONDecoder().decode(Pending.self, from: raw)
-        let original = try Data(contentsOf: directory.appendingPathComponent("original.json"))
-        guard pending.original == original else { throw DJConnectError.invalidResponse }
+        guard try pending.original == original() else { throw DJConnectError.invalidResponse }
         return pending
     }
 
     func stage(_ value: Pending) throws {
-        try JSONEncoder().encode(value).write(to: directory.appendingPathComponent("registration.json"),
-                                             options: [.atomic, .completeFileProtection])
+        try persist(JSONEncoder().encode(value), at: "registration.json")
     }
 
     func retainReceipt(_ receipt: Data) throws {
-        try receipt.write(to: directory.appendingPathComponent("registered.json"), options: [.atomic, .completeFileProtection])
+        try persist(receipt, at: "registered.json")
     }
 
     func savedReceipt() throws -> Data? {
-        let target = directory.appendingPathComponent("registered.json")
-        do { return try Data(contentsOf: target) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+        try read("registered.json", maximum: 4_096)
+    }
+
+    private func inside<Result>(_ work: (Int32) throws -> Result) throws -> Result {
+        try withRoot { root in
+            let folder = openat(root, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard folder >= 0 else { throw DJConnectError.invalidResponse }
+            defer { close(folder) }
+            return try work(folder)
+        }
+    }
+
+    private func read(_ file: String, maximum: Int) throws -> Data? {
+        try inside { folder in
+            let descriptor = openat(folder, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            if descriptor < 0 && errno == ENOENT { return nil }
+            guard descriptor >= 0 else { throw DJConnectError.invalidResponse }
+            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            defer { try? handle.close() }
+            var info = stat()
+            guard fstat(descriptor, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+                  (1...maximum).contains(Int(info.st_size)),
+                  let content = try handle.read(upToCount: maximum + 1), content.count == Int(info.st_size)
+            else { throw DJConnectError.invalidResponse }
+            return content
+        }
+    }
+
+    private func persist(_ bytes: Data, at name: String) throws {
+        try inside { folder in
+            let file = directory.appendingPathComponent(name)
+            try bytes.write(to: file, options: [.atomic, .completeFileProtection])
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.synchronize()
+            guard fsync(folder) == 0 else { throw DJConnectError.invalidResponse }
+        }
+    }
+}
+
+/// Device-only Keychain storage for the established Apple key ID through app
+/// updates. This is custody of a known identifier, never current enrollment.
+private struct NeutralPairedTransportEstablishedKey {
+    struct Reference: Codable, Equatable {
+        let operation: String
+        let key: String
+    }
+    let scope: String
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "dev.djconnect.neutral-paired-transport.established-v1",
+         kSecAttrAccount as String: scope,
+         kSecAttrSynchronizable as String: false,
+         kSecUseDataProtectionKeychain as String: true]
+    }
+
+    func load() throws -> Reference? {
+        var request = query
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let bytes = item as? Data, bytes.count <= 512,
+              let reference = try? JSONDecoder().decode(Reference.self, from: bytes),
+              DirectRichRequest.matches(reference.operation, "[A-Za-z0-9_-]{1,128}"),
+              let key = Data(base64Encoded: reference.key), key.count == 32,
+              key.base64EncodedString() == reference.key else { throw DJConnectError.invalidResponse }
+        return reference
+    }
+
+    func retain(operation: String, key: String) throws {
+        let reference = Reference(operation: operation, key: key)
+        if let original = try load() {
+            guard original == reference else { throw DJConnectError.invalidResponse }
+            return
+        }
+        var attributes = query
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        attributes[kSecValueData as String] = try JSONEncoder().encode(reference)
+        let status = SecItemAdd(attributes as CFDictionary, nil)
+        if status == errSecSuccess { return }
+        guard status == errSecDuplicateItem, try load() == reference else {
+            throw DJConnectError.invalidResponse
+        }
     }
 }
 #endif
@@ -259,9 +429,12 @@ public extension DJConnectClient {
         }
         let identityFields = [expectedInstallation, identity.deviceID, identity.clientType.rawValue, environment, token]
         let scope = identityFields.map { "\($0.utf8.count):\($0)" }.joined()
-        let journal = try NeutralPairedTransportJournal(
-            name: SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined(),
-        )
+        let scopeDigest = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        let journal = try NeutralPairedTransportJournal(name: scopeDigest)
+        let lock = try journal.lock()
+        defer { close(lock) }
+        let custody = NeutralPairedTransportEstablishedKey(scope: scopeDigest)
+        let established = try custody.load()
         let clientType = identity.clientType.rawValue
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
@@ -273,9 +446,10 @@ public extension DJConnectClient {
         let transport = URLSession(configuration: configuration)
         defer { transport.invalidateAndCancel() }
 
-        func readChallenge(_ data: Data, started: ContinuousClock.Instant) throws -> NeutralPairedTransportChallenge {
+        func readChallenge(_ data: Data, started: ContinuousClock.Instant,
+                           metadataOnly: Bool = false) throws -> NeutralPairedTransportChallenge {
             try .init(reply: data, installation: expectedInstallation, clientType: clientType,
-                      environment: environment, started: started)
+                      environment: environment, started: started, metadataOnly: metadataOnly)
         }
 
         func exchange(_ action: String, payload: Data) async throws -> DJConnectBoundedHTTPTransport.Response {
@@ -322,48 +496,81 @@ public extension DJConnectClient {
             return try .init(body: response.data, isProofRequiredStatus: response.mime == "proof-required")
         }
 
-        func submit(_ challenge: NeutralPairedTransportChallenge, key: String, proof: Data) async throws {
+        func submit(_ challenge: NeutralPairedTransportChallenge, key: String, proof: Data,
+                    to journal: NeutralPairedTransportJournal) async throws {
             guard challenge.isCurrent, current() else { throw CancellationError() }
             let receipt = try await exchange("register", payload: challenge.registration(key: key, proof: proof))
             try challenge.validateReceipt(receipt.data)
             guard current() else { throw CancellationError() }
+            try custody.retain(operation: challenge.operationID, key: key)
             try journal.retainReceipt(receipt.data)
         }
 
-        let started = ContinuousClock.now
+        var selected = journal
+        var predecessor: NeutralPairedTransportChallenge?
         if try journal.isOccupied() {
-            if try journal.savedReceipt() != nil {
-                // Stored ACK bytes are private evidence DATA. This return only
-                // suppresses another first-key attempt, and grants no effect.
+            let selection = try journal.current()
+            selected = selection.journal
+            let original = try selected.original()
+            let statusSent = ContinuousClock.now
+            let prior = try readChallenge(original, started: statusSent, metadataOnly: true)
+            guard selection.successor == nil || selection.successor == prior.operationID,
+                  established == nil || established?.operation == prior.operationID else {
+                throw DJConnectError.invalidResponse
+            }
+            let fields: [String: DirectRichWireJSON] = [
+                "version": .integer(1), "operation_id": .string(prior.operationID),
+                "apns_environment": .string(environment),
+            ]
+            let reply = try await exchange("status", payload: DirectRichWireJSON.object(fields).canonicalData())
+            let status = try NeutralPairedTransportStatus(body: reply.data)
+            let pending = try selected.pending()
+            let saved = try selected.savedReceipt()
+            if let saved, let pending, status.state == .registered || status.state == .stale {
+                try prior.validateReceipt(saved, forCustodyOnly: true)
+                _ = try prior.registration(key: pending.key, proof: pending.proof)
+                guard current() else { throw CancellationError() }
+                try custody.retain(operation: prior.operationID, key: pending.key)
+            }
+            guard established == nil, saved == nil else { return }
+            if let pending, status.state == .pending || status.state == .registered {
+                let fresh = try readChallenge(original, started: statusSent)
+                try await submit(fresh, key: pending.key, proof: pending.proof, to: selected)
                 return
             }
-            // Only the exact original submission can recover a lost reply.
-            // A partial/unknown SDK record remains occupied and never retries.
-            let pending = try journal.pending()
-            let challenge = try readChallenge(pending.original, started: started)
-            try await submit(challenge, key: pending.key, proof: pending.proof)
-            return
-        }
-
-        let initial = try await bootstrap()
-        var installation = initial
-        if initial == .proofRequired {
-            guard let signedEnvironment = DJConnectPushEnvironment(rawValue: environment), current() else {
-                throw CancellationError()
+            guard status.permitsNewChallenge(predecessorExpiry: prior.expiresAt, submitted: pending != nil,
+                                             hasReceipt: saved != nil, hasEstablishedKey: established != nil),
+                  current() else { return }
+            predecessor = prior
+        } else {
+            guard established == nil else { return }
+            var installation = try await bootstrap()
+            if installation == .proofRequired {
+                guard let signedEnvironment = DJConnectPushEnvironment(rawValue: environment), current() else {
+                    throw CancellationError()
+                }
+                let proof = try await installationProof(signedEnvironment)
+                guard current() else { throw CancellationError() }
+                installation = try await bootstrap(proof)
             }
-            let proof = try await installationProof(signedEnvironment)
-            guard current() else { throw CancellationError() }
-            installation = try await bootstrap(proof)
+            guard installation == .ready, current() else { throw CancellationError() }
         }
-        guard installation == .ready, current() else { throw CancellationError() }
         let challengeSent = ContinuousClock.now
         try await NeutralPairedTransportOperation.run(challenge: {
             let payload = try DirectRichWireJSON.object(["version": .integer(1),
                                                          "apns_environment": .string(environment)]).canonicalData()
             let response = try await exchange("challenge", payload: payload)
-            return try readChallenge(response.data, started: challengeSent)
+            let challenge = try readChallenge(response.data, started: challengeSent)
+            if let predecessor, !challenge.isSuccessor(of: predecessor) {
+                throw DJConnectError.invalidResponse
+            }
+            return challenge
         }, claim: { challenge in
-            try journal.claim(original: challenge.reply)
+            if predecessor != nil {
+                selected = try journal.claimSuccessor(challenge)
+            } else {
+                try selected.claim(original: challenge.reply)
+            }
         }, generate: {
             try await DCAppAttestService.shared.generateKey()
         }, attest: { key, hash in
@@ -372,8 +579,8 @@ public extension DJConnectClient {
             _ = try challenge.registration(key: key, proof: proof)
             // The original proof is retained only inside the protected host
             // journal for exact status recovery and future public-key readback.
-            try journal.stage(.init(original: challenge.reply, key: key, proof: proof))
-            try await submit(challenge, key: key, proof: proof)
+            try selected.stage(.init(original: challenge.reply, key: key, proof: proof))
+            try await submit(challenge, key: key, proof: proof, to: selected)
         }, isCurrent: current)
         #else
         throw DJConnectError.invalidResponse

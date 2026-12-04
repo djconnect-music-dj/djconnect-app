@@ -1752,7 +1752,6 @@ public final class DJConnectAppModel: ObservableObject {
     private var liveActivityConsentTask: Task<Void, Never>?
     private var neutralPairedTransportTask: Task<Void, Never>?
     private var neutralPairedTransportRetryAfter: ContinuousClock.Instant?
-    private var neutralPairedTransportCompletion: String?
     private var nextLiveActivityConsentAttempt: Date?
     struct WidgetConsentIntent: Codable, Equatable {
         let pairing: String
@@ -13180,7 +13179,7 @@ public final class DJConnectAppModel: ObservableObject {
               isAppInForeground, !isDemoMode, !isPresentingLiveGuest, pairingStatus == .paired,
               neutralPairedTransportTask == nil,
               let installation = defaults.string(forKey: haInstallIDKey),
-              let pairing = nativePushConsentPairing, pairing != neutralPairedTransportCompletion,
+              let pairing = nativePushConsentPairing,
               let origin = authenticatedStatusOrigin, DJConnectHybridTransport.trustedOrigin(origin) else { return }
         let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
         guard client.supportsNeutralPairedTransport,
@@ -13210,7 +13209,6 @@ public final class DJConnectAppModel: ObservableObject {
                           self.defaults.string(forKey: self.pairingSessionIDKey) == pairedSession else { throw CancellationError() }
                     return try Self.validatedIssuerBootstrapProof(response)
                 }, isCurrent: current)
-                if current() { self?.neutralPairedTransportCompletion = pairing }
             } catch {
                 // Incomplete or stale server/service state never opens a role.
                 // The original journal prevents a later poll creating a new SDK key.
