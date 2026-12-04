@@ -1750,6 +1750,9 @@ public final class DJConnectAppModel: ObservableObject {
     }
     private static let liveActivityConsentIntentKey = "DJConnectLiveActivityConsentIntent.v1"
     private var liveActivityConsentTask: Task<Void, Never>?
+    private var neutralPairedTransportTask: Task<Void, Never>?
+    private var neutralPairedTransportRetryAfter: ContinuousClock.Instant?
+    private var neutralPairedTransportCompletion: String?
     private var nextLiveActivityConsentAttempt: Date?
     struct WidgetConsentIntent: Codable, Equatable {
         let pairing: String
@@ -10779,6 +10782,7 @@ public final class DJConnectAppModel: ObservableObject {
         authenticatedStatusOrigin = client.baseURL
         markHomeAssistantReachable(backendAvailableAfterResponse: hasPlaybackSnapshot ? true : (response.backendAvailable ?? true))
         refreshAutomaticSurfaceDiscovery()
+        refreshNeutralPairedTransport()
         if backendAvailable {
             clearRecoverableVoiceErrorIfNeeded()
         }
@@ -13166,6 +13170,40 @@ public final class DJConnectAppModel: ObservableObject {
         })
         // DATA only: deliberately no connection to bindNativePushOwners,
         // passive display grants or Activity/Widget token acquisition.
+    }
+
+    /// Reconcile from a fresh authenticated Core status, independently of
+    /// any particular Session, surface, notification or device setting.
+    private func refreshNeutralPairedTransport() {
+        #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
+        guard startBackgroundTasks, !monkeyTestingMode, !DJConnectLocalization.isQualificationProcess,
+              isAppInForeground, !isDemoMode, !isPresentingLiveGuest, pairingStatus == .paired,
+              neutralPairedTransportTask == nil,
+              let installation = defaults.string(forKey: haInstallIDKey),
+              let pairing = nativePushConsentPairing, pairing != neutralPairedTransportCompletion,
+              let origin = authenticatedStatusOrigin, DJConnectHybridTransport.trustedOrigin(origin) else { return }
+        let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
+        guard client.supportsNeutralPairedTransport,
+              neutralPairedTransportRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true else { return }
+        let pairingAttempt = pairingTaskGeneration
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.isAppInForeground && !self.isDemoMode && !self.isPresentingLiveGuest &&
+                self.pairingStatus == .paired && self.pairingTaskGeneration == pairingAttempt &&
+                self.authenticatedStatusOrigin == origin && self.nativePushConsentPairing == pairing
+        }
+        neutralPairedTransportRetryAfter = ContinuousClock.now.advanced(by: .seconds(120))
+        neutralPairedTransportTask = Task { [weak self] in
+            defer { self?.neutralPairedTransportTask = nil }
+            do {
+                try await client.enrollNeutralPairedTransport(expectedInstallation: installation, isCurrent: current)
+                if current() { self?.neutralPairedTransportCompletion = pairing }
+            } catch {
+                // Incomplete or stale server/service state never opens a role.
+                // The original journal prevents a later poll creating a new SDK key.
+            }
+        }
+        #endif
     }
 
     private var directSessionPairedOrigin: URL? {
