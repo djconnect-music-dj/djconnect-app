@@ -125,7 +125,7 @@ public final class DJConnectClient: Sendable {
         let originalToken = try loadedToken()
         let ownerBody = try JSONSerialization.data(withJSONObject: ["contract_version": 1,
             "identity": ["device_id": identity.deviceID, "client_type": identity.clientType.rawValue]])
-        try await validateSelectedDisplayInstallation(ownerBody: ownerBody, originalToken: originalToken,
+        try await validateSelectedPairedInstallation(ownerBody: ownerBody, originalToken: originalToken,
             expectedInstallationID: expectedInstallationID, pairedLocalOrigin: pairedLocalOrigin, isCurrent: isCurrent)
         var request = try authenticatedRequest(path: "/api/djconnect/v1/display/owner/context")
         request.httpMethod = "POST"
@@ -142,7 +142,22 @@ public final class DJConnectClient: Sendable {
         return context
     }
 
-    private func validateSelectedDisplayInstallation(ownerBody: Data, originalToken: String, expectedInstallationID: String,
+    /// Confirms the same paired installation at an already selected TLS origin.
+    /// The caller owns endpoint selection. The trusted route cannot redirect.
+    @MainActor public func validateNeutralTransportOrigin(expectedInstallationID: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        guard isCurrent(), !expectedInstallationID.isEmpty, [.ios, .macos].contains(identity.clientType),
+              DJConnectHybridTransport.trustedOrigin(baseURL),
+              let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
+              ["", "/"].contains(components.percentEncodedPath)
+        else { throw DJConnectError.invalidResponse }
+        let ownerBody = try JSONSerialization.data(withJSONObject: ["contract_version": 1,
+            "identity": ["device_id": identity.deviceID, "client_type": identity.clientType.rawValue]])
+        try await validateSelectedPairedInstallation(ownerBody: ownerBody, originalToken: loadedToken(),
+            expectedInstallationID: expectedInstallationID, pairedLocalOrigin: nil, isCurrent: isCurrent)
+    }
+
+    private func validateSelectedPairedInstallation(ownerBody: Data, originalToken: String, expectedInstallationID: String,
                                                      pairedLocalOrigin: URL?, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         var installationRequest = try authenticatedRequest(path: "/api/djconnect/v1/transport/context")
         installationRequest.httpMethod = "POST"
@@ -349,7 +364,7 @@ public final class DJConnectClient: Sendable {
         let originalToken = try loadedToken()
         let ownerIdentity = ["device_id": identity.deviceID, "client_type": identity.clientType.rawValue]
         let ownerBody = try JSONSerialization.data(withJSONObject: ["contract_version": 1, "identity": ownerIdentity])
-        try await validateSelectedDisplayInstallation(ownerBody: ownerBody, originalToken: originalToken,
+        try await validateSelectedPairedInstallation(ownerBody: ownerBody, originalToken: originalToken,
             expectedInstallationID: expectedInstallationID, pairedLocalOrigin: nil, isCurrent: isCurrent)
         var request = try authenticatedRequest(path: Self.apiV1Path("cast/owner/launch"))
         request.httpMethod = "POST"

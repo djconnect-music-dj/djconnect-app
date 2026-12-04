@@ -1752,6 +1752,8 @@ public final class DJConnectAppModel: ObservableObject {
     private var liveActivityConsentTask: Task<Void, Never>?
     private var neutralPairedTransportTask: Task<Void, Never>?
     private var neutralPairedTransportRetryAfter: ContinuousClock.Instant?
+    private static let neutralHTTPSRouteKey = "DJConnectNeutralHTTPSRoute.v1"
+    private var neutralAcceptedHTTPSStatus: DJConnectNeutralHTTPSRoute?
     private var nextLiveActivityConsentAttempt: Date?
     struct WidgetConsentIntent: Codable, Equatable {
         let pairing: String
@@ -5543,6 +5545,7 @@ public final class DJConnectAppModel: ObservableObject {
         backendAvailable = response.backendAvailable ?? true
         authenticatedStatusOrigin = client.baseURL
         completeHomeAssistantPairing()
+        rememberNeutralHTTPSRoute(response, origin: client.baseURL)
     }
 
     private func clearPendingHomeAssistantSetup() {
@@ -10696,6 +10699,8 @@ public final class DJConnectAppModel: ObservableObject {
             guard !Task.isCancelled, epoch == sessionHistory.responseEpoch, isAppInForeground,
                   speechContext == currentDeviceSpeechContext else { return }
             _ = applyStatusEndpoints(response, expectedLocal: local, expectedRemote: remote, expectedInstall: install)
+            rememberNeutralHTTPSRoute(response, origin: client.baseURL)
+            refreshNeutralPairedTransport()
             endpointStatusRefreshContext = currentDeviceSpeechContext
         } catch {
             if recoverMissingAIStatus || (error as? DJConnectError)?.invalidatesSessionAuthority == true {
@@ -10779,6 +10784,7 @@ public final class DJConnectAppModel: ObservableObject {
         }
         registerStoredPushTokenIfPossible()
         authenticatedStatusOrigin = client.baseURL
+        rememberNeutralHTTPSRoute(response, origin: client.baseURL)
         markHomeAssistantReachable(backendAvailableAfterResponse: hasPlaybackSnapshot ? true : (response.backendAvailable ?? true))
         refreshAutomaticSurfaceDiscovery()
         refreshNeutralPairedTransport()
@@ -13173,6 +13179,32 @@ public final class DJConnectAppModel: ObservableObject {
 
     /// Reconcile from a fresh authenticated Core status, independently of
     /// any particular Session, surface, notification or device setting.
+    private func rememberNeutralHTTPSRoute(_ response: DJConnectEnvelope<DJConnectPlayback>, origin: URL) {
+        guard response.success, response.error == nil,
+              let installation = defaults.string(forKey: haInstallIDKey), response.haInstallID == installation,
+              let pairing = nativePushConsentPairing else { return }
+        guard let verified = DJConnectNeutralHTTPSRoute.origin(origin) else {
+            neutralAcceptedHTTPSStatus = nil
+            return
+        }
+        let route = DJConnectNeutralHTTPSRoute(pairing: pairing, verifiedOrigin: verified)
+        neutralAcceptedHTTPSStatus = route
+        guard let remote = Self.normalizedHomeAssistantURL(from: haRemoteURL),
+              DJConnectNeutralHTTPSRoute.origin(remote) == verified else { return }
+        guard defaults.data(forKey: Self.neutralHTTPSRouteKey)
+            .flatMap({ try? JSONDecoder().decode(DJConnectNeutralHTTPSRoute.self, from: $0) }) != route,
+              let bytes = try? JSONEncoder().encode(route) else { return }
+        defaults.set(bytes, forKey: Self.neutralHTTPSRouteKey)
+    }
+
+    private func neutralHTTPSOrigin(pairing: String) -> URL? {
+        let saved = defaults.data(forKey: Self.neutralHTTPSRouteKey)
+            .flatMap { try? JSONDecoder().decode(DJConnectNeutralHTTPSRoute.self, from: $0) }
+        let active = neutralAcceptedHTTPSStatus?.pairing == pairing ? neutralAcceptedHTTPSStatus?.verifiedOrigin : nil
+        return DJConnectNeutralHTTPSRoute.select(activeStatusOrigin: active,
+            configuredRemote: Self.normalizedHomeAssistantURL(from: haRemoteURL), saved: saved, pairing: pairing)
+    }
+
     private func refreshNeutralPairedTransport() {
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
         guard startBackgroundTasks, !monkeyTestingMode, !DJConnectLocalization.isQualificationProcess,
@@ -13180,7 +13212,7 @@ public final class DJConnectAppModel: ObservableObject {
               neutralPairedTransportTask == nil,
               let installation = defaults.string(forKey: haInstallIDKey),
               let pairing = nativePushConsentPairing,
-              let origin = authenticatedStatusOrigin, DJConnectHybridTransport.trustedOrigin(origin) else { return }
+              let origin = neutralHTTPSOrigin(pairing: pairing) else { return }
         let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
         guard client.supportsNeutralPairedTransport,
               neutralPairedTransportRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true else { return }
@@ -13189,12 +13221,13 @@ public final class DJConnectAppModel: ObservableObject {
             guard let self else { return false }
             return self.isAppInForeground && !self.isDemoMode && !self.isPresentingLiveGuest &&
                 self.pairingStatus == .paired && self.pairingTaskGeneration == pairingAttempt &&
-                self.authenticatedStatusOrigin == origin && self.nativePushConsentPairing == pairing
+                self.nativePushConsentPairing == pairing && self.neutralHTTPSOrigin(pairing: pairing) == origin
         }
         neutralPairedTransportRetryAfter = ContinuousClock.now.advanced(by: .seconds(120))
         neutralPairedTransportTask = Task { [weak self] in
             defer { self?.neutralPairedTransportTask = nil }
             do {
+                try await client.validateNeutralTransportOrigin(expectedInstallationID: installation, isCurrent: current)
                 try await client.enrollNeutralPairedTransport(expectedInstallation: installation, installationProof: { [weak self] environment in
                     guard let self, current(), let issuer = self.trustedPairingIssuerBaseURL,
                           let pairedSession = self.defaults.string(forKey: self.pairingSessionIDKey),
@@ -20034,6 +20067,8 @@ public final class DJConnectAppModel: ObservableObject {
         defaults.removeObject(forKey: haLocalURLKey)
         defaults.removeObject(forKey: haRemoteURLKey)
         defaults.removeObject(forKey: haConnectionModeKey)
+        defaults.removeObject(forKey: Self.neutralHTTPSRouteKey)
+        neutralAcceptedHTTPSStatus = nil
         defaults.removeObject(forKey: "DJConnectHAActiveURL")
         assistPipelineID = ""
         defaults.removeObject(forKey: assistPipelineIDKey)
@@ -21471,5 +21506,28 @@ private final class DJConnectDiagnosticLogWriter: @unchecked Sendable {
         } catch {
             logger.warning("Persistent diagnostic log write failed: \(error.localizedDescription, privacy: .public)")
         }
+    }
+}
+
+/// The remote address advertised by a status response is not a trusted TLS pin.
+struct DJConnectNeutralHTTPSRoute: Codable, Equatable {
+    let pairing: String
+    let verifiedOrigin: URL
+
+    static func origin(_ url: URL) -> URL? {
+        guard DJConnectHybridTransport.trustedOrigin(url),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              ["", "/"].contains(parts.percentEncodedPath) else { return nil }
+        parts.percentEncodedPath = ""
+        parts.host = parts.host?.lowercased()
+        if parts.port == 443 { parts.port = nil }
+        return parts.url
+    }
+
+    static func select(activeStatusOrigin: URL?, configuredRemote: URL?, saved: Self?, pairing: String) -> URL? {
+        if let active = activeStatusOrigin.flatMap(origin) { return active }
+        guard let saved, saved.pairing == pairing, let verified = origin(saved.verifiedOrigin),
+              configuredRemote.flatMap(origin) == verified else { return nil }
+        return verified
     }
 }
