@@ -115,7 +115,10 @@ import Testing
                     if unavailable { throw DJConnectError.invalidResponse }
                     current = false
                     return try parse(challenge: challenge, original: original, now: now)
-                }, claim: { calls.append("claim") }, generate: {
+                }, claim: { admitted in
+                    #expect(admitted.operationID == operation)
+                    calls.append("claim")
+                }, generate: {
                     calls.append("generate")
                     return Data(repeating: 3, count: 32).base64EncodedString()
                 }, attest: { _, _ in
@@ -135,7 +138,10 @@ import Testing
         try await NeutralPairedTransportOperation.run(challenge: {
             calls.append("challenge")
             return try parse(challenge: challenge, original: original, now: now)
-        }, claim: { calls.append("claim") }, generate: {
+        }, claim: { admitted in
+            #expect(admitted.operationID == operation)
+            calls.append("claim")
+        }, generate: {
             calls.append("generate")
             return key
         }, attest: { supplied, hash in

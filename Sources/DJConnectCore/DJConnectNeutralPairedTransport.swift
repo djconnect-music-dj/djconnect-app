@@ -126,7 +126,7 @@ enum NeutralPairedTransportBootstrapReply: Equatable {
 @MainActor enum NeutralPairedTransportOperation {
     static func run(
         challenge: () async throws -> NeutralPairedTransportChallenge,
-        claim: () throws -> Void,
+        claim: (NeutralPairedTransportChallenge) throws -> Void,
         generate: () async throws -> String,
         attest: (String, Data) async throws -> Data,
         register: (NeutralPairedTransportChallenge, String, Data) async throws -> Void,
@@ -138,7 +138,7 @@ enum NeutralPairedTransportBootstrapReply: Equatable {
         }
         let original = try await challenge()
         try check(original)
-        try claim()
+        try claim(original)
         try check(original)
         let key = try await generate()
         try check(original)
@@ -188,9 +188,18 @@ private struct NeutralPairedTransportJournal {
         }
     }
 
-    func claim() throws {
+    func claim(original: Data) throws {
         try withRoot { root in
             guard mkdirat(root, name, 0o700) == 0, fsync(root) == 0 else { throw DJConnectError.invalidResponse }
+            let folder = openat(root, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard folder >= 0 else { throw DJConnectError.invalidResponse }
+            defer { close(folder) }
+            let file = directory.appendingPathComponent("original.json")
+            try original.write(to: file, options: [.atomic, .completeFileProtection])
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.synchronize()
+            guard fsync(folder) == 0 else { throw DJConnectError.invalidResponse }
         }
     }
 
@@ -203,7 +212,10 @@ private struct NeutralPairedTransportJournal {
     func pending() throws -> Pending {
         let raw = try Data(contentsOf: directory.appendingPathComponent("registration.json"))
         guard raw.count <= 20_000 else { throw DJConnectError.invalidResponse }
-        return try JSONDecoder().decode(Pending.self, from: raw)
+        let pending = try JSONDecoder().decode(Pending.self, from: raw)
+        let original = try Data(contentsOf: directory.appendingPathComponent("original.json"))
+        guard pending.original == original else { throw DJConnectError.invalidResponse }
+        return pending
     }
 
     func stage(_ value: Pending) throws {
@@ -350,8 +362,8 @@ public extension DJConnectClient {
                                                          "apns_environment": .string(environment)]).canonicalData()
             let response = try await exchange("challenge", payload: payload)
             return try readChallenge(response.data, started: challengeSent)
-        }, claim: {
-            try journal.claim()
+        }, claim: { challenge in
+            try journal.claim(original: challenge.reply)
         }, generate: {
             try await DCAppAttestService.shared.generateKey()
         }, attest: { key, hash in
