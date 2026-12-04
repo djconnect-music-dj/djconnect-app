@@ -13,6 +13,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 sign_bundle() {
   local bundle="$1" profile="$2" requested="$3" expected_id="$4" identifier
+  local attest_key=com.apple.developer.devicecheck.appattest-environment claim
   identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")"
   test "$identifier" = "$expected_id"
   security cms -D -i "$profile" > "$scratch/profile.plist"
@@ -24,6 +25,13 @@ sign_bundle() {
     --entitlements "$scratch/entitlements.plist" --generate-entitlement-der "$bundle"
   /usr/bin/codesign -d --entitlements - --xml "$bundle" > "$scratch/signed.plist"
   test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.aps-environment' "$scratch/signed.plist")" = development
+  if claim="$(/usr/libexec/PlistBuddy -c "Print :$attest_key" "$scratch/entitlements.plist" 2>/dev/null)"; then
+    test "$claim" = development
+    test "$(/usr/libexec/PlistBuddy -c "Print :$attest_key" "$scratch/signed.plist")" = "$claim"
+  elif /usr/libexec/PlistBuddy -c "Print :$attest_key" "$scratch/signed.plist" >/dev/null 2>&1; then
+    echo "Signed Mac component claimed unapproved App Attest." >&2
+    return 1
+  fi
 }
 
 widget_identifier=dev.djconnect.mac.track-insight-widget

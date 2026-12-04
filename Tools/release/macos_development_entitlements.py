@@ -7,6 +7,10 @@ import re
 import sys
 
 
+MAC_APP_ID = "dev.djconnect.mac"
+APP_ATTEST = "com.apple.developer.devicecheck.appattest-environment"
+
+
 def signing_entitlements(profile, requested, bundle_id, identity, devices, now):
     granted = profile["Entitlements"]
     team = granted["com.apple.developer.team-identifier"]
@@ -32,8 +36,18 @@ def signing_entitlements(profile, requested, bundle_id, identity, devices, now):
     group = "com.apple.security.application-groups"
     if not set(requested.get(group, [])) <= set(granted.get(group, [])):
         raise ValueError("App groups are not granted by the provisioning profile")
-    return {**requested, key: requested_environment, "com.apple.application-identifier": identifier,
-            "com.apple.developer.team-identifier": team}
+    if APP_ATTEST in requested:
+        raise ValueError("App Attest must be derived from the exact Mac host profile")
+    signed = {**requested, key: requested_environment, "com.apple.application-identifier": identifier,
+              "com.apple.developer.team-identifier": team}
+    app_attest = granted.get(APP_ATTEST)
+    if bundle_id == MAC_APP_ID and (
+        app_attest == "development" or
+        isinstance(app_attest, list) and "development" in app_attest
+        and all(value in ("development", "production") for value in app_attest)
+    ):
+        signed[APP_ATTEST] = "development"
+    return signed
 
 
 if __name__ == "__main__":
