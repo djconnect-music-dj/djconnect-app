@@ -59,6 +59,24 @@ class PrivateAppleArtifactTests(unittest.TestCase):
             with self.subTest(device=device), self.assertRaisesRegex(ValueError, "requested device"):
                 verified_asset(**(fixture | {"device": wrong_target}))
 
+    def test_signing_only_binding_cannot_authorize_installation(self):
+        for device, other in (("ipad-mini", "ipad"), ("macmini", "macbook")):
+            with self.subTest(device=device):
+                fixture = self.fixture(device)
+                signing = fixture | {"operation": "signed_host_receipt_only"}
+                with self.assertRaisesRegex(ValueError, "signing evidence"):
+                    verified_asset(**signing)
+                constraints = fixture["manifest"]["deployment_constraints"] = {"signing_receipt_only": [other]}
+                with self.assertRaisesRegex(ValueError, "signing evidence"):
+                    verified_asset(**signing)
+                constraints["signing_receipt_only"] = [device]
+                with self.assertRaisesRegex(ValueError, "installing"):
+                    verified_asset(**fixture)
+                self.assertEqual(verified_asset(**signing), 456)
+                constraints["dispatch_now"] = [device]
+                fixture["archive"].seek(0)
+                self.assertEqual(verified_asset(**fixture), 456)
+
     def test_standalone_iphone_requires_exact_manifest_and_watch_scope(self):
         for manifest_id in (
             "release-apple-internal-4.1.0-40546-iphone-only",

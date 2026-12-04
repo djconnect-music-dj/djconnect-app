@@ -16,7 +16,8 @@ APPROVED_STATES = {
 WATCH_REQUIREMENTS = {"macbook": "disabled", "macmini": "disabled", "iphone": "required", "ipad": None, "ipad-mini": None}
 
 
-def verify_binding(manifest, *, manifest_id, source_sha, source_repository, device, repository_id, asset_id, checksum):
+def verify_binding(manifest, *, manifest_id, source_sha, source_repository, device, repository_id, asset_id,
+                   checksum, operation="deploy"):
     if (not manifest_id or manifest.get("manifest_id") != manifest_id
             or manifest.get("status") not in APPROVED_STATES
             or manifest.get("approval", {}).get("state") != "APPROVED"
@@ -36,6 +37,16 @@ def verify_binding(manifest, *, manifest_id, source_sha, source_repository, devi
     matches = [entry for entry in bindings if entry.get("target_device") == device]
     if device not in WATCH_REQUIREMENTS or len(matches) != 1:
         raise ValueError("Expected one binding for the requested device")
+    constraints = manifest.get("deployment_constraints", {})
+    if not isinstance(constraints, dict):
+        raise ValueError("Invalid Apple operation scope")
+    if operation == "signed_host_receipt_only":
+        if constraints.get("signing_receipt_only") != [device]:
+            raise ValueError("Manifest does not approve signing evidence for the requested device")
+    elif operation != "deploy" or (
+        "signing_receipt_only" in constraints and constraints.get("dispatch_now") != [device]
+    ):
+        raise ValueError("Manifest does not approve installing on the requested device")
     binding = matches[0]
     watch_requirement = WATCH_REQUIREMENTS[device]
     if device == "iphone" and manifest_id in {
@@ -48,7 +59,7 @@ def verify_binding(manifest, *, manifest_id, source_sha, source_repository, devi
         "release-apple-internal-4.1.2-40570-iphone-only",
         "release-apple-internal-4.1.4-40572-iphone-only",
     }:
-        if manifest.get("deployment_constraints", {}).get("iphone_only_route") != "APPROVED":
+        if constraints.get("iphone_only_route") != "APPROVED":
             raise ValueError("Standalone iPhone deployment is not approved")
         watch_requirement = "disabled"
     if (binding.get("signing") != "local_developer_provisioning_required"
@@ -102,7 +113,8 @@ def download(manifest_path, device):
     checksum = os.environ["ARTIFACT_SHA256"]
     verify_binding(manifest, manifest_id=os.environ["MANIFEST_ID"],
                    source_sha=os.environ["CANDIDATE_SHA"], source_repository=source_repository, device=device,
-                   repository_id=repository_id, asset_id=asset_id, checksum=checksum)
+                   repository_id=repository_id, asset_id=asset_id, checksum=checksum,
+                   operation=os.environ.get("DJC_APPLE_RELAY_OPERATION", "deploy"))
     env = dict(os.environ, GH_TOKEN=token, GH_PROMPT_DISABLED="1")
     repo = f"repositories/{repository_id}"
     endpoint = f"{repo}/releases/assets/{asset_id}"
