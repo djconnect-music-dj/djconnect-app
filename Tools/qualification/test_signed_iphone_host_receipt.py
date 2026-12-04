@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 import signed_iphone_host_receipt as receipt
+import signed_host_distribution as distribution
 
 METADATA = {
     "repository": receipt.REPOSITORY,
@@ -37,6 +38,90 @@ ENTITLEMENTS = {
     "aps-environment": "development",
     receipt.APP_ATTEST: "development",
 }
+
+
+class SignedHostDistributionTests(unittest.TestCase):
+    def setUp(self):
+        self.metadata = {**METADATA, "distribution": "testflight"}
+        self.info = {
+            **INFO,
+            "CFBundleVersion": "90210",
+            "DJConnectInternalAPNSEnvironment": "production",
+            "UIDeviceFamily": [1, 2],
+            "NSSupportsLiveActivities": True,
+        }
+        self.entitlements = {
+            "application-identifier": f"{distribution.TEAM_ID}.{receipt.BUNDLE_ID}",
+            "com.apple.developer.team-identifier": distribution.TEAM_ID,
+            "aps-environment": "production",
+            receipt.APP_ATTEST: "production",
+            "get-task-allow": False,
+        }
+
+    def build(self, *, metadata=None, info=None, entitlements=None):
+        return distribution.build_receipt(
+            metadata or self.metadata, info or self.info,
+            entitlements or self.entitlements, "4" * 64, "6" * 64,
+        )
+
+    def test_testflight_future_build_has_exact_redacted_evidence(self):
+        document = self.build()
+        payload = document["payload"]
+        self.assertEqual(payload, {
+            "schema_version": 1,
+            "kind": "ordinary_host_wake_signed_distribution_v1",
+            "repository": receipt.REPOSITORY,
+            "candidate_sha": "1" * 40,
+            "relay_source_sha": "2" * 40,
+            "run_id": "18181",
+            "run_attempt": "2",
+            "distribution": "testflight",
+            "signed_bundle_id": receipt.BUNDLE_ID,
+            "signed_team_id": distribution.TEAM_ID,
+            "signed_bundle_build": "90210",
+            "signed_artifact_digest_format": distribution.IPA_FORMAT,
+            "signed_artifact_sha256": "4" * 64,
+            "signed_executable_sha256": "6" * 64,
+            "aps_environment_entitlement": "production",
+            "app_attest_environment_entitlement": "production",
+            "device_families": [1, 2],
+        })
+        self.assertEqual(
+            document["signed_environment_receipt_sha256"],
+            hashlib.sha256(receipt.canonical(payload)).hexdigest(),
+        )
+        self.assertNotIn("synthetic-physical-serial", json.dumps(document))
+        self.assertNotIn(METADATA["manifest_id"], json.dumps(document))
+
+    def test_development_uses_separately_proven_sandbox_entitlements(self):
+        document = self.build(
+            metadata={**self.metadata, "distribution": "development"},
+            info={**self.info, "DJConnectInternalAPNSEnvironment": "development",
+                  "UIDeviceFamily": [2]},
+            entitlements={**self.entitlements, "aps-environment": "development",
+                          receipt.APP_ATTEST: "development", "get-task-allow": True},
+        )
+        self.assertEqual(document["payload"]["signed_artifact_digest_format"], receipt.TREE_FORMAT)
+        self.assertEqual(document["payload"]["device_families"], [2])
+
+    def test_rejects_cross_environment_target_team_and_invalid_families(self):
+        invalid_cases = (
+            {"metadata": {**self.metadata, "relay_source_sha": "0"}},
+            {"metadata": {**self.metadata, "distribution": "development"}},
+            {"info": {**self.info, "CFBundleIdentifier": "dev.djconnect.mac"}},
+            {"info": {**self.info, "UIDeviceFamily": [True, 2]}},
+            {"info": {**self.info, "UIDeviceFamily": [1, 1]}},
+            {"info": {**self.info, "NSSupportsLiveActivities": False}},
+            {"entitlements": {**self.entitlements, receipt.APP_ATTEST: ["production"]}},
+            {"entitlements": {**self.entitlements, receipt.APP_ATTEST: "development"}},
+            {"entitlements": {**self.entitlements, "aps-environment": "development"}},
+            {"entitlements": {**self.entitlements, "get-task-allow": True}},
+            {"entitlements": {**self.entitlements, "com.apple.developer.team-identifier": "OTHERTEAM1"}},
+            {"entitlements": {**self.entitlements, "application-identifier": f"OTHERTEAM1.{receipt.BUNDLE_ID}"}},
+        )
+        for values in invalid_cases:
+            with self.subTest(values=values), self.assertRaises(receipt.InvalidReceipt):
+                self.build(**values)
 
 
 class SignedIPhoneHostReceiptTests(unittest.TestCase):
@@ -190,6 +275,24 @@ class SignedIPhoneHostReceiptTests(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     receipt.read_signed_host(app)
                 run.assert_called_once()
+
+    def test_distribution_verification_passes_a_literal_apple_signing_requirement(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary)
+            (app / "Info.plist").write_bytes(plistlib.dumps(INFO))
+            completed = subprocess.CompletedProcess(
+                [], 0, stdout=plistlib.dumps(ENTITLEMENTS)
+            )
+            requirement = f'anchor apple generic and certificate leaf[subject.OU] = "{distribution.TEAM_ID}"'
+            with patch.object(
+                receipt.subprocess, "run", side_effect=[completed, completed]
+            ) as run:
+                receipt.read_signed_host(app, signing_requirement=requirement)
+                self.assertEqual(
+                    run.call_args_list[0].args[0],
+                    ["/usr/bin/codesign", "--verify", "--deep", "--strict",
+                     "-R", f"={requirement}", app],
+                )
 
     def test_launch_pins_are_the_separately_bounded_signed_files(self):
         with tempfile.TemporaryDirectory() as temporary:

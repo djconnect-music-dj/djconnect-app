@@ -18,6 +18,13 @@ TARGETS = {
 }
 
 
+def allows_production_app_attest(entitlements):
+    environment = entitlements.get("com.apple.developer.devicecheck.appattest-environment")
+    return environment == "production" or (
+        isinstance(environment, list) and "production" in environment
+    )
+
+
 def main():
     team = os.environ["APPLE_TEAM_ID"]
     runner = Path(os.environ["RUNNER_TEMP"])
@@ -39,6 +46,10 @@ def main():
                 or entitlements.get("com.apple.developer.team-identifier") != team
                 or entitlements.get("aps-environment") != "production"
                 or entitlements.get("get-task-allow") is not False
+                or (
+                    target == "IOS"
+                    and not allows_production_app_attest(entitlements)
+                )
                 or profile.get("ProvisionedDevices")
                 or profile.get("ProvisionsAllDevices")
                 or profile["ExpirationDate"].replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc)

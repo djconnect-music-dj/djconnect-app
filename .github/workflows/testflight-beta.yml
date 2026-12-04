@@ -29,6 +29,8 @@ jobs:
 
   testflight-beta:
     name: Build and upload iOS beta to TestFlight
+    needs: software-assurance-governance
+    if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, internal-release, qualification, apple, macmini-build]
     environment: testflight-beta
     timeout-minutes: 60
@@ -46,11 +48,15 @@ jobs:
 
       - name: Validate explicit release intent
         shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+          CONFIRM_UPLOAD: ${{ inputs.confirm_upload }}
         run: |
           set -euo pipefail
-          version="${{ github.event.inputs.version }}"
-          tag="${{ github.event.inputs.tag }}"
-          confirm_upload="${{ github.event.inputs.confirm_upload }}"
+          version="$REQUESTED_VERSION"
+          tag="$REQUESTED_TAG"
+          confirm_upload="$CONFIRM_UPLOAD"
 
           if [[ "$confirm_upload" != "UPLOAD_TESTFLIGHT" ]]; then
             echo "Refusing TestFlight upload: confirm_upload must be exactly UPLOAD_TESTFLIGHT." >&2
@@ -65,8 +71,10 @@ jobs:
             exit 64
           fi
           git fetch --tags --force
-          git rev-parse --verify "refs/tags/$tag" >/dev/null
-          git checkout --detach "$tag"
+          candidate_sha="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+          git merge-base --is-ancestor "$candidate_sha" "$GITHUB_SHA"
+          git checkout --detach "$candidate_sha"
+          printf 'CANDIDATE_SHA=%s\n' "$candidate_sha" >> "$GITHUB_ENV"
 
           project_version="$(
             awk -F'"' '/MARKETING_VERSION:/ { print $2; exit }' project.yml
@@ -223,6 +231,13 @@ jobs:
             echo "TestFlight requires production APNs entitlements on the app and widget." >&2
             exit 1
           fi
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          distribution_receipt=".testflight/host-wake-signed-distribution-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          for tool in signed_iphone_host_receipt.py signed_host_distribution.py; do
+            git show "$GITHUB_SHA:Tools/release/$tool" > "$qualification_dir/$tool"
+          done
+          python3 "$qualification_dir/signed_host_distribution.py" "${apps[0]}" "$distribution_receipt" \
+            --distribution testflight --ipa-sha256 "$ipa_sha256"
           test "$ipa_sha256" = "$(shasum -a 256 "$ipa_path" | cut -d ' ' -f 1)"
           mv "$qualification_dir/qualified.json" .testflight/widget-push-evidence.json
           xcrun altool --upload-app \
@@ -230,6 +245,13 @@ jobs:
             --file "$ipa_path" \
             --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
             --apiIssuer "$APP_STORE_CONNECT_API_ISSUER_ID"
+
+      - name: Publish protected TestFlight signing evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-wake-signed-distribution
+          path: .testflight/host-wake-signed-distribution-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
 
       - name: Upload archive artifacts
         if: always()

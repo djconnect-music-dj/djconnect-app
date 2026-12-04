@@ -93,19 +93,23 @@ def signed_tree_sha256(app):
     return digest.hexdigest()
 
 
-def signed_launch_pins(app, info):
-    """Read the same two bounded regular files checked by Apple ActualHost."""
+def bounded_file_sha256(path, maximum):
+    st = path.lstat()
+    require(stat.S_ISREG(st.st_mode) and 0 < st.st_size <= maximum)
+    return file_entry(path, st)["sha256"]
+
+
+def signed_executable_sha256(app, info):
     executable = info.get("CFBundleExecutable")
     require(valid(r"[A-Za-z0-9_-]+", executable))
+    return bounded_file_sha256(app / executable, 134_217_728)
 
-    def digest(path, maximum):
-        st = path.lstat()
-        require(stat.S_ISREG(st.st_mode) and 0 < st.st_size <= maximum)
-        return file_entry(path, st)["sha256"]
 
+def signed_launch_pins(app, info):
+    """Read the same two bounded regular files checked by Apple ActualHost."""
     return (
-        digest(app / "embedded.mobileprovision", 1_048_576),
-        digest(app / executable, 134_217_728),
+        bounded_file_sha256(app / "embedded.mobileprovision", 1_048_576),
+        signed_executable_sha256(app, info),
     )
 
 
@@ -194,9 +198,12 @@ def build_receipt(
     }
 
 
-def read_signed_host(app):
+def read_signed_host(app, *, signing_requirement=None):
+    command = ["/usr/bin/codesign", "--verify", "--deep", "--strict"]
+    if signing_requirement:
+        command.extend(("-R", f"={signing_requirement}"))
     subprocess.run(
-        ["/usr/bin/codesign", "--verify", "--deep", "--strict", app],
+        [*command, app],
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
