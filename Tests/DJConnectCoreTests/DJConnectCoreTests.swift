@@ -15773,6 +15773,24 @@ func demoEntryClearsPriorSessionFailureAfterOptionalRePairing(rePair: Bool) asyn
 }
 
 @MainActor
+@Test(.isolatedClientResources)
+func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
+    let name = "visible-push-reset-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(true, forKey: "DJConnectAskDJNotificationsEnabled")
+    defaults.set(true, forKey: "DJConnectMomentNotificationsEnabled")
+    let model = DJConnectAppModel(defaults: defaults,
+        tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-fixture-token"), startBackgroundTasks: false)
+    model.pairingStatus = .paired
+    #expect(model.momentNotificationsEnabled)
+    model.resetPairing()
+    #expect(!model.momentNotificationsEnabled)
+    #expect(!defaults.bool(forKey: "DJConnectAskDJNotificationsEnabled"))
+    #expect(!defaults.bool(forKey: "DJConnectMomentNotificationsEnabled"))
+}
+
+@MainActor
 @Test(.isolatedClientResources) func momentNotificationsWaitForTheAppPermissionExplanation() throws {
     let suiteName = "MomentNotificationPermission-" + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suiteName))

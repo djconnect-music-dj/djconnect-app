@@ -34,3 +34,50 @@ import DJConnectUI
         }
     }
 }
+
+@Test(.isolatedClientResources)
+func watchVisiblePushChoiceDoesNotFollowAReplacementPairing() throws {
+    let name = "watch-visible-push-test-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    var original = DJConnectWatchVisiblePushChoice(scope: "pair-a")
+    original.choose(askDJ: true, moments: true)
+    original.save(in: defaults)
+    #expect(DJConnectWatchVisiblePushChoice.load(from: defaults, scope: "pair-a") == original)
+    let replacement = DJConnectWatchVisiblePushChoice.load(from: defaults, scope: "pair-b")
+    #expect(!replacement.askDJ && !replacement.moments)
+    DJConnectWatchVisiblePushChoice.clear(in: defaults)
+    #expect(!DJConnectWatchVisiblePushChoice.load(from: defaults, scope: "pair-a").askDJ)
+}
+
+@Test(.isolatedClientResources)
+func watchVisiblePushRequiresExplicitScopedReplacementAndPositiveRegistration() {
+    var choice = DJConnectWatchVisiblePushChoice(scope: "pair-a")
+    choice.choose(askDJ: true, moments: true)
+    let missingConfirmation = choice.confirmRegistration(nil, id: "registration-a")
+    #expect(!missingConfirmation)
+    let initialConfirmation = choice.confirmRegistration(true, id: "registration-a")
+    #expect(initialConfirmation)
+    let foreignRevocation = choice.observeRevocation(id: "other-recipient", categories: ["ask_dj"])
+    #expect(!foreignRevocation)
+    let widgetRevocation = choice.observeRevocation(id: "registration-a", categories: ["widgetkit"])
+    #expect(!widgetRevocation)
+    let askDJRevocation = choice.observeRevocation(id: "registration-a", categories: ["ask_dj"])
+    #expect(askDJRevocation)
+    #expect(!choice.askDJ && choice.moments)
+    #expect(!choice.allowsRegistration)
+    let unexpectedReplacement = choice.confirmRegistration(true, id: "registration-b")
+    #expect(!unexpectedReplacement)
+
+    choice.choose(askDJ: true, moments: true)
+    #expect(choice.replacingRevokedID == "registration-a")
+    let replacementWithoutID = choice.confirmRegistration(true, id: nil)
+    #expect(!replacementWithoutID)
+    let oldRegistration = choice.confirmRegistration(true, id: "registration-a")
+    #expect(!oldRegistration)
+    let replacement = choice.confirmRegistration(true, id: "registration-b")
+    #expect(replacement)
+    #expect(choice.replacingRevokedID == nil)
+    let lateRevocation = choice.observeRevocation(id: "registration-a", categories: ["ask_dj"])
+    #expect(!lateRevocation)
+}
