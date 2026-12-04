@@ -298,7 +298,7 @@ extension SurfacePushHTTPTests {
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         let registration: [String: Any] = ["registration_id": "watch-reg", "generation": "reg-generation",
             "revision": 1, "state": "registered", "expires_at_ms": nowMS + 60_000,
-            "token_role": "widget", "platform": "watchos", "cache_policy": "private,no-store"]
+            "token_role": "widget", "platform": "watchos", "cache_policy": "private,no-store", "last_error": NSNull()]
         let credential = "djcsurface_" + String(repeating: "A", count: 43)
         let read: [String: Any] = ["registration_id": "watch-reg", "credential": credential,
             "expires_at_ms": nowMS + 60_000, "scope": "exact_original_surface_read_only", "cache_policy": "private,no-store"]
@@ -336,6 +336,52 @@ extension SurfacePushHTTPTests {
                     originalDeadline: deadline, isCurrent: { true })
             }
         }
+
+        // A later response cannot replay a still-valid frame from before an
+        // earlier successful read, or renew the same observation's deadline.
+        var newer = frame
+        newer["observed_at"] = date.string(from: now.addingTimeInterval(-1))
+        newer["delivery_sequence"] = 4
+        newer["mood"] = ["value": "energy", "revision": 2]
+        var acceptedResponse = response
+        acceptedResponse["passive_session"] = newer
+        SurfacePushHTTPWire.setup(try JSONSerialization.data(withJSONObject: acceptedResponse))
+        let accepted = try await wire.watchWidgetRead(token, original: original, grant: grant,
+            originalDeadline: deadline, isCurrent: { true })
+        let floor = try DJConnectWatchWidgetReadFloor(grant: grant).advancing(to: accepted.projection)
+        for rewound: [String: Any] in [
+            ["delivery_sequence": 3], ["observed_at": frame["observed_at"]!],
+            ["mood": ["value": "chill", "revision": 1]],
+            ["expires_at": date.string(from: now.addingTimeInterval(31))],
+        ] {
+            var rejectedResponse = response
+            rejectedResponse["passive_session"] = newer.merging(rewound) { _, next in next }
+            SurfacePushHTTPWire.setup(try JSONSerialization.data(withJSONObject: rejectedResponse))
+            await #expect(throws: DJConnectError.invalidResponse) {
+                _ = try await wire.watchWidgetRead(token, original: original, grant: grant,
+                    originalDeadline: deadline, floor: floor, isCurrent: { true })
+            }
+        }
+
+        var extraRegistration = registration
+        extraRegistration["session_id"] = "unverified-coordinate"
+        for extra in [["profile": "unrecognized"], ["registration": extraRegistration]] as [[String: Any]] {
+            let extended = response.merging(extra) { _, next in next }
+            SurfacePushHTTPWire.setup(try JSONSerialization.data(withJSONObject: extended))
+            await #expect(throws: DJConnectError.invalidResponse) {
+                _ = try await wire.watchWidgetRead(token, original: original, grant: grant,
+                    originalDeadline: deadline, isCurrent: { true })
+            }
+        }
+        let otherGrant = try JSONDecoder().decode(DJConnectWatchWidgetResponse.self,
+            from: JSONSerialization.data(withJSONObject:
+                ["success": true, "contract_version": 1, "grant_id": "unrelated-grant", "passive_session": newer]))
+        SurfacePushHTTPWire.setup(try JSONSerialization.data(withJSONObject: acceptedResponse))
+        await #expect(throws: DJConnectError.invalidResponse) {
+            _ = try await wire.watchWidgetRead(token, original: original, grant: otherGrant,
+                originalDeadline: deadline, floor: floor, isCurrent: { true })
+        }
+        #expect(SurfacePushHTTPWire.captured.isEmpty)
     }
 
     @Test(.isolatedClientResources) func backgroundReadCannotDispatchAfterWithdrawalOrOriginalExpiry() async throws {

@@ -123,6 +123,63 @@ public struct DJConnectSurfacePushStatus: Decodable, Sendable {
     }
 }
 
+/// Comparison state for one retained Watch grant. It contains no credentials
+/// and can never establish registration, consent or a local clock deadline.
+struct DJConnectWatchWidgetReadFloor: Sendable {
+    private let grantID: String
+    private let session: String
+    private let binding: String
+    private let generation: String
+    private var sequence: Int
+    private var moodRevision: Int
+    private var observedAt: Date
+    private var expiresAt: Date
+    private var asOf: Date
+
+    init(grant: DJConnectWatchWidgetResponse) throws {
+        let frame = grant.passive_session
+        guard grant.validates(sessionID: frame.session_id),
+              let observed = DJConnectHistoryEntry.date(frame.observed_at),
+              let expiry = DJConnectHistoryEntry.date(frame.expires_at),
+              let asOf = DJConnectHistoryEntry.date(frame.as_of) else { throw DJConnectError.invalidResponse }
+        grantID = grant.grant_id
+        session = frame.session_id
+        binding = frame.binding_id
+        generation = frame.generation
+        sequence = frame.delivery_sequence
+        moodRevision = frame.mood.revision
+        observedAt = observed
+        expiresAt = expiry
+        self.asOf = asOf
+    }
+
+    func matches(_ grant: DJConnectWatchWidgetResponse) -> Bool {
+        grant.validates(sessionID: session) && grant.grant_id == grantID
+            && matches(grant.passive_session)
+    }
+
+    func advancing(to frame: DJConnectWatchWidgetProjection) throws -> Self {
+        guard matches(frame), frame.delivery_sequence >= sequence, frame.mood.revision >= moodRevision,
+              let observed = DJConnectHistoryEntry.date(frame.observed_at), observed >= observedAt,
+              let expiry = DJConnectHistoryEntry.date(frame.expires_at),
+              observed > observedAt || expiry <= expiresAt,
+              let receivedAsOf = DJConnectHistoryEntry.date(frame.as_of), receivedAsOf >= asOf else {
+            throw DJConnectError.invalidResponse
+        }
+        var result = self
+        result.sequence = frame.delivery_sequence
+        result.moodRevision = frame.mood.revision
+        result.observedAt = observed
+        result.expiresAt = expiry
+        result.asOf = receivedAsOf
+        return result
+    }
+
+    private func matches(_ frame: DJConnectWatchWidgetProjection) -> Bool {
+        frame.session_id == session && frame.binding_id == binding && frame.generation == generation
+    }
+}
+
 private struct DJConnectWatchWidgetBackgroundRead: Decodable {
     let success: Bool
     let contract_version: Int
@@ -130,6 +187,23 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
     let passive_session: DJConnectWatchWidgetProjection
     let artwork_b64: String?
     let cache_policy: String
+
+    static func decode(_ data: Data) throws -> Self {
+        let required: Set<String> = ["registration_id", "generation", "revision", "state",
+            "expires_at_ms", "token_role", "platform", "cache_policy"]
+        guard let fields = try DirectRichWireJSON.parse(data, maximumBytes: 65_536).object,
+              Set(fields.keys) == ["success", "contract_version", "registration", "passive_session",
+                                  "artwork_b64", "cache_policy"],
+              let registration = fields["registration"]?.object,
+              required.isSubset(of: Set(registration.keys)),
+              registration.keys.allSatisfy({ required.contains($0) || $0 == "last_error" }) else {
+            throw DJConnectError.invalidResponse
+        }
+        if let error = registration["last_error"], error != .null, error.string == nil {
+            throw DJConnectError.invalidResponse
+        }
+        return try JSONDecoder().decode(Self.self, from: data)
+    }
 }
 
 /// This client owns no paired token store. Its only request authentication is
@@ -161,12 +235,12 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
 
     func watchWidgetRead(_ credential: DJConnectSurfaceBackgroundRead,
                          original: DJConnectSurfacePushReceipt, grant: DJConnectWatchWidgetResponse,
-                         originalDeadline: ContinuousClock.Instant,
+                         originalDeadline: ContinuousClock.Instant, floor: DJConnectWatchWidgetReadFloor? = nil,
                          isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectWatchWidgetCache {
-        let sessionID = grant.passive_session.session_id
+        let grantFloor = try DJConnectWatchWidgetReadFloor(grant: grant)
         guard credential.matches(original), original.coordinate.isValid, original.state == "registered",
               original.platform == "watchos", original.token_role == "widget", original.cache_policy == "private,no-store",
-              grant.validates(sessionID: sessionID), nowMS() < original.expires_at_ms,
+              floor?.matches(grant) ?? true, nowMS() < original.expires_at_ms,
               original.expires_at_ms <= 9_007_199_254_740_991, ContinuousClock.now < originalDeadline else {
             throw DJConnectError.invalidResponse
         }
@@ -174,21 +248,21 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
             credential: credential.credential, isCurrent: {
                 isCurrent() && ContinuousClock.now < originalDeadline && self.nowMS() < original.expires_at_ms
             })
-        let read = try JSONDecoder().decode(DJConnectWatchWidgetBackgroundRead.self, from: data)
+        let read = try DJConnectWatchWidgetBackgroundRead.decode(data)
         let frame = read.passive_session
         let now = Date(timeIntervalSince1970: Double(nowMS()) / 1000)
         guard read.success, read.contract_version == 1, read.cache_policy == original.cache_policy,
               read.registration.coordinate == original.coordinate, read.registration.state == original.state,
               read.registration.platform == original.platform, read.registration.token_role == original.token_role,
               read.registration.expires_at_ms == original.expires_at_ms, read.registration.cache_policy == original.cache_policy,
-              frame.session_id == sessionID, frame.binding_id == grant.passive_session.binding_id,
-              frame.generation == grant.passive_session.generation,
-              frame.delivery_sequence >= grant.passive_session.delivery_sequence, frame.isCurrent(at: now),
+              frame.isCurrent(at: now),
               let frameExpiry = DJConnectHistoryEntry.date(frame.expires_at),
               frameExpiry <= Date(timeIntervalSince1970: Double(original.expires_at_ms) / 1000),
               ContinuousClock.now.advanced(by: .seconds(frameExpiry.timeIntervalSince(now))) <= originalDeadline else {
             throw DJConnectError.invalidResponse
         }
+        _ = try grantFloor.advancing(to: frame)
+        if let floor { _ = try floor.advancing(to: frame) }
         let image: Data?
         if let encoded = read.artwork_b64 {
             guard encoded.utf8.count <= 32_000, let decoded = Data(base64Encoded: encoded),

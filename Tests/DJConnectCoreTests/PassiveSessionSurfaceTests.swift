@@ -1042,12 +1042,18 @@ private func passiveCurrentWidgetV4() throws -> DJConnectPassiveSurfaceResponse 
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let app = DJConnectWatchWidgetTimelineStore(directory: directory)
-    let extensionReader = DJConnectWatchWidgetTimelineStore(directory: directory)
+    let originalBoot = UUID()
+    let restartedBoot = UUID()
+    let app = DJConnectWatchWidgetTimelineStore(directory: directory, currentBootSession: { originalBoot })
+    let extensionReader = DJConnectWatchWidgetTimelineStore(directory: directory, currentBootSession: { originalBoot })
+    let afterRestart = DJConnectWatchWidgetTimelineStore(directory: directory, currentBootSession: { restartedBoot })
+    let noBootEvidence = DJConnectWatchWidgetTimelineStore(directory: directory, currentBootSession: { nil })
 
     #expect(try !app.withdraw())
     #expect(try app.publish(cache, at: now, uptime: 100))
     let original = try #require(extensionReader.snapshot(at: now, uptime: 100))
+    #expect(afterRestart.snapshot(at: now, uptime: 100) == nil)
+    #expect(noBootEvidence.snapshot(at: now, uptime: 100) == nil)
     #expect(try !app.publish(cache, at: now, uptime: 100))
     #expect(extensionReader.isCurrent(original, at: now, uptime: 100))
     #expect(!extensionReader.isCurrent(original, at: end, uptime: 100))
@@ -1078,6 +1084,12 @@ private func passiveCurrentWidgetV4() throws -> DJConnectPassiveSurfaceResponse 
     #expect(try app.publish(updated, at: later, uptime: 101))
     #expect(!extensionReader.containsOpenSnapshot(openBeforeReplacement))
     #expect(!extensionReader.isCurrent(successor, at: later, uptime: 101))
+
+    // Foreground-only systems without a boot identity can still use their
+    // existing pixel cache; a reader with known boot evidence rejects it.
+    #expect(try noBootEvidence.publish(updated, at: later, uptime: 101))
+    #expect(noBootEvidence.snapshot(at: later, uptime: 101)?.playback == updated)
+    #expect(extensionReader.snapshot(at: later, uptime: 101) == nil)
 }
 
 @Test func watchWidgetLocalChoiceCannotMigrateAcrossOwnerProfilePairingOrPurpose() throws {

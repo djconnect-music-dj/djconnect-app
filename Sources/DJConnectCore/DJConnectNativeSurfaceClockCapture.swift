@@ -37,7 +37,7 @@ public struct DJConnectNativeSurfaceClockCapture: Sendable {
         if mach_timebase_info(&timebase) == KERN_SUCCESS, timebase.numer > 0, timebase.denom > 0 {
             timebaseNumerator = timebase.numer; timebaseDenominator = timebase.denom
         } else { timebaseNumerator = nil; timebaseDenominator = nil }
-        bootSession = Self.readBootSession()
+        bootSession = Self.currentBootSession()
         #else
         continuousTicks = nil; timebaseNumerator = nil; timebaseDenominator = nil; bootSession = nil
         #endif
@@ -78,8 +78,8 @@ public struct DJConnectNativeSurfaceClockCapture: Sendable {
         return divisor.dividingFullWidth(product).quotient
     }
 
-    #if canImport(Darwin)
-    private static func readBootSession() -> UUID? {
+    static func currentBootSession() -> UUID? {
+        #if canImport(Darwin)
         var count = 0
         guard sysctlbyname("kern.bootsessionuuid", nil, &count, nil, 0) == 0, (2...128).contains(count) else { return nil }
         var bytes = [UInt8](repeating: 0, count: count)
@@ -89,6 +89,8 @@ public struct DJConnectNativeSurfaceClockCapture: Sendable {
         guard result == 0, count > 1, count <= bytes.count, bytes[count - 1] == 0,
               let text = String(bytes: bytes.prefix(count - 1), encoding: .utf8) else { return nil }
         return UUID(uuidString: text)
+        #else
+        return nil
+        #endif
     }
-    #endif
 }
