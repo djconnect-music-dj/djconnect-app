@@ -1100,10 +1100,12 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private func clearOwnWatchWidget() {
         watchWidgetEnrollmentTask?.cancel()
         watchWidgetEpoch = UUID(); watchWidgetScope = nil; watchWidgetGrant = nil
-        guard let defaults = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
-              defaults.object(forKey: DJConnectWatchWidgetCache.storageKey) != nil else { return }
-        defaults.removeObject(forKey: DJConnectWatchWidgetCache.storageKey)
-        WidgetCenter.shared.reloadAllTimelines()
+        guard let store = DJConnectWatchWidgetTimelineStore() else { return }
+        do {
+            if try store.withdraw() { WidgetCenter.shared.reloadAllTimelines() }
+        } catch {
+            appendDiagnosticLog("Smart Stack: local timeline withdrawal failed", level: .warning)
+        }
     }
 
     private func reconcileWatchWidgetConsent() {
@@ -1268,7 +1270,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         guard let prepared = try prepareOwnWatchWidgetCache(response, scope: scope, isCurrent: valid) else { return }
         var cache = prepared.cache
         let defaults = prepared.defaults, now = prepared.now
-        try publishWatchWidgetCache(cache, defaults: defaults, isCurrent: valid)
+        try publishWatchWidgetCache(cache, store: prepared.store, isCurrent: valid)
         await prepareOwnWatchWidgetPush(scope: scope, grant: response.grant_id, defaults: defaults, isCurrent: valid)
         guard valid() else { return }
         if cache.image == nil, let art = cache.projection.currentArtwork(at: now),
@@ -1279,7 +1281,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             guard valid(), pixels.expiresAt == end, pixels.jpeg.count <= 24_000,
                   cache.projection.currentArtwork(at: Date())?.asset_id == art.asset_id else { return }
             cache.image = pixels.jpeg
-            try publishWatchWidgetCache(cache, defaults: defaults, isCurrent: valid)
+            try publishWatchWidgetCache(cache, store: prepared.store, isCurrent: valid)
         }
     }
 
@@ -1576,28 +1578,28 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     private func prepareOwnWatchWidgetCache(_ response: DJConnectWatchWidgetResponse,
-        scope: WatchWidgetScope, isCurrent valid: () -> Bool) throws -> (cache: DJConnectWatchWidgetCache, defaults: UserDefaults, now: Date)? {
+        scope: WatchWidgetScope, isCurrent valid: () -> Bool) throws
+        -> (cache: DJConnectWatchWidgetCache, defaults: UserDefaults, store: DJConnectWatchWidgetTimelineStore, now: Date)? {
         guard valid(), response.validates(sessionID: scope.session),
               watchWidgetGrant == nil || watchWidgetGrant == response.grant_id else { return nil }
         watchWidgetGrant = response.grant_id
         let now = Date(), uptime = ProcessInfo.processInfo.systemUptime
         guard response.passive_session.isCurrent(at: now) else { clearOwnWatchWidget(); return nil }
         var cache = try DJConnectWatchWidgetCache(projection: response.passive_session, at: now, uptime: uptime)
-        guard let defaults = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) else { return nil }
-        if let old = DJConnectWatchWidgetCache.load(from: defaults, at: now) {
+        guard let defaults = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
+              let store = DJConnectWatchWidgetTimelineStore() else { return nil }
+        if let old = store.snapshot(at: now, uptime: uptime)?.playback {
             guard old.projection.generation != cache.projection.generation ||
                 old.projection.delivery_sequence <= cache.projection.delivery_sequence else { return nil }
             if old.projection == cache.projection { cache = old }
         }
-        return (cache, defaults, now)
+        return (cache, defaults, store, now)
     }
 
-    private func publishWatchWidgetCache(_ cache: DJConnectWatchWidgetCache, defaults: UserDefaults, isCurrent valid: () -> Bool) throws {
-        guard valid(), cache.isCurrent(at: Date()) else { return }
-        let bytes = try JSONEncoder().encode(cache)
-        guard bytes.count <= 40_000 else { throw DJConnectError.invalidResponse }
-        if defaults.data(forKey: DJConnectWatchWidgetCache.storageKey) != bytes {
-            defaults.set(bytes, forKey: DJConnectWatchWidgetCache.storageKey)
+    private func publishWatchWidgetCache(_ cache: DJConnectWatchWidgetCache,
+        store: DJConnectWatchWidgetTimelineStore, isCurrent valid: () -> Bool) throws {
+        guard valid() else { return }
+        if try store.publish(cache, at: Date()) {
             WidgetCenter.shared.reloadAllTimelines()
         }
     }
