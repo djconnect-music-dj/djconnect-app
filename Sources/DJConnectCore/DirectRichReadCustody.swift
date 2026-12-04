@@ -268,6 +268,23 @@ import Foundation
             consentRevision: consentRevision, consentGeneration: consentGeneration, isCurrent: current)
     }
 
+    private var ordinaryHostWakeOriginWasAttempted = false
+
+    func prepareOrdinaryHostWakeOriginProof(role: OrdinaryHostWakeWire.VerifiedRole,
+        consentGeneration: UUID, intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
+        -> OrdinaryHostWakeOriginProof {
+        guard !ordinaryHostWakeOriginWasAttempted, let parent = originalPurposeContext, parent.isActive,
+              parent.surface == DJConnectPassiveSurface.liveActivity.rawValue,
+              role.expected.consentGeneration == consentGeneration.uuidString.lowercased(),
+              authorization.fields["locked_display"] == .bool(true), intentIsCurrent() else { throw CancellationError() }
+        ordinaryHostWakeOriginWasAttempted = true
+        let current: @MainActor @Sendable () -> Bool = { parent.isActive && role.deadline.isCurrent && intentIsCurrent() }
+        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
+        let consent = try await client.readLiveActivityPushConsent(isCurrent: current)
+        guard current(), consent.enabled, consent.revision == role.expected.consentRevision else { throw CancellationError() }
+        return try await client.prepareOrdinaryHostWakeOriginProof(purpose: parent, role: role, isCurrent: current)
+    }
+
     private var ordinaryActivitySDKClaims: Set<Data> = []
 
     func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
