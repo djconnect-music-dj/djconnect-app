@@ -109,7 +109,11 @@ import Testing
             .init(token: Data(repeating: 0, count: tokenCount), hostBundleID: "example.fixture.host", installationID: "fixture-installation",
                 platform: platform, environment: environment, nativeKeyID: key)
         }
-        #expect(try intent().tokenSnapshot().count == 32)
+        for platform in ["ios", "ipados"] {
+            for environment in ["sandbox", "production"] {
+                #expect(try intent(platform: platform, environment: environment).tokenSnapshot().count == 32)
+            }
+        }
         #expect(try intent(tokenCount: 2048).tokenSnapshot().count == 2048)
         for invalid in [intent(tokenCount: 15), intent(tokenCount: 2049), intent(key: ""), intent(key: String(repeating: "A", count: 4096)),
                         intent(key: Data(repeating: 0, count: 31).base64EncodedString()), intent(platform: "macos"), intent(environment: "development")] {

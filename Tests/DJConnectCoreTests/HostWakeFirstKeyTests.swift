@@ -143,6 +143,20 @@ import Testing
         #expect(sdk.calls == 1)
         #expect(!FileManager.default.fileExists(atPath: file(root, "key-reference").path))
     }
+    @Test func pairedLiveActivityUsesOneInstallJournalSeparateFromTheReviewedOperator() throws {
+        let root = try support(); defer { try? FileManager.default.removeItem(at: root) }
+        let first = try HostWakeFirstKeyJournal(freshInExistingSupport: root,
+            artifact: String(repeating: "a", count: 64), namespace: .pairedLiveActivity)
+        try first.claimBeforeSDK()
+        #expect(HostWakeFirstKeyJournal.namespaceIsAbsent(inExistingSupport: root))
+        #expect(!HostWakeFirstKeyJournal.namespaceIsAbsent(inExistingSupport: root, namespace: .pairedLiveActivity))
+        #expect(throws: HostWakeFirstKeyJournal.Failure.occupied) {
+            _ = try HostWakeFirstKeyJournal(freshInExistingSupport: root,
+                artifact: String(repeating: "b", count: 64), namespace: .pairedLiveActivity)
+        }
+        let reviewed = try journal(root)
+        #expect(first.installationIdentifier != reviewed.installationIdentifier)
+    }
     @Test func incompleteOldDirectoryIsOccupiedAndNeverReinitialized() throws {
         let root = try support(); defer { try? FileManager.default.removeItem(at: root) }
         #expect(HostWakeFirstKeyJournal.namespaceIsAbsent(inExistingSupport: root))

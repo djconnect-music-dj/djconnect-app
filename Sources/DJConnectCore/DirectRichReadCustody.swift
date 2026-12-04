@@ -234,6 +234,21 @@ import Foundation
         guard !Task.isCancelled, [.idle, .authorizing, .active].contains(state) else { return false }
         return state == .idle || originalLocalResourcesAreCurrent
     }
+    func confirmPairedLiveActivityReadiness(revision: Int64, platform: String, environment: String,
+        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectClient.PairedLiveActivityReadiness {
+        guard firstKeyPairSourceIsCurrent, firstKeySurfaceData == DJConnectPassiveSurface.liveActivity.rawValue,
+              let origin = channel.receivingContext?.pairedOrigin, let identity = originalClientIdentity,
+              let sessionID = authorization.fields["session_id"]?.string else { throw CancellationError() }
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            self?.firstKeyPairSourceIsCurrent == true && intentIsCurrent()
+        }
+        let pairedClient = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
+        let consent = try await pairedClient.readLiveActivityPushConsent(isCurrent: current)
+        guard current(), consent.enabled, consent.revision == revision else { throw CancellationError() }
+        return try await pairedClient.readPairedLiveActivityReadiness(sessionID: sessionID,
+            platform: platform, environment: environment, isCurrent: current)
+    }
+
     private(set) var state: State = .idle
     private(set) var authorizationWasStarted = false
     private let channel: DirectRichHTTPSChannel

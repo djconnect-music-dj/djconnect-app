@@ -5,7 +5,10 @@ import Darwin
 /// A cold reader never acquires the original process reservation. There is no
 /// repair, delete, reset, migration or adoption of Rendezvous/HA identifiers.
 final class HostWakeFirstKeyJournal: @unchecked Sendable {
-    private static let directoryName = "DJConnectHostWakeFirstKey-v1"
+    enum Namespace: String {
+        case reviewedOperator = "DJConnectHostWakeFirstKey-v1"
+        case pairedLiveActivity = "DJConnectPairedLiveActivityFirstKey-v1"
+    }
     enum Failure: Error { case closed, occupied, invalid, io }
     struct Identity: Codable, Equatable, Sendable {
         let installation: UUID
@@ -34,23 +37,23 @@ final class HostWakeFirstKeyJournal: @unchecked Sendable {
 
     /// Negative metadata check only. Absence does NOT authorize initialization,
     /// establish a fresh physical installation, or supply an operator grant.
-    static func namespaceIsAbsent(inExistingSupport support: URL) -> Bool {
+    static func namespaceIsAbsent(inExistingSupport support: URL, namespace: Namespace = .reviewedOperator) -> Bool {
         guard support.isFileURL else { return false }
         let parent = open(support.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard parent >= 0 else { return false }; defer { Darwin.close(parent) }
         var info = stat()
-        guard fstatat(parent, directoryName, &info, AT_SYMLINK_NOFOLLOW) != 0 else { return false }
+        guard fstatat(parent, namespace.rawValue, &info, AT_SYMLINK_NOFOLLOW) != 0 else { return false }
         return errno == ENOENT
     }
 
-    /// Called only inside the actual operator's separately reviewed fresh-install
-    /// effect. An absent directory at app start is CLOSED, never automatic genesis.
+    /// Called only after the selected app path verifies its original opt-in or
+    /// reviewed operator intent. Directory absence at startup never grants an effect.
     /// The exclusively created directory is itself a permanent occupied marker:
     /// partial initialization cannot be mistaken for an unused installation.
-    init(freshInExistingSupport support: URL, artifact: String) throws {
+    init(freshInExistingSupport support: URL, artifact: String, namespace: Namespace = .reviewedOperator) throws {
         guard support.isFileURL, artifact.utf8.count == 64,
               artifact.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw Failure.invalid }
-        name = Self.directoryName
+        name = namespace.rawValue
         self.support = support
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
         let installation = UUID()

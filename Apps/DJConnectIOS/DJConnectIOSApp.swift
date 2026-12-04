@@ -49,8 +49,8 @@ struct DJConnectIOSApp: App {
         // Read actor-isolated app state here, before the nonisolated builder runs.
         let content = DJConnectLaunchContainer(isBusy: model.isRefreshing, content: DJConnectRootView(model: model))
             .overlay(alignment: .bottom) {
-                // Source preparation only: the owner has no selected effect plan
-                // in ordinary builds. Focus/URLs/server replies never invoke it.
+                // The explicitly reviewed operator action is independent of
+                // ordinary Live Activity enrollment through device settings.
                 if hostWakeFirstKey.showsOperatorAction &&
                     !(UIDevice.current.userInterfaceIdiom == .pad && hostWakeFirstKey.originalSurfacesData == [.liveActivity]) {
                     Button(DJConnectLocalization.localized(key: "ui.host.wake.reviewed.device.test")) {

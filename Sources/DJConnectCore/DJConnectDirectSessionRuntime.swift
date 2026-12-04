@@ -208,6 +208,12 @@ import UIKit
     var nativeQualificationInputs: DirectRichReadCustody.Candidate.NativeInputs? { candidate?.nativeQualificationInputs }
     var firstKeySurfaceData: String { custody.firstKeySurfaceData }
     var firstKeyPairSourceIsCurrent: Bool { custody.firstKeyPairSourceIsCurrent }
+
+    func confirmPairedLiveActivityReadiness(revision: Int64, platform: String, environment: String,
+        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectClient.PairedLiveActivityReadiness {
+        try await custody.confirmPairedLiveActivityReadiness(revision: revision, platform: platform,
+            environment: environment, intentIsCurrent: intentIsCurrent)
+    }
     var originalPurposeContext: DirectRichReadCustody.OriginalPurposeContext? { custody.originalPurposeContext }
 }
 
