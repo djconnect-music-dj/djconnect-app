@@ -104,6 +104,67 @@ class SignedHostDistributionTests(unittest.TestCase):
         self.assertEqual(document["payload"]["signed_artifact_digest_format"], receipt.TREE_FORMAT)
         self.assertEqual(document["payload"]["device_families"], [2])
 
+    def test_widget_target_requires_its_own_signed_identity_realm_and_extension(self):
+        target = distribution.WATCH_WIDGET
+        info = {
+            "CFBundleIdentifier": target,
+            "CFBundleVersion": "90210",
+            "DJConnectInternalAPNSEnvironment": "production",
+            "NSExtension": {"NSExtensionPointIdentifier": distribution.WIDGET_EXTENSION_POINT},
+        }
+        entitlements = {
+            "application-identifier": f"{distribution.TEAM_ID}.{target}",
+            "com.apple.developer.team-identifier": distribution.TEAM_ID,
+            "aps-environment": "production",
+            "com.apple.security.application-groups": ["group.dev.djconnect"],
+        }
+        def read(metadata, grants):
+            return distribution.widget_target(metadata, grants, "90210", "production", target, "f" * 64)
+
+        self.assertEqual(read(info, entitlements), {"bundle_id": target, "executable_sha256": "f" * 64})
+        for rejected in (
+            {**info, "CFBundleIdentifier": distribution.IOS_WIDGET},
+            {**info, "CFBundleVersion": "90209"},
+            {**info, "NSExtension": {}},
+        ):
+            with self.subTest(info=rejected), self.assertRaises(receipt.InvalidReceipt):
+                read(rejected, entitlements)
+        for rejected in (
+            {**entitlements, "aps-environment": "development"},
+            {**entitlements, "application-identifier": f"{distribution.TEAM_ID}.{distribution.WATCH_HOST}"},
+            {**entitlements, "com.apple.security.application-groups": "group.dev.djconnect"},
+        ):
+            with self.subTest(entitlements=rejected), self.assertRaises(receipt.InvalidReceipt):
+                read(info, rejected)
+
+    def test_testflight_receipt_requires_watch_and_keeps_scope_separate(self):
+        host = self.build()
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary)
+            (app / "PlugIns").mkdir()
+            watch = app / "Watch" / "DJConnect.app" / "PlugIns"
+            def signed_target(_bundle, _host, identifier):
+                return {"bundle_id": identifier, "executable_sha256": "d" * 64}
+
+            with patch.object(distribution, "read_widget_target", side_effect=signed_target):
+                with self.assertRaises(receipt.InvalidReceipt):
+                    distribution.widget_distribution(app, host)
+                watch.mkdir(parents=True)
+                (watch / "DJConnectWatchComplications.appex").mkdir()
+                document = distribution.widget_distribution(app, host)
+        payload = document["payload"]
+        self.assertEqual(payload["kind"], "native_widget_signed_distribution_v1")
+        self.assertEqual(payload["host_receipt_sha256"], host["signed_environment_receipt_sha256"])
+        self.assertEqual(payload["signed_artifact_sha256"], host["payload"]["signed_artifact_sha256"])
+        self.assertEqual(
+            [target["extension"]["bundle_id"] for target in payload["widget_targets"]],
+            [distribution.IOS_WIDGET, distribution.WATCH_WIDGET],
+        )
+        self.assertEqual(
+            document["signed_environment_receipt_sha256"],
+            hashlib.sha256(receipt.canonical(payload)).hexdigest(),
+        )
+
     def test_rejects_cross_environment_target_team_and_invalid_families(self):
         invalid_cases = (
             {"metadata": {**self.metadata, "relay_source_sha": "0"}},

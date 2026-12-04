@@ -20,6 +20,11 @@ from signed_iphone_host_receipt import (
 )
 
 TEAM_ID = "ZEML4LPXH4"
+SIGNING_REQUIREMENT = f'anchor apple generic and certificate leaf[subject.OU] = "{TEAM_ID}"'
+IOS_WIDGET = "dev.djconnect.ios.track-insight-widget"
+WATCH_HOST = "dev.djconnect.ios.watch"
+WATCH_WIDGET = "dev.djconnect.ios.watch.complications"
+WIDGET_EXTENSION_POINT = "com.apple.widgetkit-extension"
 IPA_FORMAT = "sha256-ipa-v1"
 DISTRIBUTIONS = {
     "development": ("development", TREE_FORMAT),
@@ -91,12 +96,85 @@ def build_receipt(metadata, info, entitlements, artifact_sha256, executable_sha2
     }
 
 
+def widget_target(info, entitlements, build, environment, bundle_id, executable_sha256):
+    require(info.get("CFBundleIdentifier") == bundle_id)
+    require(info.get("CFBundleVersion") == build)
+    require(info.get("DJConnectInternalAPNSEnvironment") == environment)
+    groups = entitlements.get("com.apple.security.application-groups")
+    require(
+        entitlements.get("com.apple.developer.team-identifier") == TEAM_ID
+        and entitlements.get("application-identifier") == f"{TEAM_ID}.{bundle_id}"
+        and entitlements.get("aps-environment") == environment
+        and isinstance(groups, list) and "group.dev.djconnect" in groups
+    )
+    if bundle_id in (IOS_WIDGET, WATCH_WIDGET):
+        extension = info.get("NSExtension")
+        require(isinstance(extension, dict) and extension.get("NSExtensionPointIdentifier") == WIDGET_EXTENSION_POINT)
+    require(valid(r"[0-9a-f]{64}", executable_sha256))
+    return {"bundle_id": bundle_id, "executable_sha256": executable_sha256}
+
+
+def read_widget_target(bundle, host, bundle_id):
+    require(not bundle.is_symlink() and bundle.is_dir())
+    info, grants = read_signed_host(bundle, signing_requirement=SIGNING_REQUIREMENT)
+    return widget_target(
+        info, grants, host["signed_bundle_build"], host["aps_environment_entitlement"], bundle_id,
+        signed_executable_sha256(bundle, info),
+    )
+
+
+def only_bundle(directory, pattern):
+    require(not directory.is_symlink() and directory.is_dir())
+    matches = list(directory.glob(pattern))
+    require(len(matches) == 1)
+    return matches[0]
+
+
+def widget_distribution(app, host_document):
+    host = host_document["payload"]
+    plugins = app / "PlugIns"
+    require(not plugins.is_symlink() and plugins.is_dir())
+    widget = read_widget_target(plugins / "DJConnectWidget.appex", host, IOS_WIDGET)
+    targets = [{
+        "client_type": "ios",
+        "device_families": host["device_families"],
+        "host": {"bundle_id": BUNDLE_ID, "executable_sha256": host["signed_executable_sha256"]},
+        "extension": widget,
+    }]
+    watch = app / "Watch"
+    if watch.exists() or watch.is_symlink():
+        watch_host = only_bundle(watch, "*.app")
+        watch_app = read_widget_target(watch_host, host, WATCH_HOST)
+        watch_widget = read_widget_target(only_bundle(watch_host / "PlugIns", "*.appex"), host, WATCH_WIDGET)
+        targets.append({"client_type": "watchos", "host": watch_app, "extension": watch_widget})
+    require(host["distribution"] != "testflight" or len(targets) == 2)
+    payload = {
+        key: host[key]
+        for key in ("repository", "run_id", "run_attempt", "relay_source_sha", "candidate_sha",
+                    "distribution", "signed_team_id", "signed_bundle_build", "aps_environment_entitlement",
+                    "signed_artifact_digest_format", "signed_artifact_sha256")
+    }
+    payload.update(
+        schema_version=1,
+        kind="native_widget_signed_distribution_v1",
+        host_receipt_sha256=host_document["signed_environment_receipt_sha256"],
+        widget_targets=targets,
+    )
+    return {
+        "payload": payload,
+        "signed_environment_receipt_sha256": hashlib.sha256(
+            canonical(payload)
+        ).hexdigest(),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("app", type=Path)
     parser.add_argument("receipt", type=Path)
     parser.add_argument("--distribution", choices=DISTRIBUTIONS, required=True)
     parser.add_argument("--ipa-sha256")
+    parser.add_argument("--widget-receipt", type=Path)
     args = parser.parse_args()
     env = os.environ
     try:
@@ -113,15 +191,20 @@ def main():
             args.receipt.name
             == f'host-wake-signed-distribution-{metadata["run_id"]}-{metadata["run_attempt"]}.json'
         )
-        info, entitlements = read_signed_host(
-            args.app,
-            signing_requirement=f'anchor apple generic and certificate leaf[subject.OU] = "{TEAM_ID}"',
-        )
+        info, entitlements = read_signed_host(args.app, signing_requirement=SIGNING_REQUIREMENT)
         executable_sha256 = signed_executable_sha256(args.app, info)
         artifact_sha256 = args.ipa_sha256 or signed_tree_sha256(args.app)
         document = build_receipt(
             metadata, info, entitlements, artifact_sha256, executable_sha256
         )
+        if args.widget_receipt is not None:
+            require(
+                args.widget_receipt.name
+                == f'native-widget-signed-distribution-{metadata["run_id"]}-{metadata["run_attempt"]}.json'
+            )
+            widget_document = widget_distribution(args.app, document)
+            with args.widget_receipt.open("xb") as output:
+                output.write(canonical(widget_document) + b"\n")
         with args.receipt.open("xb") as output:
             output.write(canonical(document) + b"\n")
     except (KeyError, ValueError, OSError, RuntimeError, subprocess.SubprocessError):
