@@ -21,6 +21,82 @@ public struct DJConnectWatchProxyDJResponseRequest: Codable, Sendable {
     }
 }
 
+/// The Watch's independently chosen visible notification channels for one pairing.
+public struct DJConnectWatchVisiblePushChoice: Codable, Equatable, Sendable {
+    private static let key = "DJConnectWatchVisiblePushChoice.v2"
+    private let scope: String
+    public private(set) var askDJ = false
+    public private(set) var moments = false
+    private var activeID: String?
+    private var revokedID: String?
+    private var revokedCategories: Set<String>?
+    private var canReplace = false
+
+    public init(scope: String) {
+        self.scope = scope
+    }
+
+    public static func load(from defaults: UserDefaults, scope: String) -> Self {
+        guard let data = defaults.data(forKey: key),
+              let stored = try? JSONDecoder().decode(Self.self, from: data),
+              stored.scope == scope else { return Self(scope: scope) }
+        return stored
+    }
+
+    public func save(in defaults: UserDefaults) {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        defaults.set(data, forKey: Self.key)
+    }
+
+    public static func clear(in defaults: UserDefaults) {
+        defaults.removeObject(forKey: key)
+    }
+
+    public var allowsRegistration: Bool { revokedID == nil || canReplace }
+    public var replacingRevokedID: String? { canReplace ? revokedID : nil }
+
+    public mutating func choose(askDJ: Bool, moments: Bool) {
+        if let revokedCategories {
+            canReplace = (askDJ && revokedCategories.contains("ask_dj") && (!self.askDJ || canReplace))
+                || (moments && revokedCategories.contains("dj_moments_v1") && (!self.moments || canReplace))
+        }
+        self.askDJ = askDJ
+        self.moments = moments
+    }
+
+    /// The caller checks the paired device, token and current task before applying a readback.
+    @discardableResult public mutating func observeRevocation(id: String, categories: [String]) -> Bool {
+        let categoriesSet = Set(categories)
+        guard Self.validID(id), revokedID != id, activeID == nil || activeID == id,
+              !categories.isEmpty, categories.count == categoriesSet.count,
+              categoriesSet.isSubset(of: ["ask_dj", "dj_moments_v1"]) else { return false }
+        revokedID = id
+        revokedCategories = categoriesSet
+        canReplace = false
+        if categoriesSet.contains("ask_dj") { askDJ = false }
+        if categoriesSet.contains("dj_moments_v1") { moments = false }
+        return true
+    }
+
+    /// A success flag or bare response cannot confirm replacement of a revoked recipient.
+    @discardableResult public mutating func confirmRegistration(_ confirmed: Bool?, id: String?) -> Bool {
+        guard confirmed == true else { return false }
+        guard let id else { return revokedID == nil }
+        guard Self.validID(id), allowsRegistration, id != revokedID else { return false }
+        activeID = id
+        revokedID = nil
+        revokedCategories = nil
+        canReplace = false
+        return true
+    }
+
+    private static func validID(_ value: String) -> Bool {
+        (1...160).contains(value.utf8.count) && value.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+}
+
 /// Own paired-watch purpose. This is never an iPhone widget projection or grant.
 /// Installation-local UI choice only, never a server grant or bearer.
 public struct DJConnectWatchWidgetConsent: Codable, Equatable, Sendable {

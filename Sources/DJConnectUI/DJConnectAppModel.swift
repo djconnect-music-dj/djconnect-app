@@ -5599,6 +5599,7 @@ public final class DJConnectAppModel: ObservableObject {
         pairingTask?.cancel()
         pairingTask = nil
         unregisterPushNotifications()
+        clearVisiblePushChoicesForRetiredPairing()
         try? tokenStore.clearToken()
         clearPendingHomeAssistantSetup()
         isDemoMode = false
@@ -8833,6 +8834,7 @@ public final class DJConnectAppModel: ObservableObject {
         pairingTask = nil
         scheduledPairingTask?.cancel()
         scheduledPairingTask = nil
+        clearVisiblePushChoicesForRetiredPairing()
         try? tokenStore.clearToken()
         clearPendingHomeAssistantSetup()
         clearPairingToken()
@@ -16843,6 +16845,16 @@ public final class DJConnectAppModel: ObservableObject {
             permissionExplanationKind = moments && !askDJ ? .momentNotifications : .notifications
             isShowingPermissionExplanation = true
         }
+    }
+
+    private func clearVisiblePushChoicesForRetiredPairing() {
+        requestedNotificationSettings = nil
+        if case .functionalNotifications? = pendingPermissionRequest {
+            pendingPermissionRequest = nil
+            isShowingPermissionExplanation = false
+        }
+        defaults.removeObject(forKey: Self.visiblePushRegistrationKey)
+        saveVisiblePushChoices(askDJ: false, moments: false, updatesRegistration: false)
     }
 
     private func saveVisiblePushChoices(askDJ: Bool, moments: Bool, updatesRegistration: Bool = true) {
