@@ -11,13 +11,29 @@ private struct SessionEntry: TimelineEntry {
 private struct SessionProvider: TimelineProvider {
     func placeholder(in context: Context) -> SessionEntry { .init(date: Date(), destination: nil) }
     func getSnapshot(in context: Context, completion: @escaping (SessionEntry) -> Void) {
-        let now = Date()
-        completion(.init(date: now, destination: confirmedEntry(at: now)?.destination, playback: playback(at: now)))
+        completion(placeholder(in: context))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<SessionEntry>) -> Void) {
+        guard !context.isPreview else {
+            completion(Timeline(entries: [placeholder(in: context)], policy: .never))
+            return
+        }
         let now = Date()
         let confirmed = confirmedEntry(at: now)
-        let cache = playback(at: now)
+        let store = context.family == .accessoryRectangular ? DJConnectWatchWidgetTimelineStore() : nil
+        let snapshot = store?.snapshot(at: now)
+        if let snapshot {
+            let positive = timeline(at: now, confirmed: confirmed, cache: snapshot.playback)
+            if store?.isCurrent(snapshot, at: Date()) == true {
+                completion(positive)
+                return
+            }
+        }
+        completion(timeline(at: now, confirmed: confirmed, cache: nil))
+    }
+
+    private func timeline(at now: Date, confirmed: DJConnectWatchStackEntry?,
+                          cache: DJConnectWatchWidgetCache?) -> Timeline<SessionEntry> {
         var entries = [SessionEntry(date: now, destination: confirmed?.destination, playback: cache)]
         let deadlines = [confirmed?.expiresAt, cache.flatMap { DJConnectHistoryEntry.date($0.projection.expires_at) },
             cache?.projection.now_playing.flatMap { DJConnectHistoryEntry.date($0.expires_at) },
@@ -29,11 +45,7 @@ private struct SessionProvider: TimelineProvider {
                 playback: cache.flatMap { $0.isCurrent(at: deadline) ? $0 : nil }))
         }
         let refresh = deadlines.min() ?? now.addingTimeInterval(15 * 60)
-        completion(Timeline(entries: entries, policy: .after(refresh)))
-    }
-    private func playback(at now: Date) -> DJConnectWatchWidgetCache? {
-        UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier)
-            .flatMap { DJConnectWatchWidgetCache.load(from: $0, at: now) }
+        return Timeline(entries: entries, policy: .after(refresh))
     }
     private func confirmedEntry(at now: Date) -> DJConnectWatchStackEntry? {
         UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier)

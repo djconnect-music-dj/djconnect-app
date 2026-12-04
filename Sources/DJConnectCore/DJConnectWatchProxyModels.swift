@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct DJConnectWatchProxyDJResponseRequest: Codable, Sendable {
@@ -311,8 +312,7 @@ public struct DJConnectWatchWidgetBootstrap: Codable, Sendable {
     }
 }
 
-public struct DJConnectWatchWidgetCache: Codable, Sendable {
-    public static let storageKey = "DJConnectPairedWatchWidget.v1"
+public struct DJConnectWatchWidgetCache: Codable, Equatable, Sendable {
     public let projection: DJConnectWatchWidgetProjection
     public let receivedAt: Date
     public let receivedUptime: TimeInterval
@@ -328,11 +328,76 @@ public struct DJConnectWatchWidgetCache: Codable, Sendable {
               let end = DJConnectHistoryEntry.date(projection.expires_at) else { return false }
         return uptime - receivedUptime < end.timeIntervalSince(receivedAt)
     }
-    public static func load(from defaults: UserDefaults, at now: Date) -> Self? {
-        guard let bytes = defaults.data(forKey: storageKey), bytes.count <= 40_000,
-              let value = try? JSONDecoder().decode(Self.self, from: bytes), value.isCurrent(at: now) else {
-            defaults.removeObject(forKey: storageKey); return nil
-        }
+}
+
+/// The Watch app publishes the existing foreground projection here. The complication
+/// only reads it; this store contains no read credential or enrollment authority.
+public struct DJConnectWatchWidgetTimelineStore: Sendable {
+    public struct Snapshot: Codable, Sendable {
+        fileprivate let revision: UUID
+        public let playback: DJConnectWatchWidgetCache
+    }
+
+    private static let maximumBytes = 40_000
+    private let file: URL
+
+    public init?(fileManager: FileManager = .default) {
+        guard let group = fileManager.containerURL(forSecurityApplicationGroupIdentifier:
+            DJConnectLocalization.appGroupIdentifier) else { return nil }
+        self.init(directory: group)
+    }
+
+    init(directory: URL) {
+        file = directory.appendingPathComponent("WatchWidgetTimeline.v2.json")
+    }
+
+    public func snapshot(at now: Date, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Snapshot? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        guard let bytes = try? handle.read(upToCount: Self.maximumBytes + 1), bytes.count <= Self.maximumBytes,
+              let value = try? JSONDecoder().decode(Snapshot.self, from: bytes),
+              value.playback.isCurrent(at: now, uptime: uptime),
+              containsOpenSnapshot(handle) else { return nil }
         return value
+    }
+
+    // An open descriptor can still return the old contents after atomic unlink
+    // or replacement. Verify that the name still refers to the same file.
+    func containsOpenSnapshot(_ handle: FileHandle) -> Bool {
+        var opened = stat()
+        guard fstat(handle.fileDescriptor, &opened) == 0 else { return false }
+        return file.withUnsafeFileSystemRepresentation { path in
+            var current = stat()
+            guard let path, lstat(path, &current) == 0 else { return false }
+            return opened.st_dev == current.st_dev && opened.st_ino == current.st_ino
+        }
+    }
+
+    /// Recheck immediately before submitting a timeline. This observes the
+    /// current file; WidgetKit owns publication and already accepted timelines.
+    public func isCurrent(_ original: Snapshot, at now: Date,
+                          uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        snapshot(at: now, uptime: uptime)?.revision == original.revision
+    }
+
+    @MainActor
+    public func publish(_ playback: DJConnectWatchWidgetCache, at now: Date,
+                        uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) throws -> Bool {
+        guard playback.isCurrent(at: now, uptime: uptime) else { return false }
+        guard snapshot(at: now, uptime: uptime)?.playback != playback else { return false }
+        let bytes = try JSONEncoder().encode(Snapshot(revision: UUID(), playback: playback))
+        guard bytes.count <= Self.maximumBytes else { throw DJConnectError.invalidResponse }
+        try bytes.write(to: file, options: .atomic)
+        return true
+    }
+
+    @MainActor
+    public func withdraw() throws -> Bool {
+        do {
+            try FileManager.default.removeItem(at: file)
+            return true
+        } catch CocoaError.fileNoSuchFile {
+            return false
+        }
     }
 }

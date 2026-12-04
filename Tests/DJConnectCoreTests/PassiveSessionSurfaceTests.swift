@@ -1029,6 +1029,57 @@ private func passiveCurrentWidgetV4() throws -> DJConnectPassiveSurfaceResponse 
     #expect(try !decode(wrong).isValid)
 }
 
+@MainActor
+@Test(.isolatedClientResources) func watchWidgetTimelineRejectsRevokedAndReplacedReads() throws {
+    let fixture = try passiveProgressV3Fixture()
+    let examples = try #require(fixture["examples"] as? [[String: Any]])
+    let raw = try #require(examples[2]["passive_session"])
+    let projection = try JSONDecoder().decode(DJConnectWatchWidgetProjection.self,
+        from: JSONSerialization.data(withJSONObject: raw))
+    let now = try #require(DJConnectHistoryEntry.date(projection.as_of))
+    let end = try #require(DJConnectHistoryEntry.date(projection.expires_at))
+    let cache = try DJConnectWatchWidgetCache(projection: projection, at: now, uptime: 100)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let app = DJConnectWatchWidgetTimelineStore(directory: directory)
+    let extensionReader = DJConnectWatchWidgetTimelineStore(directory: directory)
+
+    #expect(try !app.withdraw())
+    #expect(try app.publish(cache, at: now, uptime: 100))
+    let original = try #require(extensionReader.snapshot(at: now, uptime: 100))
+    #expect(try !app.publish(cache, at: now, uptime: 100))
+    #expect(extensionReader.isCurrent(original, at: now, uptime: 100))
+    #expect(!extensionReader.isCurrent(original, at: end, uptime: 100))
+    #expect(!extensionReader.isCurrent(original, at: now, uptime: 99))
+    #expect(extensionReader.isCurrent(original, at: now, uptime: 100))
+
+    let path = try #require(FileManager.default.contentsOfDirectory(at: directory,
+        includingPropertiesForKeys: nil).first)
+    let openBeforeWithdrawal = try FileHandle(forReadingFrom: path)
+    defer { try? openBeforeWithdrawal.close() }
+    #expect(extensionReader.containsOpenSnapshot(openBeforeWithdrawal))
+
+    #expect(try app.withdraw())
+    #expect(!extensionReader.containsOpenSnapshot(openBeforeWithdrawal))
+    #expect(extensionReader.snapshot(at: now, uptime: 100) == nil)
+    #expect(!extensionReader.isCurrent(original, at: now, uptime: 100))
+    #expect(try app.publish(cache, at: now, uptime: 100))
+    #expect(!extensionReader.containsOpenSnapshot(openBeforeWithdrawal))
+    #expect(!extensionReader.isCurrent(original, at: now, uptime: 100))
+    let successor = try #require(extensionReader.snapshot(at: now, uptime: 100))
+    #expect(successor.playback == original.playback)
+    #expect(extensionReader.isCurrent(successor, at: now, uptime: 100))
+
+    let openBeforeReplacement = try FileHandle(forReadingFrom: path)
+    defer { try? openBeforeReplacement.close() }
+    let later = now.addingTimeInterval(1)
+    let updated = try DJConnectWatchWidgetCache(projection: projection, at: later, uptime: 101)
+    #expect(try app.publish(updated, at: later, uptime: 101))
+    #expect(!extensionReader.containsOpenSnapshot(openBeforeReplacement))
+    #expect(!extensionReader.isCurrent(successor, at: later, uptime: 101))
+}
+
 @Test func watchWidgetLocalChoiceCannotMigrateAcrossOwnerProfilePairingOrPurpose() throws {
     let choice = DJConnectWatchWidgetConsent(owner: "own-watch", binding: "profile-A", pairing: "pair-A")
     let bytes = try JSONEncoder().encode(choice)
