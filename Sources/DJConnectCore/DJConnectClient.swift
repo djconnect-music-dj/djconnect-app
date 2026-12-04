@@ -142,6 +142,18 @@ public final class DJConnectClient: Sendable {
         return context
     }
 
+    /// Canonical origin of a TLS endpoint already selected by pairing. This
+    /// normalization does not qualify advertised or manually supplied URLs.
+    public static func neutralPairedHTTPSOrigin(_ url: URL) -> URL? {
+        guard DJConnectHybridTransport.trustedOrigin(url),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              ["", "/"].contains(parts.percentEncodedPath) else { return nil }
+        parts.percentEncodedPath = ""
+        parts.host = parts.host?.lowercased()
+        if parts.port == 443 { parts.port = nil }
+        return parts.url
+    }
+
     /// Confirms the same paired installation at an already selected TLS origin.
     /// The caller owns endpoint selection. The trusted route cannot redirect.
     @MainActor public func validateNeutralTransportOrigin(expectedInstallationID: String,

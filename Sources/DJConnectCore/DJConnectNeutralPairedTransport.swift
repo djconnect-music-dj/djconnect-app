@@ -1050,17 +1050,10 @@ extension DJConnectClient {
             throw DJConnectError.invalidResponse
         }
         let scope = neutralPairedKeyScope(installation: installation, environment: environment, token: token)
-        let keyStore = NeutralPairedTransportEstablishedKey(scope: scope)
-        guard let pairedKey = try keyStore.load(), let publicSPKI = pairedKey.publicSPKI else {
-            throw DJConnectError.invalidResponse
-        }
-        let (journal, _) = try NeutralPairedTransportJournal(name: scope).current()
-        guard let receipt = try journal.savedReceipt() else { throw DJConnectError.invalidResponse }
-        let original = try NeutralPairedTransportChallenge(reply: journal.original(), installation: installation,
-            clientType: identity.clientType.rawValue, environment: environment, started: .now, metadataOnly: true)
-        let binding = try original.hostWakePairing(from: receipt)
-        guard binding.operation == pairedKey.operation else { throw DJConnectError.invalidResponse }
-        let expected = OrdinaryHostWakeWire.Expected(pairing: binding, session: purpose.sessionID, purpose: purpose.purposeID,
+        let material = try ordinaryHostWakePairingMaterial(scope: scope, installation: installation, environment: environment)
+        let (keyStore, pairedKey, publicSPKI, binding) = material
+        let expected = OrdinaryHostWakeWire.Expected(pairing: binding, selectedOrigin: baseURL,
+            session: purpose.sessionID, purpose: purpose.purposeID,
             authorizationDigest: purpose.originalAuthorizationSHA256, purposeExpiresAt: purpose.expiresMS,
             consentRevision: consentRevision, consentGeneration: consentGeneration.uuidString.lowercased(),
             platform: UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios", environment: environment, build: build)
@@ -1119,7 +1112,63 @@ extension DJConnectClient {
         #endif
     }
 
+    /// Retain the same paired TLS source before receiving a bilateral origin
+    /// challenge. The initial role and neutral paired key remain independent.
+    @MainActor func prepareOrdinaryHostWakeOriginProof(purpose: DirectRichReadCustody.OriginalPurposeContext,
+        role: OrdinaryHostWakeWire.VerifiedRole, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
+        -> OrdinaryHostWakeOriginProof {
+        #if os(iOS) && !targetEnvironment(simulator)
+        let expected = role.expected
+        guard !DJConnectLocalization.isQualificationProcess, let origin = Self.neutralPairedHTTPSOrigin(baseURL),
+              Self.neutralPairedHTTPSOrigin(purpose.pairedOrigin) == origin,
+              Self.neutralPairedHTTPSOrigin(expected.selectedOrigin) == origin,
+              purpose.pairedIdentity == identity, purpose.isActive, isCurrent(), role.deadline.isCurrent,
+              purpose.purposeID == expected.purpose, purpose.sessionID == expected.session,
+              purpose.originalAuthorizationSHA256 == expected.authorizationDigest,
+              let token = try tokenStore.loadToken(), !token.isEmpty,
+              let environment = Self.neutralPhysicalHostEnvironment(identity.clientType), environment == expected.environment
+        else { throw DJConnectError.invalidResponse }
+        let installation = expected.pairing.installation
+        let scope = neutralPairedKeyScope(installation: installation, environment: environment, token: token)
+        let (keyStore, pairedKey, publicSPKI, binding) = try ordinaryHostWakePairingMaterial(scope: scope,
+            installation: installation, environment: environment)
+        guard binding == expected.pairing else { throw DJConnectError.invalidResponse }
+        let current: @MainActor @Sendable () -> Bool = {
+            !Task.isCancelled && purpose.isActive && isCurrent() && role.deadline.isCurrent &&
+                Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment &&
+                (try? self.tokenStore.loadToken()) == token && (try? keyStore.load()) == pairedKey
+        }
+        try await validateNeutralTransportOrigin(expectedInstallationID: installation, isCurrent: current)
+        guard current() else { throw CancellationError() }
+        return .init(role: role, origin: origin, current: current) { hash, deadline in
+            try await RendezvousAppKeyOperations.shared.performHostWakeProof(keyIdentifier: pairedKey.key) { @MainActor in
+                guard current(), deadline.isCurrent else { throw CancellationError() }
+                let assertion = try await DCAppAttestService.shared.generateAssertion(pairedKey.key, clientDataHash: hash)
+                guard current(), deadline.isCurrent else { throw CancellationError() }
+                return (pairedKey.key, publicSPKI, assertion)
+            }
+        }
+        #else
+        throw DJConnectError.invalidResponse
+        #endif
+    }
+
     #if os(iOS) && !targetEnvironment(simulator)
+    @MainActor private func ordinaryHostWakePairingMaterial(scope: String, installation: String, environment: String) throws
+        -> (NeutralPairedTransportEstablishedKey, NeutralPairedTransportEstablishedKey.Reference, Data, OrdinaryHostWakeWire.Pairing) {
+        let keyStore = NeutralPairedTransportEstablishedKey(scope: scope)
+        guard let pairedKey = try keyStore.load(), let publicSPKI = pairedKey.publicSPKI else {
+            throw DJConnectError.invalidResponse
+        }
+        let (journal, _) = try NeutralPairedTransportJournal(name: scope).current()
+        guard let receipt = try journal.savedReceipt() else { throw DJConnectError.invalidResponse }
+        let original = try NeutralPairedTransportChallenge(reply: journal.original(), installation: installation,
+            clientType: identity.clientType.rawValue, environment: environment, started: .now, metadataOnly: true)
+        let binding = try original.hostWakePairing(from: receipt)
+        guard binding.operation == pairedKey.operation else { throw DJConnectError.invalidResponse }
+        return (keyStore, pairedKey, publicSPKI, binding)
+    }
+
     @MainActor private func confirmOrdinaryLiveActivity(_ challenge: OrdinaryLiveActivityTargetProof,
         target: DJConnectOrdinaryLiveActivityTarget, transport: URLSession, token: String, key: String,
         publicSPKI: Data, build: String, claimBeforeSigning: @escaping @MainActor @Sendable () throws -> Void,
@@ -1183,6 +1232,35 @@ extension DJConnectClient {
         return response.data
     }
     #endif
+}
+
+/// A single-use assertion handle, minted only from a live paired TLS purpose
+/// and role. It owns no route, target token, provider configuration or grant.
+@MainActor final class OrdinaryHostWakeOriginProof {
+    private let role: OrdinaryHostWakeWire.VerifiedRole
+    private let origin: URL
+    private let current: @MainActor @Sendable () -> Bool
+    private let sign: @MainActor @Sendable (Data, OrdinaryHostWakeWire.Deadline) async throws -> (String, Data, Data)
+    private var consumed = false
+
+    fileprivate init(role: OrdinaryHostWakeWire.VerifiedRole, origin: URL, current: @escaping @MainActor @Sendable () -> Bool,
+                     sign: @escaping @MainActor @Sendable (Data, OrdinaryHostWakeWire.Deadline) async throws -> (String, Data, Data)) {
+        self.role = role
+        self.origin = origin
+        self.current = current
+        self.sign = sign
+    }
+
+    func assertion(challenge: [String: DirectRichWireJSON], original: [String: DirectRichWireJSON]) async throws
+        -> OrdinaryHostWakeWire.OriginAssertion {
+        guard !consumed, current() else { throw CancellationError() }
+        consumed = true
+        let witness = try OrdinaryHostWakeWire.OriginWitness(challenge: challenge, original: original, role: role, selectedOrigin: origin)
+        guard current(), witness.deadline.isCurrent else { throw CancellationError() }
+        let (key, spki, proof) = try await sign(witness.clientDataHash, witness.deadline)
+        guard current(), witness.deadline.isCurrent else { throw CancellationError() }
+        return try witness.assertion(key: key, publicSPKI: spki, bytes: proof)
+    }
 }
 
 #if os(iOS) && !targetEnvironment(simulator)

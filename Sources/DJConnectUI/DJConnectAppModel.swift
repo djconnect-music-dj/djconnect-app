@@ -21674,15 +21674,7 @@ struct DJConnectNeutralHTTPSRoute: Codable, Equatable {
     let pairing: String
     let verifiedOrigin: URL
 
-    static func origin(_ url: URL) -> URL? {
-        guard DJConnectHybridTransport.trustedOrigin(url),
-              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              ["", "/"].contains(parts.percentEncodedPath) else { return nil }
-        parts.percentEncodedPath = ""
-        parts.host = parts.host?.lowercased()
-        if parts.port == 443 { parts.port = nil }
-        return parts.url
-    }
+    static func origin(_ url: URL) -> URL? { DJConnectClient.neutralPairedHTTPSOrigin(url) }
 
     static func select(activeStatusOrigin: URL?, configuredRemote: URL?, saved: Self?, pairing: String) -> URL? {
         if let active = activeStatusOrigin.flatMap(origin) { return active }

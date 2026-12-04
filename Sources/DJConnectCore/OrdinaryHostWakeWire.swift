@@ -18,7 +18,7 @@ enum OrdinaryHostWakeWire {
     private static let roleIdentity = ["role_operation_id", "offer_id", "apns_environment", "platform",
         "host_installation_id", "native_key_id_b64", "signed_environment_receipt_sha256"]
 
-    struct Pairing: Sendable {
+    struct Pairing: Equatable, Sendable {
         let installation: String
         let credential: String
         let generation: String
@@ -29,6 +29,7 @@ enum OrdinaryHostWakeWire {
 
     struct Expected: Sendable {
         let pairing: Pairing
+        let selectedOrigin: URL
         let session: String
         let purpose: String
         let authorizationDigest: String
@@ -184,13 +185,76 @@ enum OrdinaryHostWakeWire {
                   exact(reply, receiptBinding, additional: ["expires_at_ms"]),
                   let expiresAt = reply["expires_at_ms"]?.integer, now < expiresAt, expiresAt <= end,
                   let id = reply["role_operation_id"]?.string else { throw DJConnectError.invalidResponse }
-            return .init(operationID: id, expiresAt: expiresAt)
+            return .init(operationID: id, expiresAt: expiresAt, expected: witness.expected,
+                deadline: .init(end: expiresAt, now: now, ceiling: witness.ceiling))
         }
     }
 
     struct VerifiedRole: Sendable {
         let operationID: String
         let expiresAt: Int64
+        let expected: Expected
+        let deadline: Deadline
+
+        fileprivate init(operationID: String, expiresAt: Int64, expected: Expected, deadline: Deadline) {
+            self.operationID = operationID
+            self.expiresAt = expiresAt
+            self.expected = expected
+            self.deadline = deadline
+        }
+    }
+
+    /// Source-only bilateral origin proof. The paired app asserts this exact
+    /// tuple; the relay must separately verify Core against the same tuple.
+    struct OriginWitness: Sendable {
+        let clientDataHash: Data
+        let deadline: Deadline
+
+        static func originDigest(_ url: URL) throws -> String {
+            guard let origin = DJConnectClient.neutralPairedHTTPSOrigin(url) else { throw DJConnectError.invalidResponse }
+            return SHA256.hash(data: Data(origin.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+
+        init(challenge: [String: DirectRichWireJSON], original: [String: DirectRichWireJSON], role: VerifiedRole,
+             selectedOrigin: URL, now: Int64 = wallNow) throws {
+            let expected = role.expected
+            let digest = try Self.originDigest(selectedOrigin)
+            guard digest == (try Self.originDigest(expected.selectedOrigin)) else { throw DJConnectError.invalidResponse }
+            let own: [String: DirectRichWireJSON] = ["version": .integer(1),
+                "ha_install_id": .string(expected.pairing.installation),
+                "transport_operation_id": .string(expected.pairing.operation),
+                "pairing_generation": .string(expected.pairing.generation), "role_operation_id": .string(role.operationID),
+                "selected_ha_origin_sha256": .string(digest),
+                "session_binding_sha256": .string(try DirectRichWireJSON.array([
+                    .string("DJC-DIRECT-RICH-SESSION-V1"), .string(expected.session),
+                ]).digest()), "consent_generation": .string(expected.consentGeneration),
+                "original_authorize_request_sha256": .string(expected.authorizationDigest)]
+            guard exact(original, own, additional: ["issued_at_ms", "expires_at_ms"]),
+                  let issued = original["issued_at_ms"]?.integer, let end = original["expires_at_ms"]?.integer,
+                  issued > now - 15_000, issued <= now + 1000, end > max(now, issued), end <= issued + 15_000,
+                  end <= min(role.expiresAt, expected.pairing.expiresAt, expected.purposeExpiresAt),
+                  exact(challenge, ["version": .integer(1), "audience": .string("djconnect-host-wake-ordinary-paired-origin")],
+                        additional: ["challenge_id", "nonce_b64url", "expires_at_ms"]),
+                  DirectRichRequest.isUUID(challenge["challenge_id"]?.string), validNonce(challenge["nonce_b64url"]?.string),
+                  let challengeEnd = challenge["expires_at_ms"]?.integer,
+                  now < challengeEnd, challengeEnd <= min(now + 5000, end) else { throw DJConnectError.invalidResponse }
+            deadline = .init(end: challengeEnd, now: now, ceiling: role.deadline.monotonic)
+            let transcript = try DirectRichWireJSON.array([
+                .string("DJC-HOST-WAKE-ORDINARY-PAIRED-ORIGIN-V1"), .object(challenge), .object(original),
+            ]).canonicalData()
+            clientDataHash = Data(SHA256.hash(data: transcript))
+        }
+
+        func assertion(key: String, publicSPKI: Data, bytes: Data) throws -> OriginAssertion {
+            _ = try appleProof(key: key, publicSPKI: publicSPKI, assertion: bytes)
+            return .init(keyID: key, publicSPKI: publicSPKI, assertion: bytes)
+        }
+    }
+
+    struct OriginAssertion: Sendable {
+        let keyID: String
+        let publicSPKI: Data
+        let assertion: Data
     }
 
     struct Deadline: Sendable {

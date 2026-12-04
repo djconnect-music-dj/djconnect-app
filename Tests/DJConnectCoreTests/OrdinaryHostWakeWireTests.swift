@@ -17,11 +17,12 @@ import Testing
     private let coreThumbprint = String(repeating: "b", count: 64)
     private let receiptDigest = String(repeating: "d", count: 64)
     private let sessionDigest = "9b8e66e741200b33a7714f85434938b6269bcf44a9c1768f9f37b3e9cf0fe606"
+    private let origin = URL(string: "https://ha.example.test")!
 
     private var expected: OrdinaryHostWakeWire.Expected {
         .init(pairing: .init(installation: "install", credential: "credential", generation: "generation",
             operation: "paired-transport", coreThumbprint: String(repeating: "e", count: 64), expiresAt: now + 60_000),
-            session: "session-17", purpose: "11111111-2222-4333-8444-bbbbbbbbbbbb", authorizationDigest: authorization,
+            selectedOrigin: origin, session: "session-17", purpose: "11111111-2222-4333-8444-bbbbbbbbbbbb", authorizationDigest: authorization,
             purposeExpiresAt: now + 20_000, consentRevision: 7, consentGeneration: consent,
             platform: "ipados", environment: "sandbox", build: "40575")
     }
@@ -98,6 +99,63 @@ import Testing
         #expect(Set(completed.keys) == ["contract_version", "operation_id", "neutral_apple_proof", "native_attestation_b64"])
         #expect(completed["neutral_apple_proof"]?.object?["bundle_version"] == nil)
         #expect(try role.verify(JSON.object(receipt).canonicalData(), now: now).operationID == roleID)
+    }
+
+    private var pairedOriginOriginal: [String: JSON] {
+        ["version": .integer(1), "ha_install_id": .string("install"), "transport_operation_id": .string("paired-transport"),
+            "pairing_generation": .string("generation"), "role_operation_id": .string(roleID),
+            "selected_ha_origin_sha256": .string("da2c907150f7fe0cd4dd12d7570e92131ef7cf0fe0c54d0f9f9dd75bb9a8f1e1"),
+            "session_binding_sha256": .string(sessionDigest), "consent_generation": .string(consent),
+            "original_authorize_request_sha256": .string(authorization), "issued_at_ms": .integer(now),
+            "expires_at_ms": .integer(now + 12_000)]
+    }
+
+    private var pairedOriginChallenge: [String: JSON] {
+        ["version": .integer(1), "audience": .string("djconnect-host-wake-ordinary-paired-origin"),
+            "challenge_id": .string("11111111-2222-4333-8444-777777777777"),
+            "nonce_b64url": .string(String(repeating: "A", count: 43)), "expires_at_ms": .integer(now + 4000)]
+    }
+
+    @Test func pairedOriginUsesCanonicalTLSOriginAndAgreedProofBytes() throws {
+        let local = try #require(URL(string: "https://HA.Example.Test:443/"))
+        let digest = try OrdinaryHostWakeWire.OriginWitness.originDigest(local)
+        #expect(digest == "da2c907150f7fe0cd4dd12d7570e92131ef7cf0fe0c54d0f9f9dd75bb9a8f1e1")
+        let otherPort = try #require(URL(string: "https://ha.example.test:8123/"))
+        #expect(try OrdinaryHostWakeWire.OriginWitness.originDigest(otherPort) != digest)
+        let exactRole = try role().verify(JSON.object(receipt).canonicalData(), now: now)
+        let witness = try OrdinaryHostWakeWire.OriginWitness(challenge: pairedOriginChallenge, original: pairedOriginOriginal,
+            role: exactRole, selectedOrigin: local, now: now)
+        let hash = witness.clientDataHash.map { String(format: "%02x", $0) }.joined()
+        #expect(hash == "2d903a1689ecc3291a9d2d5a27bf9256a586f0b67941c0528d2922499dcb44fd")
+    }
+
+    @Test func pairedOriginRejectsReplacementTLSRouteRoleAndProviderFields() throws {
+        let exactRole = try role().verify(JSON.object(receipt).canonicalData(), now: now)
+        for raw in ["http://ha.example.test", "https://ha.example.test/api", "https://ha.example.test?x=1",
+                    "https://user@ha.example.test", "https://ha.example.test/#title"] {
+            let url = try #require(URL(string: raw))
+            #expect(throws: DJConnectError.self) { _ = try OrdinaryHostWakeWire.OriginWitness.originDigest(url) }
+        }
+        let swapped = try #require(URL(string: "https://other.example.test"))
+        #expect(throws: DJConnectError.self) {
+            _ = try OrdinaryHostWakeWire.OriginWitness(challenge: pairedOriginChallenge, original: pairedOriginOriginal,
+                role: exactRole, selectedOrigin: swapped, now: now)
+        }
+        let changes: [(String, JSON)] = [("ha_install_id", .string("foreign-install")), ("role_operation_id", .string(operation)),
+            ("consent_generation", .string(operation)), ("selected_ha_origin_sha256", .string(authorization)),
+            ("deployment_policy_sha256", .string(receiptDigest)), ("expires_at_ms", .integer(now + 14_001))]
+        for (field, value) in changes {
+            let original = pairedOriginOriginal.merging([field: value]) { _, new in new }
+            #expect(throws: DJConnectError.self) {
+                _ = try OrdinaryHostWakeWire.OriginWitness(challenge: pairedOriginChallenge, original: original,
+                    role: exactRole, selectedOrigin: origin, now: now)
+            }
+        }
+        let lateChallenge = pairedOriginChallenge.merging(["expires_at_ms": .integer(now + 5001)]) { _, new in new }
+        #expect(throws: DJConnectError.self) {
+            _ = try OrdinaryHostWakeWire.OriginWitness(challenge: lateChallenge, original: pairedOriginOriginal,
+                role: exactRole, selectedOrigin: origin, now: now)
+        }
     }
 
     @Test func refusesWrongScopePredecessorKeyExpiryAndTargetClaims() throws {
