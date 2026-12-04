@@ -13,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 import signed_iphone_host_receipt as receipt
 import signed_host_distribution as distribution
+import signed_macos_widget_distribution as macos_widget
 
 METADATA = {
     "repository": receipt.REPOSITORY,
@@ -103,6 +104,28 @@ class SignedHostDistributionTests(unittest.TestCase):
         )
         self.assertEqual(document["payload"]["signed_artifact_digest_format"], receipt.TREE_FORMAT)
         self.assertEqual(document["payload"]["device_families"], [2])
+
+    def test_macos_widget_signing_is_separate_from_mobile_and_production(self):
+        evidence = {
+            "schema_version": 1,
+            "platform": "MacOSX",
+            "apns_environment": "sandbox",
+            "host": {"bundle_id": macos_widget.MAC_APP, "build": "90210", "executable_sha256": "a" * 64},
+            "widget": {"bundle_id": macos_widget.MAC_WIDGET, "build": "90210", "executable_sha256": "b" * 64},
+        }
+        document = macos_widget.build_receipt(evidence, self.metadata, "c" * 64)
+        payload = document["payload"]
+        self.assertEqual(payload["kind"], "native_macos_widget_signed_distribution_v1")
+        self.assertEqual(payload["aps_environment_entitlement"], "development")
+        self.assertEqual(payload["widget_targets"][0]["client_type"], "macos")
+        self.assertNotIn("host_receipt_sha256", payload)
+        for rejected in (
+            {**evidence, "apns_environment": "production"},
+            {**evidence, "platform": "iPhoneOS"},
+            {**evidence, "widget": {**evidence["widget"], "build": "90209"}},
+        ):
+            with self.subTest(evidence=rejected), self.assertRaises(receipt.InvalidReceipt):
+                macos_widget.build_receipt(rejected, self.metadata, "c" * 64)
 
     def test_widget_target_requires_its_own_signed_identity_realm_and_extension(self):
         target = distribution.WATCH_WIDGET
