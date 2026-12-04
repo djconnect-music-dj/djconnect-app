@@ -14777,7 +14777,7 @@ public final class DJConnectAppModel: ObservableObject {
            owner.showsOperatorAction, owner.originalSurfacesData == [.liveActivity] {
             ordinaryConsentRevision = nil
         } else {
-            guard owner.acceptsPairedLiveActivityOptIn,
+            guard !monkeyTestingMode, owner.acceptsPairedLiveActivityOptIn,
                   let intent = liveActivityConsentIntent, intent.enabled,
                   intent.pairing == nativePushConsentPairing, intent.operationID == consent,
                   let revision = intent.confirmedRevision, revision > 0 else { return }

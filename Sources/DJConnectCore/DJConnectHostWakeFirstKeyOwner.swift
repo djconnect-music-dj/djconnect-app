@@ -273,7 +273,8 @@ import DeviceCheck
         let signedAPNSEnvironment: String?
         @MainActor static func activePairedIOSSupport() -> URL? {
             #if os(iOS) && !targetEnvironment(simulator)
-            guard UIApplication.shared.applicationState == .active,
+            guard !DJConnectLocalization.isQualificationProcess,
+                  UIApplication.shared.applicationState == .active,
                   UIApplication.shared.isProtectedDataAvailable,
                   pairedIOSPlatform != nil,
                   DCAppAttestService.shared.isSupported,
