@@ -335,11 +335,13 @@ public struct DJConnectWatchWidgetCache: Codable, Equatable, Sendable {
 public struct DJConnectWatchWidgetTimelineStore: Sendable {
     public struct Snapshot: Codable, Sendable {
         fileprivate let revision: UUID
+        fileprivate let bootSession: UUID?
         public let playback: DJConnectWatchWidgetCache
     }
 
     private static let maximumBytes = 40_000
     private let file: URL
+    private let currentBootSession: @Sendable () -> UUID?
 
     public init?(fileManager: FileManager = .default) {
         guard let group = fileManager.containerURL(forSecurityApplicationGroupIdentifier:
@@ -347,8 +349,10 @@ public struct DJConnectWatchWidgetTimelineStore: Sendable {
         self.init(directory: group)
     }
 
-    init(directory: URL) {
+    init(directory: URL, currentBootSession: @escaping @Sendable () -> UUID? =
+        DJConnectNativeSurfaceClockCapture.currentBootSession) {
         file = directory.appendingPathComponent("WatchWidgetTimeline.v2.json")
+        self.currentBootSession = currentBootSession
     }
 
     public func snapshot(at now: Date, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Snapshot? {
@@ -356,6 +360,7 @@ public struct DJConnectWatchWidgetTimelineStore: Sendable {
         defer { try? handle.close() }
         guard let bytes = try? handle.read(upToCount: Self.maximumBytes + 1), bytes.count <= Self.maximumBytes,
               let value = try? JSONDecoder().decode(Snapshot.self, from: bytes),
+              value.bootSession == currentBootSession(),
               value.playback.isCurrent(at: now, uptime: uptime),
               containsOpenSnapshot(handle) else { return nil }
         return value
@@ -385,7 +390,8 @@ public struct DJConnectWatchWidgetTimelineStore: Sendable {
                         uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) throws -> Bool {
         guard playback.isCurrent(at: now, uptime: uptime) else { return false }
         guard snapshot(at: now, uptime: uptime)?.playback != playback else { return false }
-        let bytes = try JSONEncoder().encode(Snapshot(revision: UUID(), playback: playback))
+        let bytes = try JSONEncoder().encode(Snapshot(revision: UUID(), bootSession: currentBootSession(),
+            playback: playback))
         guard bytes.count <= Self.maximumBytes else { throw DJConnectError.invalidResponse }
         try bytes.write(to: file, options: .atomic)
         return true
