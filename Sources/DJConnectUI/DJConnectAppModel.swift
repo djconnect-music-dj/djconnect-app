@@ -13554,7 +13554,7 @@ public final class DJConnectAppModel: ObservableObject {
         hasSyncedSessionSurfaceActivity = false
         syncSessionSurfaces()
         #if os(iOS) && canImport(ActivityKit)
-        if enabled { reconcileIPadLiveActivityEnrollment() }
+        if enabled { reconcileLiveActivityEnrollment() }
         #endif
         objectWillChange.send()
     }
@@ -13718,7 +13718,7 @@ public final class DJConnectAppModel: ObservableObject {
             pending.confirmedRevision = confirmed.revision
             saveLiveActivityConsentIntent(pending)
             #if os(iOS) && canImport(ActivityKit)
-            if pending.enabled { reconcileIPadLiveActivityEnrollment() }
+            if pending.enabled { reconcileLiveActivityEnrollment() }
             #endif
         } catch {
             // Recover only the same durable operation. A conflict can't authorize a fresh opt-in.
@@ -14753,16 +14753,15 @@ public final class DJConnectAppModel: ObservableObject {
 
     public func attachLiveActivityEnrollmentOwner(_ owner: DJConnectHostWakeFirstKeyOwner) {
         liveActivityEnrollmentOwner = owner
-        reconcileIPadLiveActivityEnrollment()
+        reconcileLiveActivityEnrollment()
     }
 
-    /// A confirmed device opt-in can start the ordinary iPad path when the
+    /// A confirmed device opt-in can start the ordinary iPhone or iPad path when the
     /// original paired Session and actual Activity are both live.
     /// The content-free wake lane enrolls the host APNs token. An ActivityKit
     /// token is local evidence of the original Activity, never a host token.
-    private func reconcileIPadLiveActivityEnrollment() {
-        guard UIDevice.current.userInterfaceIdiom == .pad,
-              startBackgroundTasks, !isDemoMode, !privateSurfaceFallbackSuppressed,
+    private func reconcileLiveActivityEnrollment() {
+        guard startBackgroundTasks, !isDemoMode, !privateSurfaceFallbackSuppressed,
               isAppInForeground, pairingStatus == .paired,
               let owner = liveActivityEnrollmentOwner,
               let consent = nativePushConsentGeneration(.liveActivityUpdate),
@@ -14773,7 +14772,8 @@ public final class DJConnectAppModel: ObservableObject {
               let activityToken = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation),
               activityToken.activityID == target.activityID else { return }
         let ordinaryConsentRevision: Int64?
-        if owner.showsOperatorAction, owner.originalSurfacesData == [.liveActivity] {
+        if UIDevice.current.userInterfaceIdiom == .pad,
+           owner.showsOperatorAction, owner.originalSurfacesData == [.liveActivity] {
             ordinaryConsentRevision = nil
         } else {
             guard owner.acceptsPairedLiveActivityOptIn,
@@ -14813,7 +14813,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func observeActivityPushToken(_ token: DJConnectActivityPushToken, binding: String, session: String) {
-        reconcileIPadLiveActivityEnrollment()
+        reconcileLiveActivityEnrollment()
         let environment: DJConnectPushEnvironment
         switch Self.apsEnvironmentEntitlement?.lowercased() {
         case "production": environment = .production
@@ -16868,7 +16868,7 @@ public final class DJConnectAppModel: ObservableObject {
         logPush("received APNs token bytes=\(deviceToken.count) hex_length=\(token.count) push_token_present=true", level: .info)
         registerStoredPushTokenIfPossible()
         #if os(iOS) && canImport(ActivityKit)
-        reconcileIPadLiveActivityEnrollment()
+        reconcileLiveActivityEnrollment()
         #endif
     }
 

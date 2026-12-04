@@ -9,7 +9,7 @@ import DeviceCheck
 /// App-start ownership for the host-wake first-key operation. This is separate
 /// from QR/Rendezvous enrollment and the Session-scoped direct-read owner.
 /// The reviewed operator path retains its own launch selection. The ordinary
-/// iPad path requires the actual pairing and explicit Live Activity consent.
+/// iPhone and iPad path requires the actual pairing and explicit Live Activity consent.
 @MainActor public final class DJConnectHostWakeFirstKeyOwner: ObservableObject {
     public enum State: Sendable { case closed, available, running, referenceRecorded, preparing, registered, unknown }
     @Published public private(set) var state: State = .closed
@@ -67,7 +67,7 @@ import DeviceCheck
     /// inventory. Launch metadata alone never starts a key or enrolls a target.
     public var acceptsPairedLiveActivityOptIn: Bool {
         guard selection == nil, !ordinaryLiveActivityStarted,
-              let support = ActualHost.activePairedIPadSupport() else { return false }
+              let support = ActualHost.activePairedIOSSupport() else { return false }
         let manager = FileManager.default
         if !manager.fileExists(atPath: support.path) { return true }
         return HostWakeFirstKeyJournal.namespaceIsAbsent(inExistingSupport: support, namespace: .pairedLiveActivity)
@@ -255,21 +255,31 @@ import DeviceCheck
         let support: URL
         let platform: String
         let signedAPNSEnvironment: String?
-        @MainActor static func activePairedIPadSupport() -> URL? {
+        @MainActor static func activePairedIOSSupport() -> URL? {
             #if os(iOS) && !targetEnvironment(simulator)
             guard UIApplication.shared.applicationState == .active,
                   UIApplication.shared.isProtectedDataAvailable,
-                  UIDevice.current.userInterfaceIdiom == .pad,
+                  pairedIOSPlatform != nil,
                   DCAppAttestService.shared.isSupported,
                   Bundle.main.bundleIdentifier == "dev.djconnect.ios",
-                  pairedIPadAPNSEnvironment != nil else { return nil }
+                  pairedIOSAPNSEnvironment != nil else { return nil }
             return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             #else
             return nil
             #endif
         }
 
-        private static var pairedIPadAPNSEnvironment: String? {
+        #if os(iOS) && !targetEnvironment(simulator)
+        @MainActor private static var pairedIOSPlatform: String? {
+            switch UIDevice.current.userInterfaceIdiom {
+            case .phone: "ios"
+            case .pad: "ipados"
+            default: nil
+            }
+        }
+        #endif
+
+        private static var pairedIOSAPNSEnvironment: String? {
             switch DJConnectPushEnvironment.internalSigningEnvironment {
             case "development": "sandbox"
             case "production": "production"
@@ -290,31 +300,38 @@ import DeviceCheck
             }
             let profile: String?
             let environment: String?
+            let platform: String
             if pairedLiveActivity {
-                guard activePairedIPadSupport() == support else { throw HostWakeFirstKeyAttempt.Failure.closed }
+                guard activePairedIOSSupport() == support, let hardwarePlatform = pairedIOSPlatform else {
+                    throw HostWakeFirstKeyAttempt.Failure.closed
+                }
                 profile = nil
-                environment = pairedIPadAPNSEnvironment
+                environment = pairedIOSAPNSEnvironment
+                platform = hardwarePlatform
             } else {
                 guard let embedded = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") else {
                     throw HostWakeFirstKeyAttempt.Failure.closed
                 }
                 profile = try digest(embedded, maximum: 1_048_576)
                 environment = nil
+                platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
             }
             return try .init(bundleID: bundleID, build: build, profileSHA256: profile,
                 executableSHA256: digest(executable, maximum: 134_217_728), support: support,
-                platform: UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios",
+                platform: platform,
                 signedAPNSEnvironment: environment)
             #else
             throw HostWakeFirstKeyAttempt.Failure.closed
             #endif
         }
         @MainActor var isStillCurrent: Bool {
+            #if os(iOS) && !targetEnvironment(simulator)
             if let signedAPNSEnvironment {
-                return Self.activePairedIPadSupport() == support &&
-                    Self.pairedIPadAPNSEnvironment == signedAPNSEnvironment &&
+                return Self.activePairedIOSSupport() == support && Self.pairedIOSPlatform == platform &&
+                    Self.pairedIOSAPNSEnvironment == signedAPNSEnvironment &&
                     Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == build
             }
+            #endif
             guard let now = try? Self.capture() else { return false }
             return now.bundleID == bundleID && now.build == build &&
                 now.profileSHA256 == profileSHA256 && now.executableSHA256 == executableSHA256 &&
