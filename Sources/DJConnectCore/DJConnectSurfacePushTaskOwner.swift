@@ -107,6 +107,7 @@ import Foundation
     private var readTask: Task<DJConnectSurfacePushReadResponse?, Error>?
     private var retainedReadTask: Task<DJConnectPassiveSession?, Error>?
     private var watchReadTask: Task<DJConnectWatchWidgetCache, Error>?
+    private var watchReadFloor: (coordinate: DJConnectSurfacePushCoordinate, value: DJConnectWatchWidgetReadFloor)?
     private var statusTask: Task<DJConnectSurfacePushStatus?, Error>?
     private var readGeneration = UUID()
     private var statusGeneration = UUID()
@@ -129,6 +130,7 @@ import Foundation
     /// custody, including same-visible-owner A→B→A and cancelled HTTP replies.
     public func withdrawLocally() {
         epoch = UUID(); registered = nil; coordinate = nil
+        watchReadFloor = nil
         admissionInUse?.withdraw(); admissionInUse = nil
         expiryTask?.cancel(); expiryTask = nil
         cancelReads()
@@ -368,17 +370,32 @@ import Foundation
             !Task.isCancelled && self.readGeneration == operation && self.scope == scope &&
                 self.hasReadCustody && self.candidate == value.candidate && grantIsCurrent()
         }
-        // Reuse the one registration read window and original Watch consent.
+        // A later read of this registration must use the same grant and cannot
+        // move behind an already accepted frame, even if the original grant could.
+        let retainedFloor = watchReadFloor.flatMap { $0.coordinate == value.coordinate ? $0.value : nil }
+        let floor = try retainedFloor ?? DJConnectWatchWidgetReadFloor(grant: grant)
+        guard floor.matches(grant) else { throw DJConnectError.invalidResponse }
         let pending = Task<DJConnectWatchWidgetCache, Error> {
             let transport = try value.client.nativeSurfaceBackgroundTransport()
             return try await transport.watchWidgetRead(value.read, original: value.receipt, grant: grant,
-                originalDeadline: value.pin.deadline, isCurrent: current)
+                originalDeadline: value.pin.deadline, floor: retainedFloor, isCurrent: current)
         }
         watchReadTask = pending
         defer { if readGeneration == operation { watchReadTask = nil } }
-        let result = try await withTaskCancellationHandler { try await pending.value } onCancel: { pending.cancel() }
-        guard current(), result.isCurrent(at: Date()) else { return nil }
-        return result
+        do {
+            let result = try await withTaskCancellationHandler { try await pending.value } onCancel: { pending.cancel() }
+            guard current(), result.isCurrent(at: Date()) else { return nil }
+            watchReadFloor = (value.coordinate, try floor.advancing(to: result.projection))
+            return result
+        } catch let error as DJConnectError {
+            if current() {
+                switch error {
+                case .authStale, .profile: withdrawLocally()
+                default: break
+                }
+            }
+            throw error
+        }
     }
 
     /// Revoke claims local withdrawal synchronously; remote completion grants nothing.
