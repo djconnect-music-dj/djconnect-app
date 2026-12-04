@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
-from macos_development_entitlements import signing_entitlements
+from macos_development_entitlements import APP_ATTEST, MAC_APP_ID, signing_entitlements
 
 
 class MacDevelopmentEntitlementsTests(unittest.TestCase):
@@ -55,3 +55,39 @@ class MacDevelopmentEntitlementsTests(unittest.TestCase):
             ):
                 with self.subTest(bundle=bundle, override=override), self.assertRaises(ValueError):
                     signing_entitlements(profile | override, {key: "development"}, bundle, identity, devices, now)
+
+    def test_only_exact_host_profile_can_grant_development_app_attest(self):
+        team = "ABCDE12345"
+        now = datetime.datetime(2026, 11, 3)
+        aps = "com.apple.developer.aps-environment"
+        certificate = b"fixture"
+        identity = hashlib.sha1(certificate).hexdigest()
+        devices = ["mini", "book"]
+
+        def result(bundle, grant, requested=None):
+            entitlements = {
+                "com.apple.developer.team-identifier": team,
+                "com.apple.application-identifier": f"{team}.{bundle}",
+                aps: "development",
+            }
+            if grant is not None:
+                entitlements[APP_ATTEST] = grant
+            profile = {
+                "Entitlements": entitlements, "TeamIdentifier": [team],
+                "ExpirationDate": now + datetime.timedelta(days=1), "Platform": ["OSX"],
+                "ProvisionedDevices": devices, "DeveloperCertificates": [certificate],
+            }
+            return signing_entitlements(profile, {aps: "development", **(requested or {})},
+                                        bundle, identity, devices, now)
+
+        for grant in ("development", ["development"], ["production", "development"]):
+            with self.subTest(grant=grant):
+                self.assertEqual(result(MAC_APP_ID, grant)[APP_ATTEST], "development")
+        for grant in (None, "production", ["production"], ["development", "*"], ["development", {}]):
+            with self.subTest(grant=grant):
+                signed = result(MAC_APP_ID, grant)
+                self.assertNotIn(APP_ATTEST, signed)
+                self.assertEqual(signed[aps], "development")
+        self.assertNotIn(APP_ATTEST, result(f"{MAC_APP_ID}.track-insight-widget", "development"))
+        with self.assertRaises(ValueError):
+            result(MAC_APP_ID, None, {APP_ATTEST: "development"})
