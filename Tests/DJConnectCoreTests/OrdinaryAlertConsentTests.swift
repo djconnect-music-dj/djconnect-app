@@ -131,6 +131,51 @@ import Testing
         #expect(journal.state.pending["dj_moments_v1"] != nil)
     }
 
+    @Test func exactPreDispatchRejectionReleasesOnlyItsOwnPendingOperation() async throws {
+        let journal = Journal()
+        await #expect(throws: Alert.Failure.self) {
+            _ = try await apply(.register(.askDJ, nativeToken: first, privateReplyReadback: true), journal: journal) { bytes in
+                let operation = try #require(fields(bytes)["operation_id"]?.string)
+                throw Alert.Failure.notDispatched(operation)
+            }
+        }
+        #expect(journal.state.pending.isEmpty)
+        await #expect(throws: Alert.Failure.self) {
+            _ = try await apply(.register(.moments, nativeToken: first, privateReplyReadback: false), journal: journal) { _ in
+                throw Alert.Failure.notDispatched(UUID().uuidString.lowercased())
+            }
+        }
+        #expect(journal.state.pending["dj_moments_v1"] != nil)
+    }
+
+    @Test func normalChoicesUseConfirmedVisibleRecipientAndWithdrawIndependently() async throws {
+        let journal = Journal()
+        var recorded: [(String, String)] = []
+        func reconcile(_ wanted: Set<Alert.Channel>, token: Data?, registration: String?) async throws {
+            try await Alert.reconcile(wanted: wanted, nativeToken: token, registrationID: registration,
+                scope: "app-lifecycle", transport: "current-transport", pairingGeneration: pairing,
+                environment: "production", storage: journal.storage, isCurrent: { true }) { path, bytes in
+                    #expect(path == Alert.path)
+                    let request = try fields(bytes)
+                    let action = try #require(request["action"]?.string)
+                    let channel = try #require(request["channel"]?.string)
+                    recorded.append((action, channel))
+                    return try response(request, state: action == "register" ? "registered" : "withdrawn",
+                        registration: "recipient-a", additional: ["channel": .string(channel),
+                            "consent_generation": .string(channel == "ask_dj" ? askConsent : momentsConsent)])
+                }
+        }
+
+        try await reconcile([.askDJ, .moments], token: first, registration: nil)
+        #expect(recorded.isEmpty)
+        try await reconcile([.askDJ, .moments], token: first, registration: "recipient-a")
+        try await reconcile([.askDJ, .moments], token: first, registration: "recipient-a")
+        try await reconcile([.moments], token: nil, registration: nil)
+        #expect(recorded.map { $0.0 + "/" + $0.1 } == ["register/ask_dj", "register/dj_moments_v1", "withdraw/ask_dj"])
+        #expect(journal.state.choices["ask_dj"]?.enabled == false)
+        #expect(journal.state.choices["dj_moments_v1"]?.enabled == true)
+    }
+
     @Test func readbackUsesThePendingActionAndCurrentPairedTransportWithoutSendingTokenAgain() async throws {
         let journal = Journal()
         await #expect(throws: URLError.self) {

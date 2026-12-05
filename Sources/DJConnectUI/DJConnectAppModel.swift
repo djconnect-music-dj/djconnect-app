@@ -1752,6 +1752,8 @@ public final class DJConnectAppModel: ObservableObject {
     private var liveActivityConsentTask: Task<Void, Never>?
     private var neutralPairedTransportTask: Task<Void, Never>?
     private var neutralPairedTransportRetryAfter: ContinuousClock.Instant?
+    private var ordinaryAlertConsentTask: Task<Void, Never>?
+    private var ordinaryAlertConsentNeedsReconcile = false
     private static let neutralHTTPSRouteKey = "DJConnectNeutralHTTPSRoute.v1"
     private var neutralAcceptedHTTPSStatus: DJConnectNeutralHTTPSRoute?
     private var nextLiveActivityConsentAttempt: Date?
@@ -13273,12 +13275,77 @@ public final class DJConnectAppModel: ObservableObject {
                           self.defaults.string(forKey: self.pairingSessionIDKey) == pairedSession else { throw CancellationError() }
                     return try Self.validatedIssuerBootstrapProof(response)
                 }, isCurrent: current)
+                self?.reconcileOrdinaryAlertChoices()
             } catch {
                 // Incomplete or stale server/service state never opens a role.
                 // The original journal prevents a later poll creating a new SDK key.
             }
         }
         #endif
+    }
+
+    private func reconcileOrdinaryAlertChoices() {
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard startBackgroundTasks, !monkeyTestingMode, !DJConnectLocalization.isQualificationProcess,
+              isAppInForeground, !isDemoMode, !isPresentingLiveGuest, pairingStatus == .paired,
+              let installation = defaults.string(forKey: haInstallIDKey),
+              let pairing = nativePushConsentPairing, let origin = neutralHTTPSOrigin(pairing: pairing) else { return }
+        guard ordinaryAlertConsentTask == nil else {
+            ordinaryAlertConsentNeedsReconcile = true
+            return
+        }
+
+        let askDJ = askDJNotificationsEnabled
+        let moments = momentNotificationsEnabled
+        let pairingEpoch = pairingTaskGeneration
+        let ownerEpoch = sessionHistory.responseEpoch
+        let tokenEpoch = hostWakeAPNSTokenEpoch
+        let registrationID = ordinaryAlertRecipientID
+        let nativeToken = registrationID == nil ? nil : hostWakeOriginalAPNSToken
+        let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
+        guard client.supportsNeutralPairedTransport else { return }
+
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.isAppInForeground && !self.isDemoMode && !self.isPresentingLiveGuest
+                && self.pairingStatus == .paired && self.pairingTaskGeneration == pairingEpoch
+                && self.sessionHistory.responseEpoch == ownerEpoch && self.hostWakeAPNSTokenEpoch == tokenEpoch
+                && self.nativePushConsentPairing == pairing && self.neutralHTTPSOrigin(pairing: pairing) == origin
+                && self.askDJNotificationsEnabled == askDJ && self.momentNotificationsEnabled == moments
+                && self.ordinaryAlertRecipientID == registrationID
+        }
+        ordinaryAlertConsentTask = Task { [weak self] in
+            defer {
+                if let self {
+                    self.ordinaryAlertConsentTask = nil
+                    if self.ordinaryAlertConsentNeedsReconcile {
+                        self.ordinaryAlertConsentNeedsReconcile = false
+                        self.reconcileOrdinaryAlertChoices()
+                    }
+                }
+            }
+            do {
+                try await client.reconcileOrdinaryAlertConsent(askDJ: askDJ, moments: moments, nativeToken: nativeToken,
+                    registrationID: registrationID, installation: installation, isCurrent: current)
+            } catch {
+                // The paired journal retains uncertain operations for receipt-only recovery.
+            }
+        }
+        #endif
+    }
+
+    private var ordinaryAlertRecipientID: String? {
+        guard notificationPermissionStatus == .granted, let nativeToken = hostWakeOriginalAPNSToken,
+              let token = currentAPNsPushToken, nativeToken.map({ String(format: "%02x", $0) }).joined() == token,
+              let registration = visiblePushRegistration,
+              registration.revokedID == nil, defaults.bool(forKey: pushRegisteredKey),
+              defaults.string(forKey: registeredPushTokenHashKey) == Self.pushTokenHash(token),
+              defaults.string(forKey: registeredPushEnvironmentKey) == Self.pushEnvironment.rawValue,
+              let bundleID = Bundle.main.bundleIdentifier,
+              defaults.string(forKey: registeredPushSignatureKey) == pushRegistrationSignature(
+                pushToken: token, pushEnvironment: Self.pushEnvironment, appBundleID: bundleID, locale: currentRequestLocale)
+        else { return nil }
+        return registration.activeID
     }
 
     private var directSessionPairedOrigin: URL? {
@@ -16028,6 +16095,7 @@ public final class DJConnectAppModel: ObservableObject {
         defaults.removeObject(forKey: lastPushErrorKey)
         refreshPushNotificationStatus()
         logPush("registered with Home Assistant client_type=\(identity.clientType.rawValue) env=\(canonicalEnvironment.rawValue) push_registered=true", level: .info)
+        reconcileOrdinaryAlertChoices()
     }
 
     private func rejectPushRegistration(
@@ -17170,6 +17238,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func saveVisiblePushChoices(askDJ: Bool, moments: Bool, updatesRegistration: Bool = true) {
+        let choicesChanged = askDJ != askDJNotificationsEnabled || moments != momentNotificationsEnabled
         if updatesRegistration, var state = visiblePushRegistration, let revokedCategories = state.revokedCategories {
             let givesAskDJConsent = askDJ && revokedCategories.contains("ask_dj")
             let givesMomentsConsent = moments && revokedCategories.contains("dj_moments_v1")
@@ -17187,6 +17256,7 @@ public final class DJConnectAppModel: ObservableObject {
             pendingMomentPairing = nil
         }
         guard updatesRegistration else { return }
+        if choicesChanged { reconcileOrdinaryAlertChoices() }
         if visiblePushCategories.isEmpty {
             unregisterPushNotifications(retireHostWake: false)
         } else {

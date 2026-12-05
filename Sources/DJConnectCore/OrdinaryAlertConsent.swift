@@ -5,7 +5,7 @@ import Security
 enum OrdinaryAlertConsent {
     static let path = "/api/djconnect/v1/push/native/installation/alerts/consent"
 
-    enum Channel: String, Sendable {
+    enum Channel: String, CaseIterable, Sendable {
         case askDJ = "ask_dj"
         case moments = "dj_moments_v1"
     }
@@ -64,8 +64,9 @@ enum OrdinaryAlertConsent {
         case rotated(Recipient)
     }
 
-    enum Failure: Error {
+    enum Failure: Error, Equatable {
         case outcomeUnresolved
+        case notDispatched(String)
     }
 
     struct ChoiceReceipt: Codable, Equatable, Sendable {
@@ -93,6 +94,7 @@ enum OrdinaryAlertConsent {
         let operationID: String
         let action: Action
         let transportOperationID: String
+        var expectedRegistrationID: String? = nil
     }
 
     struct State: Codable, Equatable {
@@ -108,6 +110,7 @@ enum OrdinaryAlertConsent {
                 && pending.allSatisfy {
                     let validLane = $0.value.action == .rotate ? $0.key == "recipient" : Channel(rawValue: $0.key) != nil
                     return validLane && DirectRichRequest.isUUID($0.value.operationID) && validID($0.value.transportOperationID)
+                        && ($0.value.expectedRegistrationID.map(validID) ?? true)
                 }
         }
     }
@@ -154,9 +157,57 @@ enum OrdinaryAlertConsent {
 
     @MainActor private static var inFlight: Set<String> = []
 
+    @MainActor static func reconcile(wanted: Set<Channel>, nativeToken: Data?, registrationID: String?,
+                                    scope: String, transport: String, pairingGeneration: String,
+                                    environment: String, storage: Storage,
+                                    isCurrent: @escaping @MainActor @Sendable () -> Bool,
+                                    exchange: (String, Data) async throws -> Data) async throws {
+        func execute(_ request: Request, expectedRegistrationID: String? = nil) async throws {
+            _ = try await perform(request, scope: scope, transport: transport, pairingGeneration: pairingGeneration,
+                environment: environment, storage: storage, isCurrent: isCurrent,
+                expectedRegistrationID: expectedRegistrationID, exchange: exchange)
+        }
+
+        // OFF uses its receipt even if the device token or visible recipient is gone.
+        var channelFailure: (any Error)?
+        for channel in Channel.allCases {
+            do {
+                try await execute(.status(.channel(channel)))
+                if !wanted.contains(channel), try storage.load().choices[channel.rawValue]?.enabled == true {
+                    try await execute(.submit(.withdraw(channel)))
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                channelFailure = channelFailure ?? error
+            }
+        }
+
+        try await execute(.status(.recipient))
+        if !wanted.isEmpty, let nativeToken, let registrationID, validID(registrationID) {
+            if let prior = try storage.load().recipient, prior.registrationID != registrationID {
+                try await execute(.submit(.rotate(nativeToken: nativeToken)), expectedRegistrationID: registrationID)
+            }
+            for channel in Channel.allCases where wanted.contains(channel) {
+                let state = try storage.load()
+                guard state.choices[channel.rawValue]?.enabled != true, state.pending[channel.rawValue] == nil else { continue }
+                do {
+                    try await execute(.submit(.register(channel, nativeToken: nativeToken, privateReplyReadback: channel == .askDJ)),
+                                      expectedRegistrationID: registrationID)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    channelFailure = channelFailure ?? error
+                }
+            }
+        }
+        if let channelFailure { throw channelFailure }
+    }
+
     @MainActor static func perform(_ request: Request, scope: String, transport: String, pairingGeneration: String,
                                    environment: String, storage: Storage,
                                    isCurrent: @escaping @MainActor @Sendable () -> Bool,
+                                   expectedRegistrationID: String? = nil,
                                    exchange: (String, Data) async throws -> Data) async throws -> Outcome? {
         guard !Task.isCancelled, isCurrent(), inFlight.insert(scope).inserted else { throw CancellationError() }
         defer { inFlight.remove(scope) }
@@ -170,7 +221,8 @@ enum OrdinaryAlertConsent {
         switch request {
         case .submit(let change):
             guard state.pending[lane.key] == nil else { throw Failure.outcomeUnresolved }
-            pending = .init(operationID: UUID().uuidString.lowercased(), action: change.action, transportOperationID: transport)
+            pending = .init(operationID: UUID().uuidString.lowercased(), action: change.action,
+                            transportOperationID: transport, expectedRegistrationID: expectedRegistrationID)
             path = Self.path
             body = try submission(change, state: state, operation: pending.operationID, transport: transport, environment: environment)
             state.pending[lane.key] = pending
@@ -182,10 +234,17 @@ enum OrdinaryAlertConsent {
             body = try DirectRichWireJSON.object(commonFields(pending.operationID, transport: transport, environment: environment))
                 .canonicalData()
         }
-        let response = try await exchange(path, body)
+        let response: Data
+        do {
+            response = try await exchange(path, body)
+        } catch Failure.notDispatched(let operationID) where path == Self.path && operationID == pending.operationID {
+            guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+            state.pending[lane.key] = nil
+            try storage.save(state)
+            throw Failure.notDispatched(operationID)
+        }
         guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
-        let outcome = try accept(response, action: pending.action, lane: lane, state: &state, operation: pending.operationID,
-                                 pairingGeneration: pairingGeneration)
+        let outcome = try accept(response, pending: pending, lane: lane, state: &state, pairingGeneration: pairingGeneration)
         state.pending[lane.key] = nil
         try storage.save(state)
         return outcome
@@ -222,14 +281,16 @@ enum OrdinaryAlertConsent {
         return try DirectRichWireJSON.object(fields).canonicalData()
     }
 
-    private static func accept(_ data: Data, action: Action, lane: Lane, state: inout State,
-                               operation: String, pairingGeneration: String) throws -> Outcome {
+    private static func accept(_ data: Data, pending: Pending, lane: Lane, state: inout State,
+                               pairingGeneration: String) throws -> Outcome {
         let common: Set<String> = ["version", "state", "operation_id", "pairing_generation", "registration_id"]
         guard let fields = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
-              fields["version"] == .integer(1), fields["operation_id"] == .string(operation),
+              fields["version"] == .integer(1), fields["operation_id"] == .string(pending.operationID),
               fields["pairing_generation"] == .string(pairingGeneration),
-              let registrationID = fields["registration_id"]?.string, validID(registrationID)
+              let registrationID = fields["registration_id"]?.string, validID(registrationID),
+              pending.expectedRegistrationID.map({ $0 == registrationID }) ?? true
         else { throw DJConnectError.invalidResponse }
+        let action = pending.action
         if action == .rotate {
             guard Set(fields.keys) == common.union(["recipient_generation"]), fields["state"] == .string("rotated"),
                   let previous = state.recipient, registrationID != previous.registrationID,

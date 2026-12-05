@@ -3,7 +3,7 @@ import Foundation
 /// Shared fixed-request dispatch. No redirects, retries, endpoint selection or
 /// credential construction. Callers retain their own authority/status policies.
 enum DJConnectBoundedHTTPTransport {
-    struct Response:Sendable { let data:Data; let mime:String }
+    struct Response:Sendable { let data:Data; let mime:String; let statusCode:Int }
 
     @MainActor static func send(_ request:URLRequest,using session:URLSession,maximumBytes:Int,
         beforeDispatch:@escaping @MainActor @Sendable () throws -> Void,
@@ -43,6 +43,7 @@ private final class BoundedHTTPReply:NSObject,URLSessionDataDelegate,@unchecked 
     private let validate:@Sendable (HTTPURLResponse)throws->String
     private var expectedLength:Int64 = -1
     private var mime:String?
+    private var statusCode:Int?
     private var body = Data()
     private var result:Result<DJConnectBoundedHTTPTransport.Response,any Error>?
     private var continuation:CheckedContinuation<DJConnectBoundedHTTPTransport.Response,any Error>?
@@ -79,7 +80,7 @@ private final class BoundedHTTPReply:NSObject,URLSessionDataDelegate,@unchecked 
                 guard http.expectedContentLength <= Int64(limit) else {
                     throw DJConnectError.payloadTooLarge(limitBytes:limit,actualBytes:nil)
                 }
-                mime = checkedMIME;expectedLength = http.expectedContentLength
+                mime = checkedMIME;statusCode = http.statusCode;expectedLength = http.expectedContentLength
             }
             completionHandler(.allow)
         } catch { finish(.failure(error));completionHandler(.cancel) }
@@ -95,9 +96,9 @@ private final class BoundedHTTPReply:NSObject,URLSessionDataDelegate,@unchecked 
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:(any Error)?) {
         let outcome:Result<DJConnectBoundedHTTPTransport.Response,any Error> = lock.withLock {
-            guard result == nil,error == nil,isCurrent(),let mime,
+            guard result == nil,error == nil,isCurrent(),let mime,let statusCode,
                   expectedLength < 0 || expectedLength == body.count else { return .failure(DJConnectError.invalidResponse) }
-            return .success(.init(data:body,mime:mime))
+            return .success(.init(data:body,mime:mime,statusCode:statusCode))
         }
         finish(outcome)
     }

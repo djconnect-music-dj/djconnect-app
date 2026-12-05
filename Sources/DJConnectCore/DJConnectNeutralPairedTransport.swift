@@ -1036,9 +1036,10 @@ extension DJConnectClient {
         #endif
     }
 
-    /// Submit an explicit app-alert choice or recover its receipt on the paired HTTPS route.
-    @MainActor func performOrdinaryAlertConsent(_ operation: OrdinaryAlertConsent.Request, installation: String,
-        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> OrdinaryAlertConsent.Outcome? {
+    /// Reconcile visible app-alert choices on the original verified mobile pairing.
+    @MainActor public func reconcileOrdinaryAlertConsent(askDJ: Bool, moments: Bool, nativeToken: Data?,
+        registrationID: String?, installation: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         #if os(iOS) && !targetEnvironment(simulator)
         guard !DJConnectLocalization.isQualificationProcess, let origin = Self.neutralPairedHTTPSOrigin(baseURL),
               let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
@@ -1074,14 +1075,12 @@ extension DJConnectClient {
         config.timeoutIntervalForResource = 35
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        return try await OrdinaryAlertConsent.perform(operation, scope: scope, transport: pairing.operation,
-            pairingGeneration: pairing.generation, environment: environment, storage: .keychain(scope: scope),
-            isCurrent: pairedCurrent) { path, body in
+        func exchange(_ path: String, _ body: Data?) async throws -> Data {
             var target = URLComponents(url: origin, resolvingAgainstBaseURL: false)
             target?.percentEncodedPath = path
             guard let url = target?.url else { throw DJConnectError.invalidResponse }
             var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 35)
-            request.httpMethod = "POST"
+            request.httpMethod = body == nil ? "GET" : "POST"
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -1091,13 +1090,32 @@ extension DJConnectClient {
                 request, using: session, maximumBytes: 4096,
                 beforeDispatch: { guard pairedCurrent() else { throw CancellationError() } },
                 validateResponse: { response in
-                    guard response.statusCode == 200, response.mimeType?.lowercased() == "application/json",
+                    guard [200, 409].contains(response.statusCode), response.mimeType?.lowercased() == "application/json",
                           response.value(forHTTPHeaderField: "Cache-Control") == "no-store"
                     else { throw DJConnectError.invalidResponse }
                     return "application/json"
                 })
+            if reply.statusCode == 409 {
+                let fields = try DirectRichWireJSON.parse(reply.data, maximumBytes: 4096).object
+                if let fields, Set(fields.keys) == ["error", "operation_id"],
+                   fields["error"] == .string("ordinary_alert_not_dispatched"),
+                   let operation = fields["operation_id"]?.string {
+                    throw OrdinaryAlertConsent.Failure.notDispatched(operation)
+                }
+                throw DJConnectError.invalidResponse
+            }
             return reply.data
         }
+        let support = try await exchange(OrdinaryAlertConsent.path, nil)
+        guard try DirectRichWireJSON.parse(support, maximumBytes: 4096).object
+            == ["version": .integer(1), "not_dispatched_readback": .bool(true)]
+        else { throw DJConnectError.invalidResponse }
+        let wanted = Set<OrdinaryAlertConsent.Channel>([askDJ ? .askDJ : nil, moments ? .moments : nil].compactMap { $0 })
+        try await OrdinaryAlertConsent.reconcile(wanted: wanted, nativeToken: nativeToken, registrationID: registrationID,
+            scope: scope, transport: pairing.operation, pairingGeneration: pairing.generation, environment: environment,
+            storage: .keychain(scope: scope), isCurrent: pairedCurrent) { path, body in
+                try await exchange(path, body)
+            }
         #else
         throw DJConnectError.invalidResponse
         #endif
