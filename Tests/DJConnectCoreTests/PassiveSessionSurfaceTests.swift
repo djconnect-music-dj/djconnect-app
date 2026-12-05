@@ -774,21 +774,27 @@ private func passiveResponseObject(_ response: DJConnectPassiveSurfaceResponse) 
 }
 
 @Test(.isolatedClientResources) @MainActor func passiveExpiredImageCannotPublishAfterItsOriginalDeadline() async throws {
-    let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    let expires = Date().addingTimeInterval(0.7)
-    let response = try passiveCurrent { $0["expires_at"] = formatter.string(from: expires) }
-    let model = PassiveSessionSurfaceModel(), png = try passivePNG()
-    var waiting: CheckedContinuation<Data, Never>?
-    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in response },
-        read: { _, _, _ in response }, image: { _, _ in await withCheckedContinuation { waiting = $0 } })
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let response = try passiveCurrent()
+    let png = try passivePNG()
+    var expiredTime: Date?
+    var loadedImageUnderGrant = false
+    let model = PassiveSessionSurfaceModel(publicationTime: { expiredTime ?? Date() })
+    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in
+        try passiveCurrent { $0["expires_at"] = formatter.string(from: Date().addingTimeInterval(5)) }
+    }, read: { _, _, _ in response }, image: { _, observation in
+        let expiry = try #require(DJConnectHistoryEntry.date(observation.passive_session.expires_at))
+        loadedImageUnderGrant = model.caches[.widget]?.isCurrent(at: Date()) == true
+        expiredTime = expiry.addingTimeInterval(0.05)
+        return png
+    })
     model.bind(owner: "A", sessionID: response.passive_session.session_id, foreground: true)
     await model.discover(services)
-    let pending = Task { await model.setEnabled(true, surface: .widget, services: services) }
-    for _ in 0..<100 where waiting == nil { try await Task.sleep(for: .milliseconds(5)) }
-    #expect(waiting != nil)
-    try await Task.sleep(for: .seconds(max(0, expires.timeIntervalSinceNow) + 0.05))
-    waiting?.resume(returning: png); await pending.value
-    #expect(model.caches[.widget] == nil || model.caches[.widget]?.isCurrent(at: Date()) == false)
+    await model.setEnabled(true, surface: .widget, services: services)
+    let afterExpiry = try #require(expiredTime)
+    #expect(loadedImageUnderGrant)
+    #expect(model.caches[.widget]?.isCurrent(at: afterExpiry) != true)
     #expect(model.caches[.widget]?.pixels.isEmpty != false)
 }
 

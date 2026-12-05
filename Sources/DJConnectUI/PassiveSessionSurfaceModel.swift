@@ -67,7 +67,14 @@ import DJConnectCore
     private var lastInvalidationSequence = -1
     private var automaticAttempts: Set<DJConnectPassiveSurface> = []
     private var lastDiagnosticConfiguration: Set<DJConnectPassiveSurface>?
-    public init() {}
+    private let publicationTime: () -> Date
+
+    public convenience init() { self.init(publicationTime: Date.init) }
+
+    init(publicationTime: @escaping () -> Date) {
+        self.publicationTime = publicationTime
+    }
+
     public func enabled(_ surface: DJConnectPassiveSurface) -> Bool { grants[surface] != nil }
     public func busy(_ surface: DJConnectPassiveSurface) -> Bool { tasks[surface] != nil }
 
@@ -354,7 +361,7 @@ import DJConnectCore
     }
     private func accept(_ result: DJConnectPassiveSurfaceResponse, surface: DJConnectPassiveSurface,
                         captured: UUID, version: UUID, originalClock: DJConnectNativeSurfaceClockCapture, services: Services) async throws {
-        let p = result.passive_session, now = Date()
+        let p = result.passive_session, now = publicationTime()
         guard current(captured, version, surface), !Task.isCancelled, let sessionID,
               result.validates(sessionID: sessionID, surface: surface, projectionVersion: grants[surface]?.projectionVersion ?? 1), grants[surface]?.id == result.grant_id,
               let asOf = DJConnectHistoryEntry.date(p.as_of), abs(asOf.timeIntervalSince(now)) <= 30 else {
@@ -406,13 +413,13 @@ import DJConnectCore
             onDiagnostic?("cache_ready surface=\(surface.rawValue) playback=\(p.currentPlayback(at: now) != nil) contribution=\(p.currentContribution(at: now) != nil) artwork=\(p.artwork.count)")
         }
         phases[surface] = .ready; notify(); scheduleExpiry()
-        for a in p.artwork where pixels[a.slot] == nil && p.currentArtwork(slot: a.slot, at: Date()) != nil {
+        for a in p.artwork where pixels[a.slot] == nil && p.currentArtwork(slot: a.slot, at: publicationTime()) != nil {
             guard current(captured, version, surface), !Task.isCancelled,
-                  grants[surface]?.id == result.grant_id, originalCache.isCurrent(at: Date()) else { return }
+                  grants[surface]?.id == result.grant_id, originalCache.isCurrent(at: publicationTime()) else { return }
             do {
                 let data = try await services.image(a, result)
                 guard current(captured, version, surface), !Task.isCancelled,
-                      grants[surface]?.id == result.grant_id, originalCache.isCurrent(at: Date()) else { return }
+                      grants[surface]?.id == result.grant_id, originalCache.isCurrent(at: publicationTime()) else { return }
                 guard Self.validPixels(data) else { continue }
                 pixels[a.slot] = data
             } catch {
@@ -420,7 +427,7 @@ import DJConnectCore
                 // Missing/expired/unavailable cover never borrows another slot.
             }
         }
-        let publishedAt = Date()
+        let publishedAt = publicationTime()
         guard current(captured, version, surface), !Task.isCancelled,
               grants[surface]?.id == result.grant_id, originalCache.isCurrent(at: publishedAt) else { return }
         let valid = pixels.filter { p.currentArtwork(slot: $0.key, at: publishedAt) != nil }
