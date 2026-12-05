@@ -13,7 +13,7 @@ private struct SessionProvider: TimelineProvider {
     func getSnapshot(in context: Context, completion: @escaping (SessionEntry) -> Void) {
         completion(placeholder(in: context))
     }
-    func getTimeline(in context: Context, completion: @escaping (Timeline<SessionEntry>) -> Void) {
+    func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<SessionEntry>) -> Void) {
         guard !context.isPreview else {
             completion(Timeline(entries: [placeholder(in: context)], policy: .never))
             return
