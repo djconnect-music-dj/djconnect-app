@@ -1036,6 +1036,73 @@ extension DJConnectClient {
         #endif
     }
 
+    /// Submit an explicit app-alert choice or recover its receipt on the paired HTTPS route.
+    @MainActor func performOrdinaryAlertConsent(_ operation: OrdinaryAlertConsent.Request, installation: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> OrdinaryAlertConsent.Outcome? {
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard !DJConnectLocalization.isQualificationProcess, let origin = Self.neutralPairedHTTPSOrigin(baseURL),
+              let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
+              let token = try tokenStore.loadToken(), !token.isEmpty, isCurrent()
+        else { throw DJConnectError.invalidResponse }
+        let neutralScope = neutralPairedKeyScope(installation: installation, environment: environment, token: token)
+        let established = NeutralPairedTransportEstablishedKey(scope: neutralScope)
+        guard let key = try established.load(), key.publicSPKI != nil else { throw DJConnectError.invalidResponse }
+        let (journal, _) = try NeutralPairedTransportJournal(name: neutralScope).current()
+        guard let receipt = try journal.savedReceipt() else { throw DJConnectError.invalidResponse }
+        let pairedOriginal = try journal.original()
+        let original = try NeutralPairedTransportChallenge(reply: pairedOriginal, installation: installation,
+            clientType: identity.clientType.rawValue, environment: environment, started: .now, metadataOnly: true)
+        let pairing = try original.hostWakePairing(from: receipt)
+        guard pairing.operation == key.operation,
+              let fields = try DirectRichWireJSON.parse(pairedOriginal, maximumBytes: 4096).object?["original"]?.object,
+              let owner = fields["owner_binding"]?.string else { throw DJConnectError.invalidResponse }
+        let scope = try DirectRichWireJSON.array([
+            .string("DJC-ORDINARY-ALERT-CUSTODY-V1"), .string(neutralScope),
+            .string(pairing.credential), .string(pairing.generation), .string(owner), .string(environment),
+        ]).digest()
+        let pairedCurrent: @MainActor @Sendable () -> Bool = {
+            !Task.isCancelled && isCurrent() && Int64(Date().timeIntervalSince1970 * 1000) < pairing.expiresAt
+                && Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment
+                && (try? self.tokenStore.loadToken()) == token && (try? established.load()) == key
+        }
+        try await validateNeutralTransportOrigin(expectedInstallationID: installation, isCurrent: pairedCurrent)
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForResource = 35
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        return try await OrdinaryAlertConsent.perform(operation, scope: scope, transport: pairing.operation,
+            pairingGeneration: pairing.generation, environment: environment, storage: .keychain(scope: scope),
+            isCurrent: pairedCurrent) { path, body in
+            var target = URLComponents(url: origin, resolvingAgainstBaseURL: false)
+            target?.percentEncodedPath = path
+            guard let url = target?.url else { throw DJConnectError.invalidResponse }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 35)
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(self.identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
+            request.setValue(self.identity.clientType.rawValue, forHTTPHeaderField: "X-DJConnect-Client-Type")
+            let reply = try await DJConnectBoundedHTTPTransport.send(
+                request, using: session, maximumBytes: 4096,
+                beforeDispatch: { guard pairedCurrent() else { throw CancellationError() } },
+                validateResponse: { response in
+                    guard response.statusCode == 200, response.mimeType?.lowercased() == "application/json",
+                          response.value(forHTTPHeaderField: "Cache-Control") == "no-store"
+                    else { throw DJConnectError.invalidResponse }
+                    return "application/json"
+                })
+            return reply.data
+        }
+        #else
+        throw DJConnectError.invalidResponse
+        #endif
+    }
+
     /// The caller retains the original active Live Activity purpose and its
     /// explicit opt-in. The result is a short-lived first-role receipt only.
     @MainActor func verifyOrdinaryHostWakeRole(installation: String, purpose: DirectRichReadCustody.OriginalPurposeContext,
