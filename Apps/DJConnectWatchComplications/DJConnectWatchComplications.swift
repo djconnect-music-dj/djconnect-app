@@ -13,7 +13,7 @@ private struct SessionProvider: TimelineProvider {
     func getSnapshot(in context: Context, completion: @escaping (SessionEntry) -> Void) {
         completion(placeholder(in: context))
     }
-    func getTimeline(in context: Context, completion: @escaping (Timeline<SessionEntry>) -> Void) {
+    func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<SessionEntry>) -> Void) {
         guard !context.isPreview else {
             completion(Timeline(entries: [placeholder(in: context)], policy: .never))
             return
@@ -22,14 +22,28 @@ private struct SessionProvider: TimelineProvider {
         let confirmed = confirmedEntry(at: now)
         let store = context.family == .accessoryRectangular ? DJConnectWatchWidgetTimelineStore() : nil
         let snapshot = store?.snapshot(at: now)
-        if let snapshot {
+        if let snapshot, snapshot.hasBootIdentity {
             let positive = timeline(at: now, confirmed: confirmed, cache: snapshot.playback)
             if store?.isCurrent(snapshot, at: Date()) == true {
                 completion(positive)
                 return
             }
         }
-        completion(timeline(at: now, confirmed: confirmed, cache: nil))
+        guard store != nil else {
+            completion(timeline(at: now, confirmed: confirmed, cache: nil))
+            return
+        }
+        Task { @MainActor in
+            let retained = await DJConnectWatchWidgetRetainedRead.read()
+            let receivedAt = Date()
+            let confirmed = confirmedEntry(at: receivedAt)
+            let playback: DJConnectWatchWidgetCache? = switch retained {
+            case .unavailable: snapshot.flatMap { store?.isCurrent($0, at: receivedAt) == true ? $0.playback : nil }
+            case .unconfirmed: nil
+            case .confirmed(let value): value.isCurrent ? value.playback : nil
+            }
+            completion(timeline(at: receivedAt, confirmed: confirmed, cache: playback))
+        }
     }
 
     private func timeline(at now: Date, confirmed: DJConnectWatchStackEntry?,

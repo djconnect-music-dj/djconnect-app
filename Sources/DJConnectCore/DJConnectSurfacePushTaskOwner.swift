@@ -129,6 +129,7 @@ import Foundation
     /// No await precedes local withdrawal. Old completions cannot refill read
     /// custody, including same-visible-owner A→B→A and cancelled HTTP replies.
     public func withdrawLocally() {
+        if role == .widget, scope?.clientType == "watchos" { DJConnectWatchWidgetRetainedRead.withdraw() }
         epoch = UUID(); registered = nil; coordinate = nil
         watchReadFloor = nil
         admissionInUse?.withdraw(); admissionInUse = nil
@@ -140,6 +141,9 @@ import Foundation
     }
     public func observe(_ next: Candidate?) {
         guard next != candidate else { return }
+        if role == .widget, scope?.clientType == "watchos", registered != nil {
+            DJConnectWatchWidgetRetainedRead.withdraw()
+        }
         if task != nil || phase == .uncertain {
             cancelReads()
             registered = nil; admissionInUse?.withdraw()
@@ -385,7 +389,12 @@ import Foundation
         do {
             let result = try await withTaskCancellationHandler { try await pending.value } onCancel: { pending.cancel() }
             guard current(), result.isCurrent(at: Date()) else { return nil }
-            watchReadFloor = (value.coordinate, try floor.advancing(to: result.projection))
+            let acceptedFloor = try floor.advancing(to: result.projection)
+            watchReadFloor = (value.coordinate, acceptedFloor)
+            if let realm = value.candidate.environment, let environment = DJConnectPushEnvironment(rawValue: realm) {
+                try? DJConnectWatchWidgetRetainedRead.retain(origin: scope.origin, environment: environment,
+                    receipt: value.receipt, credential: value.read, floor: acceptedFloor, originalDeadline: value.pin.deadline)
+            }
             return result
         } catch let error as DJConnectError {
             if current() {

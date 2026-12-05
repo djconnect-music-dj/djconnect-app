@@ -349,6 +349,7 @@
 		6F98B31E19DA6D028635DE91 /* DJConnectProfileDJSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B98E4AF219BB5F6995CDEFEE /* DJConnectProfileDJSettings.swift */; };
 		701A89E28F359D2A1A439837 /* DJConnectUIIOS.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 48D4F75F261BB3FACEF2EA26 /* DJConnectUIIOS.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		702C065C979A3AB5E74B1EEA /* AudioPlaybackCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2C36CDC39D17302DD319CDF /* AudioPlaybackCoordinatorTests.swift */; };
+		704345CCBDA3AF4E339B0016 /* DJConnectWatchWidgetRetainedRead.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19E7BC2E82840F6C780E9BD1 /* DJConnectWatchWidgetRetainedRead.swift */; };
 		707E62DF30FF786BD7E470DE /* LiveImpressionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FD2A0176CA2CA3B55BF7FA0 /* LiveImpressionView.swift */; };
 		70984AB68E0CA7EB8831FB43 /* VibeScapeMetalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4311012BC57C3BB668C770 /* VibeScapeMetalView.swift */; };
 		70AA9E232421D0B944F630F8 /* OrdinaryAlertConsent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85659C31B8894F4CE076727E /* OrdinaryAlertConsent.swift */; };
@@ -715,6 +716,7 @@
 		EADC746E1BD29DBA39019FE6 /* DJConnectSessionPersona.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33C7E24114BDED800B0E978B /* DJConnectSessionPersona.swift */; };
 		EAF530F7232AAD50656CB475 /* RendezvousSubmitChallengeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13932498398222B19947D401 /* RendezvousSubmitChallengeTests.swift */; };
 		EB55913889AF937ED276C432 /* ProfileDJSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E73FECA896259829EBF9F4E8 /* ProfileDJSettingsModel.swift */; };
+		EBF8222D8E129D79092624BE /* DJConnectWatchWidgetRetainedRead.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19E7BC2E82840F6C780E9BD1 /* DJConnectWatchWidgetRetainedRead.swift */; };
 		EC5DEAE06E5445F73A71554E /* surface-push-v3-actual-ha-original-clock-context.json in Resources */ = {isa = PBXBuildFile; fileRef = 480D673788617464110A16EC /* surface-push-v3-actual-ha-original-clock-context.json */; };
 		EC939C0B0CCC6CE244B5D96E /* RendezvousHandleJournalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6073F33B3F147C8DF364D31E /* RendezvousHandleJournalStore.swift */; };
 		ECBFD50B42301D752335A5D6 /* RendezvousSubmissionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 535EA0E5A19516DB2B1C541E /* RendezvousSubmissionTests.swift */; };
@@ -773,6 +775,7 @@
 		FD1A53B0DFA3BD326F5A843F /* DJConnectGuestInvitation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5F13842086E21F1FACABC83 /* DJConnectGuestInvitation.swift */; };
 		FD78DA01BA9893750ABAE956 /* DJConnectPassiveSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = D67D7549924B4B6A1B783938 /* DJConnectPassiveSession.swift */; };
 		FD90796341B6B4EFD2E3B540 /* DJConnectMusicOrigin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 688339035D71A4F438D4EBB6 /* DJConnectMusicOrigin.swift */; };
+		FD98766BDAD6A2AF392511B6 /* DJConnectWatchWidgetRetainedRead.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19E7BC2E82840F6C780E9BD1 /* DJConnectWatchWidgetRetainedRead.swift */; };
 		FDB23D4A269EF48A1E991285 /* MusicOriginContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CC4CAD6A524BB175C1B3E1A /* MusicOriginContentView.swift */; };
 		FE38A5777B25ACAEC8B83234 /* TrackInsightShareViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9050D0044AD0503337A3699E /* TrackInsightShareViews.swift */; };
 		FE3FB8B8A73157BA5B79B8B9 /* DJConnectRendezvousRecoveryChallenge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07A1B33EA859F5617C2C2371 /* DJConnectRendezvousRecoveryChallenge.swift */; };
@@ -1047,6 +1050,7 @@
 		17919B283CC14F9BC5B8D295 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		18875F32AC3756200F2E7128 /* RendezvousHTTPInteropTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RendezvousHTTPInteropTests.swift; sourceTree = "<group>"; };
 		19555057252E624E7DD717FE /* RendezvousBuildProfileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RendezvousBuildProfileTests.swift; sourceTree = "<group>"; };
+		19E7BC2E82840F6C780E9BD1 /* DJConnectWatchWidgetRetainedRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJConnectWatchWidgetRetainedRead.swift; sourceTree = "<group>"; };
 		1B6C5195131274D6E224526C /* ForYouLandscape.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForYouLandscape.swift; sourceTree = "<group>"; };
 		1C1AEB2C655A789533668440 /* DJConnectWatchComplications.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DJConnectWatchComplications.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		1C89236185FECBBE7673378F /* AskDJMomentsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskDJMomentsController.swift; sourceTree = "<group>"; };
@@ -1683,6 +1687,7 @@
 				906371AAB99C0F06424B1789 /* DJConnectWatchProxyModels.swift */,
 				DB9CA48949CC3F1C66897A37 /* DJConnectWatchProxyRequests.swift */,
 				0881B4CB6B2A6184953C83A1 /* DJConnectWatchSessionSpeech.swift */,
+				19E7BC2E82840F6C780E9BD1 /* DJConnectWatchWidgetRetainedRead.swift */,
 				CDE973EC0D9C7884A1B597A6 /* DJConnectWebSocketFastPath.swift */,
 				CD94D01429C701E3E5A3FDEF /* DJConnectWebSocketSessionAuthProvider.swift */,
 				533A2B0B559B3A6146C1454C /* HostWakeFirstKeyJournal.swift */,
@@ -2900,6 +2905,7 @@
 				EDC18A4F8895DECED14484DE /* DJConnectWatchProxyModels.swift in Sources */,
 				DA66E5C33442E0AB0CD476FA /* DJConnectWatchProxyRequests.swift in Sources */,
 				43C6FE004D9CB6175B93A906 /* DJConnectWatchSessionSpeech.swift in Sources */,
+				704345CCBDA3AF4E339B0016 /* DJConnectWatchWidgetRetainedRead.swift in Sources */,
 				55CEB96E8E6294AEC1BBDA92 /* DJConnectWebSocketFastPath.swift in Sources */,
 				68CB545DCD87BC70664887AF /* DJConnectWebSocketSessionAuthProvider.swift in Sources */,
 				08058EBE93DD6ABC1052E4AF /* DirectRichFrame.swift in Sources */,
@@ -3050,6 +3056,7 @@
 				8FFA7E34BEE60E4AD8986C11 /* DJConnectWatchProxyModels.swift in Sources */,
 				0358B74BE44A17F99AB358A0 /* DJConnectWatchProxyRequests.swift in Sources */,
 				7477F9EE0A7BB53C4066295C /* DJConnectWatchSessionSpeech.swift in Sources */,
+				EBF8222D8E129D79092624BE /* DJConnectWatchWidgetRetainedRead.swift in Sources */,
 				3C5DC3E81B25098CBA7AED72 /* DJConnectWebSocketFastPath.swift in Sources */,
 				59138BA2E82A81F820D57960 /* DJConnectWebSocketSessionAuthProvider.swift in Sources */,
 				A70E41BC93C25BE8BDECA514 /* DirectRichFrame.swift in Sources */,
@@ -3205,6 +3212,7 @@
 				30C63E92E0B6AF0C2CDAF8D0 /* DJConnectWatchProxyModels.swift in Sources */,
 				506A0D6F7DCECDE9475F3B31 /* DJConnectWatchProxyRequests.swift in Sources */,
 				010E71541E94329C211CD248 /* DJConnectWatchSessionSpeech.swift in Sources */,
+				FD98766BDAD6A2AF392511B6 /* DJConnectWatchWidgetRetainedRead.swift in Sources */,
 				0583DD9E73B863DC3460B74E /* DJConnectWebSocketFastPath.swift in Sources */,
 				74EBED3FC200F76CB8B57E68 /* DJConnectWebSocketSessionAuthProvider.swift in Sources */,
 				27E3DB0DDDF269374F27F870 /* DirectRichFrame.swift in Sources */,
