@@ -884,12 +884,13 @@ public final class DJConnectClient: Sendable {
                 guard bytes.count <= 65536 else { throw DJConnectError.invalidResponse }
                 return try JSONDecoder().decode(WidgetReauthorizationOperation.Record.self,from:bytes)
             }
-            let operation = try load()?.operationID ?? DJConnectOperationIdentity.uuidV7(milliseconds:Int(Date().timeIntervalSince1970*1000))
             let reauth = WidgetReauthorizationOperation.Ports(load:load,save:{ record in
                 let bytes = try JSONEncoder().encode(record)
                 guard bytes.count <= 65536 else { throw DJConnectError.invalidResponse }
                 try bytes.write(to:destination,options:[.atomic,.completeFileProtection])
-            },ownerCurrent:ownerCurrent,current:{ ownerCurrent() && $0.isCurrent() },challenge:{
+            },ownerCurrent:ownerCurrent,current:{ ownerCurrent() && $0.isCurrent() },newOperationID:{
+                DJConnectOperationIdentity.uuidV7(milliseconds:Int(Date().timeIntervalSince1970*1000))
+            },challenge:{ operation in
                 try await self.requestWidgetReauthorizationChallenge(operationID:operation,receipt:receipt,
                     apnsEnvironment:apnsEnvironment,isCurrent:isCurrent)
             },assertion:{ key,hash in
@@ -901,7 +902,7 @@ public final class DJConnectClient: Sendable {
             },status:{ challenge in
                 try await self.completeWidgetReauthorization("status",challenge:challenge,proof:nil,isCurrent:isCurrent)
             })
-            try await WidgetReauthorizationOperation.run(operationID:operation,key:key,receipt:receipt,ports:reauth)
+            try await WidgetReauthorizationOperation.run(key:key,receipt:receipt,ports:reauth)
         }
         #else
         throw DJConnectError.invalidResponse

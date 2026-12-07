@@ -4,6 +4,7 @@ All notable changes to DJConnect App are documented here.
 
 ## Unreleased
 
+- Restore widget updates by opening a fresh authorization challenge after a confirmed challenge expires.
 - Start Live Activity background enrollment from the verified paired witness and its relay offer.
 - Restore automatic push enrollment after restarting or pairing the Apple app again.
 

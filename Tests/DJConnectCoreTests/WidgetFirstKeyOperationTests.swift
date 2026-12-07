@@ -234,6 +234,7 @@ import Testing
     let producer:(data:Data,receipt:Data,operation:String,expiry:Int64)
     let key = Data(repeating:7,count:32).base64EncodedString()
     var bytes:Data?, owner = true, expired = false
+    var replacementOperation: String?
     var hold:Stage?, fail:Stage?
     let latch = WidgetFirstKeyLatch()
     var events:[String] = []
@@ -247,12 +248,48 @@ import Testing
     }
     func ports() -> WidgetReauthorizationOperation.Ports {
         .init(load:{try self.record()},save:{self.bytes = try JSONEncoder().encode($0);self.events.append("store."+$0.phase.rawValue)},
-            ownerCurrent:{self.owner},current:{self.owner && $0.isCurrent(nowMS:self.producer.expiry-(self.expired ? 0 : 60_000),uptime:101)},
-            challenge:{try await self.called(.challenge);return try .parse(self.producer.data,operationID:self.producer.operation,receipt:self.producer.receipt,nowMS:self.producer.expiry-60_000,requestedUptime:100,uptime:101)},
+            ownerCurrent:{self.owner},current:{ challenge in
+                let expired = self.expired && challenge.operationID == self.producer.operation
+                return self.owner && challenge.isCurrent(nowMS:self.producer.expiry-(expired ? 0 : 60_000),uptime:101)
+            },newOperationID:{ self.replacementOperation ?? self.producer.operation },challenge:{ operation in
+                try await self.called(.challenge)
+                var response = try #require(JSONSerialization.jsonObject(with:self.producer.data) as? [String:Any])
+                response["operation_id"] = operation
+                return try .parse(WidgetReauthorizationOperation.canonical(response),operationID:operation,
+                    receipt:self.producer.receipt,nowMS:self.producer.expiry-60_000,requestedUptime:100,uptime:101)
+            },
             assertion:{key,hash in #expect(key == self.key && hash.count == 32);try await self.called(.assertion);return Data("MODEL assertion NOT Apple proof".utf8)},
             register:{_,_,_ in try await self.called(.register)},status:{_ in try await self.called(.status)})
     }
-    func run() async throws { try await WidgetReauthorizationOperation.run(operationID:producer.operation,key:key,receipt:producer.receipt,ports:ports()) }
+    func run() async throws { try await WidgetReauthorizationOperation.run(key:key,receipt:producer.receipt,ports:ports()) }
+}
+
+@Test(.isolatedClientResources) @MainActor func widgetReauthorizationReopensConfirmedExpiredOperationWithExistingKey() async throws {
+    let original = try WidgetReauthorizationFixture()
+    try await original.run()
+    let restarted = try WidgetReauthorizationFixture()
+    restarted.bytes = original.bytes
+    restarted.expired = true
+    restarted.replacementOperation = "018e1234-5678-7abc-9123-123456789abc"
+    try await restarted.run()
+    #expect(restarted.calls == [.challenge:1,.assertion:1,.register:1])
+    #expect(try restarted.record()?.phase == .ready)
+    #expect(try restarted.record()?.operationID == restarted.replacementOperation)
+    #expect(try restarted.record()?.keyIdentifier == original.key)
+}
+
+@Test(.isolatedClientResources) @MainActor func widgetReauthorizationDoesNotReplaceExpiredUncertainSubmission() async throws {
+    let original = try WidgetReauthorizationFixture()
+    original.fail = .register
+    do { try await original.run(); Issue.record("Expected an uncertain submission") } catch {}
+    let restarted = try WidgetReauthorizationFixture()
+    restarted.bytes = original.bytes
+    restarted.expired = true
+    restarted.replacementOperation = "018e1234-5678-7abc-9123-123456789abc"
+    do { try await restarted.run(); Issue.record("An expired uncertain submission must close") } catch {}
+    #expect(restarted.calls.isEmpty)
+    #expect(try restarted.record()?.phase == .registrationStarted)
+    #expect(try restarted.record()?.operationID == original.producer.operation)
 }
 @Test(.isolatedClientResources) @MainActor func widgetReauthorizationOwnsEachPhaseWithoutGeneratingAnotherKey() async throws {
     let f = try WidgetReauthorizationFixture();try await f.run()
