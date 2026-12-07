@@ -94,6 +94,10 @@ jobs:
               test "$CANDIDATE_SHA" = 4e6953fc462225dcac021121825ab7c53d288fe2
               manifest_file=PLATFORM_4_1_APPLE_40582_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.14 ;;
+            release-apple-internal-4.1.15-40583-push-devices)
+              test "$CANDIDATE_SHA" = c7c36f8d07dfdc6e847bdc91aa195a2249201bff
+              manifest_file=PLATFORM_4_1_APPLE_40583_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.15 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/main/docs/release/$manifest_file" --output "$manifest"
@@ -124,7 +128,7 @@ jobs:
           fi
           xcrun devicectl device info apps --device "$WATCH_UDID" --bundle-id dev.djconnect.ios.watch --json-output watch-apps.json
           jq -e --arg version "$expected_version" '[.result.apps[] | select(.bundleIdentifier == "dev.djconnect.ios.watch" and .version == $version)] | length == 1' watch-apps.json >/dev/null
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546 || "$MANIFEST_ID" = release-apple-internal-4.1.0-40547-private-devices || "$MANIFEST_ID" = release-apple-internal-4.1.0-40548-private-devices || "$MANIFEST_ID" = release-apple-internal-4.1.0-40549-private-devices || "$MANIFEST_ID" = release-apple-internal-4.1.0-40550-private-devices || "$MANIFEST_ID" = release-apple-internal-4.1.0-40556-private-devices || "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.0-40561-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.0-40562-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.0-40563-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.0-40564-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.1-40569-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.2-40570-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.4-40572-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.5-40573-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.6-40574-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.10-40578-push-devices || "$MANIFEST_ID" = release-apple-internal-4.1.11-40579-push-devices || "$MANIFEST_ID" = release-apple-internal-4.1.12-40580-push-devices || "$MANIFEST_ID" = release-apple-internal-4.1.14-40582-push-devices ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546 || "$MANIFEST_ID" = release-apple-internal-4.1.0-40547-private-devices || "$MANIFEST_ID" = release-apple-internal-4.1.0-40548-private-devices || "$MANIFEST_ID" = release-apple-internal-4.1.0-40549-private-devices || "$MANIFEST_ID" = release-apple-internal-4.1.0-40550-private-devices || "$MANIFEST_ID" = release-apple-internal-4.1.0-40556-private-devices || "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.0-40561-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.0-40562-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.0-40563-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.0-40564-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.1-40569-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.2-40570-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.4-40572-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.5-40573-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.6-40574-iphone-watch || "$MANIFEST_ID" = release-apple-internal-4.1.10-40578-push-devices || "$MANIFEST_ID" = release-apple-internal-4.1.11-40579-push-devices || "$MANIFEST_ID" = release-apple-internal-4.1.12-40580-push-devices || "$MANIFEST_ID" = release-apple-internal-4.1.14-40582-push-devices || "$MANIFEST_ID" = release-apple-internal-4.1.15-40583-push-devices ]]; then
             expected_build=40546
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40547-private-devices ]; then expected_build=40547; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40548-private-devices ]; then expected_build=40548; fi
@@ -145,6 +149,7 @@ jobs:
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.11-40579-push-devices ]; then expected_build=40579; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.12-40580-push-devices ]; then expected_build=40580; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.14-40582-push-devices ]; then expected_build=40582; fi
+            if [ "$MANIFEST_ID" = release-apple-internal-4.1.15-40583-push-devices ]; then expected_build=40583; fi
             jq -e --arg build "$expected_build" '[.result.apps[] | select(.bundleIdentifier == "dev.djconnect.ios" and (.bundleVersion | tostring) == $build)] | length == 1' iphone-apps.json >/dev/null
             jq -e --arg build "$expected_build" '[.result.apps[] | select(.bundleIdentifier == "dev.djconnect.ios.watch" and (.bundleVersion | tostring) == $build)] | length == 1' watch-apps.json >/dev/null
           fi
