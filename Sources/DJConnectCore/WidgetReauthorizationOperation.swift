@@ -73,7 +73,8 @@ import CryptoKit
         let save: (Record) throws -> Void
         let ownerCurrent: () -> Bool
         let current: (Challenge) -> Bool
-        let challenge: () async throws -> Challenge
+        let newOperationID: () -> String
+        let challenge: (String) async throws -> Challenge
         let assertion: (String, Data) async throws -> Data
         let register: (Challenge, String, Data) async throws -> Void
         let status: (Challenge) async throws -> Void
@@ -83,24 +84,31 @@ import CryptoKit
         try Task.checkCancellation()
         guard ports.ownerCurrent(), challenge.map(ports.current) ?? true else { throw Failure.closed }
     }
-    static func run(operationID: String, key: String, receipt: Data, ports: Ports) async throws {
+    static func run(key: String, receipt: Data, ports: Ports) async throws {
         try check(ports)
-        guard uuidV7(operationID), let bytes = Data(base64Encoded:key), bytes.count == 32,
+        guard let bytes = Data(base64Encoded:key), bytes.count == 32,
               bytes.base64EncodedString() == key, (1...4096).contains(receipt.count) else { throw Failure.invalidRecord }
-        var record: Record
-        if let old = try ports.load() {
-            guard old.operationID == operationID, old.keyIdentifier == key, old.receipt == receipt,
-                  let challenge = old.challenge, challenge.operationID == operationID,
+        let previous = try ports.load()
+        if var old = previous {
+            guard uuidV7(old.operationID), old.keyIdentifier == key, old.receipt == receipt,
+                  let challenge = old.challenge, challenge.operationID == old.operationID,
                   [.registrationStarted,.ready].contains(old.phase) else { throw Failure.unknown }
-            try check(ports,challenge)
-            try await ports.status(challenge)
-            try check(ports,challenge)
-            record = old; record.phase = .ready; record.proof = nil; try ports.save(record)
-            return
+            if old.phase == .registrationStarted || ports.current(challenge) {
+                try check(ports,challenge)
+                try await ports.status(challenge)
+                try check(ports,challenge)
+                old.phase = .ready; old.proof = nil; try ports.save(old)
+                return
+            }
+            // A confirmed operation may open a fresh challenge once its
+            // original window closes. An uncertain submission never takes this path.
+            try check(ports)
         }
-        record = .init(operationID:operationID,keyIdentifier:key,receipt:receipt,phase:.challengeStarted)
+        let operationID = ports.newOperationID()
+        guard uuidV7(operationID), previous?.operationID != operationID else { throw Failure.invalidRecord }
+        var record = Record(operationID:operationID,keyIdentifier:key,receipt:receipt,phase:.challengeStarted)
         try ports.save(record) // Before a remote nonce/publication may commit.
-        let challenge = try await ports.challenge()
+        let challenge = try await ports.challenge(operationID)
         guard challenge.operationID == operationID else { throw Failure.invalidRecord }
         record.challenge = challenge; record.phase = .challengeReceived; try ports.save(record)
         try check(ports,challenge)
