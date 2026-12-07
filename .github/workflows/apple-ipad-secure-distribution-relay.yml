@@ -129,6 +129,13 @@ jobs:
               test "$ARTIFACT_SHA256" = 42bc3e252a9c7eacda23c00bd5afff086bcc96caaf64fff898b2a45d7fa89b52
               manifest_file=PLATFORM_4_1_APPLE_40575_IPAD_MINI_SIGNING_MANIFEST.json
               manifest_version=4.1.7 ;;
+            release-apple-internal-4.1.9-40577-ipad-mini-mac-mini)
+              test "$TARGET_DEVICE" = ipad-mini
+              test "$DJC_APPLE_RELAY_OPERATION" = deploy
+              test "$CANDIDATE_SHA" = 9f9cb3f51ae81c6296aca46cd40771397e5dd10f
+              test "$ARTIFACT_SHA256" = fde05f757d29ffb6a6e032a614371315ed57d84474e678972b00c03a609fec07
+              manifest_file=PLATFORM_4_1_APPLE_40577_IPAD_MINI_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.9 ;;
             release-apple-internal-4.1.1-40569-ipad-pro)
               test "$TARGET_DEVICE" = ipad
               manifest_file=PLATFORM_4_1_APPLE_40569_IPAD_PRO_OPERATIONAL_MANIFEST.json
@@ -187,6 +194,7 @@ jobs:
             release-apple-internal-4.1.4-40572-ipad-mini|release-apple-internal-4.1.4-40572-ipad-pro) test "$release_build" = 40572 ;;
             release-apple-internal-4.1.6-40574-ipad-mini) test "$release_build" = 40574 ;;
             release-apple-internal-4.1.7-40575-ipad-mini) test "$release_build" = 40575 ;;
+            release-apple-internal-4.1.9-40577-ipad-mini-mac-mini) test "$release_build" = 40577 ;;
           esac
           printf '%s' "$release_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
           /usr/bin/python3 Tools/release/private_apple_artifact.py "$manifest" "$TARGET_DEVICE"

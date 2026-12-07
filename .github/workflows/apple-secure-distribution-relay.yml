@@ -156,6 +156,13 @@ jobs:
               test "$ARTIFACT_SHA256" = 11639e718eb07d58baaca87bccf5c427cabb817fea5e26167e17bd566e229037
               manifest_file=PLATFORM_4_1_APPLE_40575_MAC_MINI_SIGNING_MANIFEST.json
               manifest_version=4.1.7 ;;
+            release-apple-internal-4.1.9-40577-ipad-mini-mac-mini)
+              test "$TARGET_DEVICE" = macmini
+              test "$DJC_APPLE_RELAY_OPERATION" = deploy
+              test "$CANDIDATE_SHA" = 9f9cb3f51ae81c6296aca46cd40771397e5dd10f
+              test "$ARTIFACT_SHA256" = 1f0258c1c4ff7a6de1a2d7fd1f3f9915c92f0788fe0e1153b4965afc4a8d1bab
+              manifest_file=PLATFORM_4_1_APPLE_40577_IPAD_MINI_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.9 ;;
             release-apple-internal-4.1.1-40569-macbook)
               test "$TARGET_DEVICE" = macbook
               manifest_file=PLATFORM_4_1_APPLE_40569_MACBOOK_OPERATIONAL_MANIFEST.json
