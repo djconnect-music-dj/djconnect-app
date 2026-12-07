@@ -100,6 +100,28 @@ import UIKit
         }
         return true
     }
+
+    @MainActor public func enrollOrdinaryLiveActivityWake(installation: String, platform: String, environment: String,
+        hostToken: Data, consentRevision: Int64, consentGeneration: UUID,
+        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        guard let captureHostWakeAttempt, !registeredReadRetired, !hasRegisteredHostWakeRead else {
+            throw CancellationError()
+        }
+        let tokenIsCurrent = captureHostWakeAttempt()
+        let current: @MainActor @Sendable () -> Bool = { intentIsCurrent() && tokenIsCurrent() }
+        guard current() else { throw CancellationError() }
+        _ = try await custody.confirmPairedLiveActivityReadiness(revision: consentRevision, platform: platform,
+            environment: environment, intentIsCurrent: current)
+        if phase == .idle {
+            try await begin()
+        }
+        let role = try await custody.verifyOrdinaryHostWakeRole(installation: installation, consentRevision: consentRevision,
+            consentGeneration: consentGeneration, intentIsCurrent: current)
+        let origin = try await custody.verifyOrdinaryHostWakeOrigin(role: role, consentGeneration: consentGeneration,
+            intentIsCurrent: current)
+        try await custody.retainOrdinaryLiveActivityWake(role: role, origin: origin, hostToken: hostToken, isCurrent: current)
+        registeredTokenIsCurrent = tokenIsCurrent
+    }
     /// An OS hint may read only an already transferred warm original. It never
     /// begins authorization, adopts status history or recreates a cold owner.
     public func readRegisteredHostWake(
