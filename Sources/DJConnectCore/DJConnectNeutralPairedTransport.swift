@@ -1241,10 +1241,10 @@ extension DJConnectClient {
         return try await RendezvousAppKeyOperations.shared.performHostWakeProof(keyIdentifier: role.nativeKeyID) { @MainActor in
             guard current() else { throw CancellationError() }
             let reply = try await self.ordinaryActivityExchange(OrdinaryHostWakeWire.Phase.targetChallenge.rawValue,
-                body: role.targetChallengeRequest(token: hostToken), token: bearer, transport: transport,
+                body: role.targetChallengeRequest(token: hostToken, retainSession: true), token: bearer, transport: transport,
                 path: OrdinaryHostWakeWire.path, current: current)
             let target = try OrdinaryHostWakeWire.TargetProof(reply, role: role, origin: origin,
-                generation: purpose.generation, token: hostToken)
+                generation: purpose.generation, token: hostToken, retainSession: true)
             let targetCurrent: @MainActor @Sendable () -> Bool = { current() && target.deadline.isCurrent }
             guard targetCurrent() else { throw CancellationError() }
             let proof = try await DCAppAttestService.shared.generateAssertion(role.nativeKeyID, clientDataHash: target.clientDataHash)
@@ -1253,7 +1253,7 @@ extension DJConnectClient {
                 body: target.confirm(token: hostToken, assertion: proof), token: bearer, transport: transport,
                 path: OrdinaryHostWakeWire.path, current: targetCurrent)
             guard targetCurrent() else { throw CancellationError() }
-            return try target.verify(confirmed)
+            return try target.verify(confirmed, localWorkEnd: purpose.localWorkEnd)
         }
         #else
         throw DJConnectError.invalidResponse

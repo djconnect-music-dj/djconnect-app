@@ -13667,6 +13667,7 @@ public final class DJConnectAppModel: ObservableObject {
             guard let pairing = nativePushConsentPairing else { return }
             restoreWidgetConsentIntents(pairing: pairing)
             if enabled { recordPlacedWidgetPushChoice(true, pairing: pairing) }
+            if !enabled { DJConnectWidgetOnlineRead.withdraw() }
             if enabled, widgetConsentIntent?.pairing == pairing,
                widgetConsentIntent?.enabled == true || queuedWidgetEnableIntent?.pairing == pairing { return }
             confirmedWidgetConsent = nil; completedWidgetFirstKeyOperation = nil
@@ -13786,6 +13787,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func invalidateWidgetConsentEffect() {
+        DJConnectWidgetOnlineRead.withdraw()
         confirmedWidgetConsent = nil
         completedWidgetFirstKeyOperation = nil
         retireWidgetFirstKeyTask()
@@ -14134,6 +14136,7 @@ public final class DJConnectAppModel: ObservableObject {
             do {
                 try await client.enrollWidgetFirstKey(sourceReference: sourceReference,
                     renewedRegistration: intent.renewsRevokedRegistration == true ? intent.operationID : nil,
+                    apnsEnvironment: Self.apsEnvironmentEntitlement == "production" ? .production : nil,
                     installationProof: {
                     guard isCurrent(),
                           let issuer = self.trustedPairingIssuerBaseURL,
@@ -14176,6 +14179,8 @@ public final class DJConnectAppModel: ObservableObject {
                 try await client.prepareNativeWidgetSurface(sessionID: session, operationID: operation, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 self.completedWidgetFirstKeyOperation = sourceReference
+                self.lastAutomaticPassiveQueryAt = nil
+                self.scheduleAutomaticPassiveSessionSurfaces()
                 log(.debug, "WidgetKit surface preparation completed")
             } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
@@ -14250,7 +14255,20 @@ public final class DJConnectAppModel: ObservableObject {
         // No generic transport selection/mode reporting or replay: this client
         // belongs to the already bound exact paired origin for this operation.
         let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
-        owner.register(using: client, observationGeneration: generation)
+        if role == .widget {
+            guard let intent = widgetConsentIntent else { return }
+            let source = widgetTrustSourceReference(intent)
+            guard completedWidgetFirstKeyOperation == source else { return }
+            owner.registerOnline(using: client, observationGeneration: generation, lockedDisplay: false) { [weak self] in
+                guard let self, let current = self.widgetConsentIntent else { return false }
+                return self.isAppInForeground && self.nativePushConsentGeneration(.widget) == intent.operationID &&
+                    self.completedWidgetFirstKeyOperation == source && self.widgetTrustSourceReference(current) == source &&
+                    self.activeDJSession?.id == session && self.activeDJSession?.runtimeState == "active" &&
+                    self.profileDJSettings.active && self.profileDJSettings.response?.binding == binding
+            }
+        } else {
+            owner.register(using: client, observationGeneration: generation)
+        }
     }
 
     /// An address edit is not a new original purpose or a confirmation of the
@@ -14265,6 +14283,7 @@ public final class DJConnectAppModel: ObservableObject {
         sessionSurfaceAcceptedObservationSessionID = nil
         sessionSurfaceSnapshot = nil
         sessionSurfaceIdentity = nil
+        DJConnectWidgetOnlineRead.withdraw()
         nativeWidgetPushOwner.bind(nil); nativeActivityPushOwner.bind(nil)
         automaticSurfaceDiscovery.bind(nil)
         passiveSurfaces.bind(owner: nil, sessionID: nil, foreground: false)

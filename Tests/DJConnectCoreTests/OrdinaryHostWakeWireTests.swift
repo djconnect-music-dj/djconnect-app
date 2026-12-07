@@ -212,11 +212,13 @@ import Testing
             "nonce_b64url": .string(String(repeating: "A", count: 43)), "captured_at_ms": .integer(now),
             "expires_at_ms": .integer(now + 3000)]
         let successor = original.merging(["operation_id": .string("11111111-2222-4333-8444-dddddddddddd")]) { _, new in new }
-        func proof(_ candidate: [String: JSON]) throws -> OrdinaryHostWakeWire.TargetProof {
-            try .init(JSON.object(["version": .integer(1), "role_operation_id": .string(roleID),
+        func proof(_ candidate: [String: JSON], leaseEnd: Int64? = nil) throws -> OrdinaryHostWakeWire.TargetProof {
+            let retainedChallenge = leaseEnd.map { challenge.merging(["lease_expires_at_ms": .integer($0)]) { _, new in new } } ?? challenge
+            return try .init(JSON.object(["version": .integer(1), "role_operation_id": .string(roleID),
                 "native_original": .object(candidate), "current_witness": .object(successor),
-                "challenge": .object(challenge)]).canonicalData(), role: role, origin: verifiedOrigin,
-                generation: generation, token: token, now: now)
+                "challenge": .object(retainedChallenge)].merging(leaseEnd == nil ? [:] : ["retain_session": .bool(true)]) { _, new in new })
+                .canonicalData(), role: role, origin: verifiedOrigin,
+                generation: generation, token: token, retainSession: leaseEnd != nil, now: now)
         }
         let verified = try proof(target)
         let confirm = try verified.confirm(token: token, assertion: Data([1]))
@@ -232,6 +234,13 @@ import Testing
             "generation": .string(generation), "revision": .integer(1), "expires_at_ms": .integer(now + 19_000),
             "transport_expires_at_ms": .null, "operation_state": .string("registered"), "provider_status": .null]
         #expect(try verified.verify(JSON.object(acknowledged).canonicalData(), now: now).purpose == expected.purpose)
+        let lease = now + 18_000
+        let retained = try proof(target, leaseEnd: lease)
+        let retainedAck = acknowledged.merging(["transport_expires_at_ms": .integer(lease)]) { _, new in new }
+        #expect(try retained.verify(JSON.object(retainedAck).canonicalData(),
+            localWorkEnd: .now.advanced(by: .seconds(30)), now: now).purpose == expected.purpose)
+        #expect(throws: DJConnectError.self) { _ = try retained.verify(JSON.object(retainedAck).canonicalData(), now: now) }
+        #expect(throws: DJConnectError.self) { _ = try proof(target, leaseEnd: now + 20_000) }
         #expect(throws: DJConnectError.self) {
             let wrong = acknowledged.merging(["operation_id": .string(operation)]) { _, new in new }
             _ = try verified.verify(JSON.object(wrong).canonicalData(), now: now)

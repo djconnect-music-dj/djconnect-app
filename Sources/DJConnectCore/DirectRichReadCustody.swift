@@ -111,6 +111,7 @@ import Foundation
         var isRetained: Bool {
             !Task.isCancelled && isOwnedRetained
         }
+        var localWorkEnd: ContinuousClock.Instant? { owner?.originalLocalResources?.ceiling }
         /// Ownership survives cancellation of an individual refresh reader. This
         /// does not permit that cancelled task to dispatch or publish anything.
         fileprivate var isOwnedRetained: Bool {
