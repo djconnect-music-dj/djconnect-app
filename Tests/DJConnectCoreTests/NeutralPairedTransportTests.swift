@@ -102,6 +102,48 @@ import Testing
         }
     }
 
+    #if os(macOS)
+    @Test func enrollmentJournalReopensExistingPairAndSupportsNewPair() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: support) }
+
+        let original = Data("original challenge".utf8)
+        let first = try NeutralPairedTransportJournal(name: "original-pair", supportDirectory: support)
+        #expect(try !first.isOccupied())
+        try first.claim(original: original)
+
+        let reopened = try NeutralPairedTransportJournal(name: "original-pair", supportDirectory: support)
+        #expect(try reopened.isOccupied())
+        #expect(try reopened.current().journal.original() == original)
+
+        let newPair = try NeutralPairedTransportJournal(name: "new-pair", supportDirectory: support)
+        #expect(try !newPair.isOccupied())
+        #expect(try first.original() == original)
+    }
+
+    @Test func enrollmentJournalRejectsExistingNonDirectoryAndSymlink() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let root = support.appendingPathComponent("DJConnectNeutralPairedTransport-v1")
+
+        try Data([0]).write(to: root)
+        #expect(throws: DJConnectError.self) {
+            _ = try NeutralPairedTransportJournal(name: "pair", supportDirectory: support)
+        }
+        try FileManager.default.removeItem(at: root)
+
+        let unrelated = support.appendingPathComponent("unrelated")
+        try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: root, withDestinationURL: unrelated)
+        #expect(throws: DJConnectError.self) {
+            _ = try NeutralPairedTransportJournal(name: "pair", supportDirectory: support)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: unrelated.path).isEmpty)
+    }
+    #endif
+
     @Test func onlyExactUnsubmittedExpiryCanRequestAnotherChallenge() throws {
         for state in ["absent", "pending", "registered", "expired", "stale", "retired"] {
             let expiry: DirectRichWireJSON = state == "absent" ? .null : .integer(42)
