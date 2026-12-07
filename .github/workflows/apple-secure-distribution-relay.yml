@@ -204,6 +204,12 @@ jobs:
               test "$CANDIDATE_SHA" = 9fc8bbb48d85c31b15bfdc0613b5134b6bed33c4
               manifest_file=PLATFORM_4_1_APPLE_40579_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.11 ;;
+            release-apple-internal-4.1.12-40580-push-devices)
+              test "$TARGET_DEVICE" = macmini
+              test "$DJC_APPLE_RELAY_OPERATION" = deploy
+              test "$CANDIDATE_SHA" = 956664f597a223b676d41c3b83054bf0261aa9ab
+              manifest_file=PLATFORM_4_1_APPLE_40580_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.12 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           curl --fail --silent --show-error --location \
@@ -309,6 +315,8 @@ jobs:
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40578
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.11-40579-push-devices ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40579
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.12-40580-push-devices ]; then
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40580
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40553
           fi

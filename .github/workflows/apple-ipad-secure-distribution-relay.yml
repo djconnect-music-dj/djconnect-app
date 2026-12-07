@@ -178,6 +178,12 @@ jobs:
               test "$CANDIDATE_SHA" = 9fc8bbb48d85c31b15bfdc0613b5134b6bed33c4
               manifest_file=PLATFORM_4_1_APPLE_40579_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.11 ;;
+            release-apple-internal-4.1.12-40580-push-devices)
+              test "$TARGET_DEVICE" = ipad-mini
+              test "$DJC_APPLE_RELAY_OPERATION" = deploy
+              test "$CANDIDATE_SHA" = 956664f597a223b676d41c3b83054bf0261aa9ab
+              manifest_file=PLATFORM_4_1_APPLE_40580_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.12 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/main/docs/release/$manifest_file" --output "$manifest"
@@ -207,6 +213,7 @@ jobs:
             release-apple-internal-4.1.6-40574-ipad-mini) test "$release_build" = 40574 ;;
             release-apple-internal-4.1.10-40578-push-devices) test "$release_build" = 40578 ;;
             release-apple-internal-4.1.11-40579-push-devices) test "$release_build" = 40579 ;;
+            release-apple-internal-4.1.12-40580-push-devices) test "$release_build" = 40580 ;;
             release-apple-internal-4.1.7-40575-ipad-mini) test "$release_build" = 40575 ;;
             release-apple-internal-4.1.9-40577-ipad-mini-mac-mini) test "$release_build" = 40577 ;;
           esac
