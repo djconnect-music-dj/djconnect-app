@@ -116,9 +116,15 @@ import Testing
         let reopened = try NeutralPairedTransportJournal(name: "original-pair", supportDirectory: support)
         #expect(try reopened.isOccupied())
         #expect(try reopened.current().journal.original() == original)
+        try first.retainReceipt(Data("first receipt".utf8))
+        let currentReceipt = Data("current receipt".utf8)
+        try reopened.retainReceipt(currentReceipt)
+        #expect(try first.savedReceipt() == currentReceipt)
 
         let newPair = try NeutralPairedTransportJournal(name: "new-pair", supportDirectory: support)
         #expect(try !newPair.isOccupied())
+        try newPair.claim(original: Data("new challenge".utf8))
+        #expect(try newPair.savedReceipt() == nil)
         #expect(try first.original() == original)
     }
 

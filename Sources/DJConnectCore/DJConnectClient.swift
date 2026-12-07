@@ -844,7 +844,7 @@ public final class DJConnectClient: Sendable {
         }, save: { record in
             let bytes = try JSONEncoder().encode(record)
             guard bytes.count <= 65_536 else { throw DJConnectError.invalidResponse }
-            try bytes.write(to: journal, options: [.atomic, .completeFileProtection])
+            try bytes.write(to: journal, options: .pushEnrollmentJournal)
         }, challenge: {
             try await self.prepareWidgetFirstKey(installationProof: installationProof, isCurrent: isCurrent)
             return try await self.requestWidgetFirstKeyChallenge(isCurrent: isCurrent)
@@ -887,7 +887,7 @@ public final class DJConnectClient: Sendable {
             let reauth = WidgetReauthorizationOperation.Ports(load:load,save:{ record in
                 let bytes = try JSONEncoder().encode(record)
                 guard bytes.count <= 65536 else { throw DJConnectError.invalidResponse }
-                try bytes.write(to:destination,options:[.atomic,.completeFileProtection])
+                try bytes.write(to: destination, options: .pushEnrollmentJournal)
             },ownerCurrent:ownerCurrent,current:{ ownerCurrent() && $0.isCurrent() },newOperationID:{
                 DJConnectOperationIdentity.uuidV7(milliseconds:Int(Date().timeIntervalSince1970*1000))
             },challenge:{ operation in

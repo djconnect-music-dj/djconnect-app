@@ -11,6 +11,17 @@ import AppKit
 import DeviceCheck
 #endif
 
+extension Data.WritingOptions {
+    static var pushEnrollmentJournal: Self {
+        #if os(macOS)
+        // Use the macOS volume-key protection class for ordinary Mac accounts.
+        [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        [.atomic, .completeFileProtection]
+        #endif
+    }
+}
+
 /// Closed wire for the neutral installation transport. None of its replies
 /// grants a delivery role, a channel preference or a native surface lease.
 struct NeutralPairedTransportChallenge {
@@ -462,7 +473,7 @@ struct NeutralPairedTransportJournal {
     private func persist(_ bytes: Data, at name: String) throws {
         try inside { folder in
             let file = directory.appendingPathComponent(name)
-            try bytes.write(to: file, options: [.atomic, .completeFileProtection])
+            try bytes.write(to: file, options: .pushEnrollmentJournal)
             let handle = try FileHandle(forWritingTo: file)
             defer { try? handle.close() }
             try handle.synchronize()
