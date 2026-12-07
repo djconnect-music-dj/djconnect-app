@@ -54,6 +54,37 @@ private func pushHTTPConfig() -> URLSessionConfiguration {
                 platform: clientType == .macos ? .macos : .ios),
             tokenStore:DJConnectInMemoryTokenStore(token:"paired-fixture-token"),session:s)
     }
+    @Test func onlineWidgetRegistrationReceiptMatchesOnlyTheExactOperation() throws {
+        let operation = "019a5c90-8420-7a13-8b10-d97f4d123456"
+        let request = try #require(DJConnectSurfacePushRequest(
+            identity: client().identity, sessionID: "session-A", operationID: operation,
+            platform: "ios", osVersion: "27.0", target: [
+                "instance_id": "widget-A", "app_bundle_id": "dev.djconnect.ios",
+                "extension_bundle_id": "dev.djconnect.ios.track-insight-widget",
+                "widget_kind": "DJConnectSessionWidget"],
+            token: Data(repeating: 1, count: 32), environment: "production",
+            consent: ["background_read": true, "os_snapshot_cache": true, "locked_display": false,
+                      "external_push_content": false, "allow_remote_start": false], expected: nil))
+        let receipt: [String: Any] = ["registration_id": "surface-A", "generation": "generation-A",
+            "revision": 1, "state": "registered", "expires_at_ms": 2_000_000_000_000,
+            "token_role": "widget", "platform": "ios", "last_error": NSNull(), "cache_policy": "private,no-store"]
+        let original: [String: Any] = ["contract_version": 1, "success": true,
+                                      "operation_id": operation, "registration": receipt]
+        let accepted = try DJConnectWidgetOnlineReceipt.decode(
+            JSONSerialization.data(withJSONObject: original), matching: request)
+        #expect(accepted.registration_id == "surface-A")
+        for (field, value) in [("operation_id", "another-operation"), ("credential", "unexpected-read-bearer")] {
+            var changed = original
+            changed[field] = value
+            let bytes = try JSONSerialization.data(withJSONObject: changed)
+            #expect(throws: DJConnectError.self) { try DJConnectWidgetOnlineReceipt.decode(bytes, matching: request) }
+        }
+        var rotated = receipt
+        rotated["revision"] = 2
+        let wrongRevision = try JSONSerialization.data(withJSONObject: original.merging(["registration": rotated]) { _, rhs in rhs })
+        #expect(throws: DJConnectError.self) { try DJConnectWidgetOnlineReceipt.decode(wrongRevision, matching: request) }
+    }
+
     @Test(.isolatedClientResources) func privateAskDJReadUsesPairedDeviceAndNoCache() async throws {
         let messageID = try #require(UUID(uuidString: "ed73b23a-caa5-4790-8b45-8343b17df853"))
         let origin = client()

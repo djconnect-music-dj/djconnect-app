@@ -26,6 +26,35 @@ public struct DJConnectSurfacePushReceipt: Codable, Sendable {
     }
 }
 
+struct DJConnectWidgetOnlineReceipt: Decodable {
+    let contract_version: Int
+    let success: Bool
+    let operation_id: String
+    let registration: DJConnectSurfacePushReceipt?
+
+    static func decode(_ data: Data, matching widget: DJConnectSurfacePushRequest) throws -> DJConnectSurfacePushReceipt {
+        guard let fields = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
+              Set(fields.keys) == ["contract_version", "success", "operation_id", "registration"],
+              let register = fields["registration"]?.object,
+              Set(register.keys) == ["registration_id", "generation", "revision", "state", "expires_at_ms",
+                                     "token_role", "platform", "last_error", "cache_policy"],
+              register["last_error"] == .null else { throw DJConnectError.invalidResponse }
+        let result = try JSONDecoder().decode(Self.self, from: data)
+        guard result.contract_version == 1, result.success, result.operation_id == widget.operationID,
+              let receipt = result.registration, receipt.coordinate.isValid, receipt.state == "registered",
+              receipt.token_role == "widget", receipt.platform == widget.platform,
+              receipt.cache_policy == "private,no-store", (1...9_007_199_254_740_991).contains(receipt.expires_at_ms)
+        else { throw DJConnectError.invalidResponse }
+        if let expected = widget.expected {
+            guard receipt.registration_id == expected.registration_id, receipt.generation == expected.generation,
+                  receipt.revision == expected.revision + 1 else { throw DJConnectError.invalidResponse }
+        } else if receipt.revision != 1 {
+            throw DJConnectError.invalidResponse
+        }
+        return receipt
+    }
+}
+
 public struct DJConnectSurfaceBackgroundRead: Codable, Sendable {
     public let credential: String
     public let expires_at_ms: Int64

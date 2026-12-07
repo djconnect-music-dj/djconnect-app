@@ -470,6 +470,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var watchWidgetEpoch = UUID()
     private var watchWidgetRefreshing = false
     private var watchWidgetEnrollmentTask: Task<Void, Never>?
+    private let watchWidgetOnlinePushOwner = DJConnectSurfacePushTaskOwner(role: .widget)
+    private let watchWidgetRegistrationInstance = UUID().uuidString
     private var preparedWatchWidgetSource: String?
     private var watchWidgetPreparation: (source: String, operation: String)?
     private var watchWidgetEnrollmentRetryAfter = Date.distantPast
@@ -1125,6 +1127,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     private func clearWatchWidgetChoice(retiredPairing: String? = nil, retiredEpoch: String? = nil) {
+        watchWidgetOnlinePushOwner.bind(nil)
+        DJConnectWidgetOnlineRead.withdraw()
         let removedRetainedRead = DJConnectWatchWidgetRetainedRead.withdraw()
         clearOwnWatchWidget()
         if removedRetainedRead { WidgetCenter.shared.reloadAllTimelines() }
@@ -1140,6 +1144,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     func setWatchWidgetDisplayEnabled(_ enabled: Bool) {
         if !enabled {
+            watchWidgetOnlinePushOwner.bind(nil)
+            DJConnectWidgetOnlineRead.withdraw()
             let previous = watchWidgetScope, previousGrant = watchWidgetGrant
             let pairing = companionPairingIntent?.identifier
             let previousChoice = watchWidgetPushChoice
@@ -1373,41 +1379,61 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 let source = fields.map { "\($0.utf8.count):\($0)" }.joined()
                 let reference = SHA256.hash(data: Data(source.utf8))
                     .map { String(format: "%02x", $0) }.joined()
-                guard self.preparedWatchWidgetSource != reference else { return }
-                if choice.firstKeyRenewalOperationID != nil {
-                    let renewed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
-                    guard current(), self.watchWidgetPushChoice?.operationID == choice.operationID,
-                          renewed.enabled, renewed.epoch == consentEpoch, renewed.revision == consent.revision else { return }
+                if self.preparedWatchWidgetSource != reference {
+                    if choice.firstKeyRenewalOperationID != nil {
+                        let renewed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
+                        guard current(), self.watchWidgetPushChoice?.operationID == choice.operationID,
+                              renewed.enabled, renewed.epoch == consentEpoch, renewed.revision == consent.revision else { return }
+                    }
+                    phase = "first key"
+                    try await client.enrollWidgetFirstKey(sourceReference: reference,
+                        renewedRegistration: choice.firstKeyRenewalOperationID, apnsEnvironment: environment,
+                        installationProof: { [weak self] in
+                        guard let self, current() else { throw CancellationError() }
+                        let proof: String = try await self.sendCompanionHARequest(.watchWidgetBootstrap,
+                            payload: DJConnectWatchWidgetBootstrap(sessionID: scope.session, binding: scope.binding,
+                                grantID: grant, environment: environment))
+                        guard current() else { throw CancellationError() }
+                        return proof
+                    }, isCurrent: current)
+                    phase = "consent readback"
+                    let confirmed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
+                    guard current(), let persisted = self.watchWidgetPushChoice, persisted.operationID == choice.operationID,
+                          let epoch = confirmed.epoch else { return }
+                    guard epoch == consentEpoch else { self.supersedeWatchWidgetEpoch(persisted); return }
+                    guard confirmed.revision >= consent.revision else { return }
+                    guard confirmed.enabled, confirmed.revision == consent.revision else {
+                        self.clearWatchWidgetChoice()
+                        return
+                    }
+                    phase = "surface preparation"
+                    if self.watchWidgetPreparation?.source != reference {
+                        self.watchWidgetPreparation = (reference,
+                            DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)))
+                    }
+                    guard let operation = self.watchWidgetPreparation?.operation else { return }
+                    try await client.prepareNativeWidgetSurface(sessionID: scope.session, operationID: operation, isCurrent: current)
+                    guard current() else { return }
+                    self.preparedWatchWidgetSource = reference
                 }
-                phase = "first key"
-                try await client.enrollWidgetFirstKey(sourceReference: reference,
-                    renewedRegistration: choice.firstKeyRenewalOperationID, installationProof: { [weak self] in
-                    guard let self, current() else { throw CancellationError() }
-                    let proof: String = try await self.sendCompanionHARequest(.watchWidgetBootstrap,
-                        payload: DJConnectWatchWidgetBootstrap(sessionID: scope.session, binding: scope.binding,
-                            grantID: grant, environment: environment))
-                    guard current() else { throw CancellationError() }
-                    return proof
-                }, isCurrent: current)
-                phase = "consent readback"
-                let confirmed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
-                guard current(), let persisted = self.watchWidgetPushChoice, persisted.operationID == choice.operationID,
-                      let epoch = confirmed.epoch else { return }
-                guard epoch == consentEpoch else { self.supersedeWatchWidgetEpoch(persisted); return }
-                guard confirmed.revision >= consent.revision else { return }
-                guard confirmed.enabled, confirmed.revision == consent.revision else {
-                    self.clearWatchWidgetChoice()
-                    return
-                }
-                phase = "surface preparation"
-                if self.watchWidgetPreparation?.source != reference {
-                    self.watchWidgetPreparation = (reference,
-                        DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)))
-                }
-                guard let operation = self.watchWidgetPreparation?.operation else { return }
-                try await client.prepareNativeWidgetSurface(sessionID: scope.session, operationID: operation, isCurrent: current)
-                guard current() else { return }
-                self.preparedWatchWidgetSource = reference
+                let operatingSystem = ProcessInfo.processInfo.operatingSystemVersion
+                guard let registrationScope = DJConnectSurfacePushTaskOwner.Scope(
+                    installation: scope.owner, binding: scope.binding, sessionID: scope.session, origin: baseURL,
+                    deviceID: client.identity.deviceID, clientType: "watchos", consentGeneration: choice.operationID),
+                      let candidate = DJConnectSurfacePushTaskOwner.Candidate(role: .widget, token: token.token,
+                        platform: "watchos",
+                        osVersion: "\(operatingSystem.majorVersion).\(operatingSystem.minorVersion).\(operatingSystem.patchVersion)",
+                        environment: environment.rawValue, target: [
+                            "instance_id": self.watchWidgetRegistrationInstance,
+                            "app_bundle_id": "dev.djconnect.ios.watch",
+                            "extension_bundle_id": DJConnectWatchWidgetPushToken.extensionBundleID,
+                            "widget_kind": DJConnectWatchWidgetPushToken.widgetKind,
+                        ]) else { return }
+                self.watchWidgetOnlinePushOwner.bind(registrationScope)
+                self.watchWidgetOnlinePushOwner.observe(candidate)
+                self.watchWidgetOnlinePushOwner.registerOnline(using: client,
+                    observationGeneration: self.watchWidgetOnlinePushOwner.observationGeneration,
+                    lockedDisplay: true, authorityIsCurrent: current)
                 self.appendDiagnosticLog("Smart Stack push: surface preparation confirmed", level: .debug)
             } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
                 if current(), let currentChoice = self.watchWidgetPushChoice,

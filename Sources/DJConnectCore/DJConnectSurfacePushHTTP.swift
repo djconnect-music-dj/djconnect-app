@@ -14,6 +14,9 @@ public struct DJConnectSurfacePushRequest: Sendable {
     public let sessionID: String
     public let tokenRole: String
     public let instanceID: String
+    let operationID: String
+    let platform: String
+    let expected: DJConnectSurfacePushCoordinate?
     public init?(identity: DJConnectIdentity, sessionID: String, operationID: String,
                  platform: String, osVersion: String, target: [String: String], token: Data,
                  environment: String, consent: [String: Bool], expected: DJConnectSurfacePushCoordinate?) {
@@ -53,6 +56,7 @@ public struct DJConnectSurfacePushRequest: Sendable {
         guard let bytes = try? JSONSerialization.data(withJSONObject:body,options:[.sortedKeys]), bytes.count <= 16384 else { return nil }
         self.bytes = bytes; deviceID = identity.deviceID; clientType = identity.clientType.rawValue
         self.sessionID = sessionID; tokenRole = role; instanceID = instance
+        self.operationID = operationID; self.platform = platform; self.expected = expected
     }
 }
 
@@ -185,6 +189,14 @@ struct DJConnectWatchWidgetReadFloor: Codable, Sendable {
     }
 }
 
+private struct DJConnectOnlineWidgetBackgroundFrame: Decodable {
+    let success: Bool
+    let contract_version: Int
+    let registration: DJConnectSurfacePushReceipt
+    let passive_session: DJConnectPassiveSession
+    let cache_policy: String
+}
+
 private struct DJConnectWatchWidgetBackgroundRead: Decodable {
     let success: Bool
     let contract_version: Int
@@ -313,6 +325,42 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
             throw CancellationError()
         }
         return response.passive_session
+    }
+
+    func readOnlineWidget(_ record: DJConnectWidgetOnlineRead.Record,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectWidgetOnlineRead.Result {
+        let auth = record.authorization
+        let data = try await sendRead(path: "widget/read-online", registrationID: auth.registration.registration_id,
+                                      credential: auth.credential, isCurrent: isCurrent)
+        let now = Date()
+        let remoteExpiry = Date(timeIntervalSince1970: Double(auth.registration.expires_at_ms) / 1000)
+        guard isCurrent(), now < remoteExpiry else { throw CancellationError() }
+        if auth.registration.platform == "watchos" {
+            let frame = try DJConnectWatchWidgetBackgroundRead.decode(data)
+            guard frame.success && frame.contract_version == 1 && frame.cache_policy == "private,no-store",
+                  auth.matches(frame.registration), frame.passive_session.session_id == record.sessionID,
+                  let expires = DJConnectHistoryEntry.date(frame.passive_session.expires_at), expires <= remoteExpiry,
+                  frame.passive_session.isCurrent(at: now) else { throw DJConnectError.invalidResponse }
+            let image: Data?
+            if let encoded = frame.artwork_b64 {
+                guard encoded.utf8.count <= 32_000, let decoded = Data(base64Encoded: encoded),
+                      !decoded.isEmpty, decoded.base64EncodedString() == encoded,
+                      frame.passive_session.currentArtwork(at: now) != nil else { throw DJConnectError.invalidResponse }
+                image = decoded
+            } else {
+                guard frame.passive_session.artwork.isEmpty else { throw DJConnectError.invalidResponse }
+                image = nil
+            }
+            return .watch(try .init(projection: frame.passive_session, image: image, at: now))
+        }
+        try DJConnectSurfacePushJSON.validate(data)
+        let frame = try JSONDecoder().decode(DJConnectOnlineWidgetBackgroundFrame.self, from: data)
+        guard frame.success && frame.contract_version == 1 && frame.cache_policy == "private,no-store",
+              auth.matches(frame.registration), frame.passive_session.session_id == record.sessionID,
+              let expires = DJConnectHistoryEntry.date(frame.passive_session.expires_at), expires <= remoteExpiry,
+              frame.passive_session.surface == .widget, frame.passive_session.isCurrent(at: now)
+        else { throw DJConnectError.invalidResponse }
+        return .widget(try .init(projection: frame.passive_session, at: now))
     }
 
     private func sendRead(path: String, registrationID: String, credential: String,

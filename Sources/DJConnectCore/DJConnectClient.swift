@@ -766,6 +766,7 @@ public final class DJConnectClient: Sendable {
     /// An uncertain submission must be recovered with status, never replayed.
     public func registerWidgetFirstKey(
         _ challenge: WidgetFirstKeyChallenge, keyIdentifier: String, attestation: Data,
+        apnsEnvironment: DJConnectPushEnvironment? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Data {
         guard let key = Data(base64Encoded: keyIdentifier), key.count == 32,
@@ -774,7 +775,7 @@ public final class DJConnectClient: Sendable {
         }
         return try await widgetFirstKeyReceipt("register", challenge: challenge, proof: [
             "kind": "attestation", "key_id_b64": keyIdentifier, "proof_b64": attestation.base64EncodedString()
-        ], isCurrent: isCurrent)
+        ], apnsEnvironment: apnsEnvironment, isCurrent: isCurrent)
     }
 
     public func recoverWidgetFirstKey(
@@ -791,6 +792,7 @@ public final class DJConnectClient: Sendable {
     public func enrollWidgetFirstKey(
         sourceReference: String? = nil,
         renewedRegistration: UUID? = nil,
+        apnsEnvironment: DJConnectPushEnvironment? = nil,
         installationProof: (@MainActor @Sendable () async throws -> String)? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws {
@@ -817,6 +819,7 @@ public final class DJConnectClient: Sendable {
         values.isExcludedFromBackup = true
         try excludedDirectory.setResourceValues(values)
         var fields = [identity.deviceID, identity.clientType.rawValue, token]
+        if apnsEnvironment == .production { fields.append(DJConnectPushEnvironment.production.rawValue) }
         if let renewedRegistration { fields.append(renewedRegistration.uuidString.lowercased()) }
         let scope = fields.map { "\($0.utf8.count):\($0)" }.joined()
         let name = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -852,7 +855,8 @@ public final class DJConnectClient: Sendable {
         }, attestKey: { key, hash in
             try await service.attestKey(key, clientDataHash: hash)
         }, register: { challenge, key, proof in
-            try await self.registerWidgetFirstKey(challenge, keyIdentifier: key, attestation: proof, isCurrent: isCurrent)
+            try await self.registerWidgetFirstKey(challenge, keyIdentifier: key, attestation: proof,
+                apnsEnvironment: apnsEnvironment, isCurrent: isCurrent)
         }, status: { challenge in
             try await self.recoverWidgetFirstKey(challenge, isCurrent: isCurrent)
         })
@@ -871,7 +875,8 @@ public final class DJConnectClient: Sendable {
                 throw DJConnectError.invalidResponse
             }
             try original.challenge.validateReceipt(receipt)
-            let destination = directory.appendingPathComponent("reauthorization-" + sourceReference)
+            let realmSuffix = apnsEnvironment == .production ? "-production" : ""
+            let destination = directory.appendingPathComponent("reauthorization-" + sourceReference + realmSuffix)
             let load: () throws -> WidgetReauthorizationOperation.Record? = {
                 let bytes: Data
                 do { bytes = try Data(contentsOf:destination) }
@@ -885,7 +890,8 @@ public final class DJConnectClient: Sendable {
                 guard bytes.count <= 65536 else { throw DJConnectError.invalidResponse }
                 try bytes.write(to:destination,options:[.atomic,.completeFileProtection])
             },ownerCurrent:ownerCurrent,current:{ ownerCurrent() && $0.isCurrent() },challenge:{
-                try await self.requestWidgetReauthorizationChallenge(operationID:operation,receipt:receipt,isCurrent:isCurrent)
+                try await self.requestWidgetReauthorizationChallenge(operationID:operation,receipt:receipt,
+                    apnsEnvironment:apnsEnvironment,isCurrent:isCurrent)
             },assertion:{ key,hash in
                 // Existing real key only: no generateKey or attestKey path.
                 try await service.generateAssertion(key,clientDataHash:hash)
@@ -903,12 +909,15 @@ public final class DJConnectClient: Sendable {
     }
 
     @MainActor func requestWidgetReauthorizationChallenge(operationID: String, receipt: Data,
+        apnsEnvironment: DJConnectPushEnvironment? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> WidgetReauthorizationOperation.Challenge {
         guard WidgetReauthorizationOperation.uuidV7(operationID), receipt.count <= 4096 else { throw DJConnectError.invalidResponse }
         try DJConnectSurfacePushJSON.validate(receipt)
         let object = try JSONSerialization.jsonObject(with:receipt)
-        let body = try WidgetReauthorizationOperation.canonical(["contract_version":1,"device_id":identity.deviceID,
-            "client_type":identity.clientType.rawValue,"operation_id":operationID,"first_key_receipt":object])
+        var payload: [String: Any] = ["contract_version":1,"device_id":identity.deviceID,
+            "client_type":identity.clientType.rawValue,"operation_id":operationID,"first_key_receipt":object]
+        if apnsEnvironment == .production { payload["apns_environment"] = DJConnectPushEnvironment.production.rawValue }
+        let body = try WidgetReauthorizationOperation.canonical(payload)
         let started = ProcessInfo.processInfo.systemUptime
         let data = try await widgetPairExchange(route:"challenge",body:body,reauthorization:true,isCurrent:isCurrent)
         return try WidgetReauthorizationOperation.Challenge.parse(data,operationID:operationID,receipt:receipt,
@@ -933,11 +942,15 @@ public final class DJConnectClient: Sendable {
 
     private func widgetFirstKeyReceipt(
         _ action: String, challenge: WidgetFirstKeyChallenge, proof: [String: String]?,
+        apnsEnvironment: DJConnectPushEnvironment? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Data {
         var payload: [String: Any] = ["contract_version": 1, "device_id": identity.deviceID,
                                       "client_type": identity.clientType.rawValue, "operation_id": challenge.operationID]
         if let proof { payload["apple_proof"] = proof }
+        if action == "register", apnsEnvironment == .production {
+            payload["apns_environment"] = DJConnectPushEnvironment.production.rawValue
+        }
         let body = try JSONSerialization.data(withJSONObject: payload)
         guard body.count <= 32_768 else { throw DJConnectError.invalidResponse }
         let current: @MainActor @Sendable () -> Bool = { isCurrent() && challenge.isCurrent() }
@@ -3987,6 +4000,33 @@ public extension DJConnectClient {
             "operation_id": .string(operationID), "session_id": .string(sessionID)] else { throw DJConnectError.invalidResponse }
     }
 
+    /// Submits an already prepared widget token with Core owning both clock
+    /// fences. This receipt never confers local or extension read authority.
+    @MainActor func registerPreparedWidgetOnline(_ widget: DJConnectSurfacePushRequest,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectSurfacePushReceipt {
+        guard widget.tokenRole == "widget", widget.deviceID == identity.deviceID,
+              widget.clientType == identity.clientType.rawValue,
+              Self.neutralPairedHTTPSOrigin(baseURL) == baseURL else { throw DJConnectError.invalidResponse }
+        let data = try await surfacePushPOST("widget/register-online", bytes: widget.bytes, isCurrent: isCurrent)
+        return try DJConnectWidgetOnlineReceipt.decode(data, matching: widget)
+    }
+
+    @MainActor internal func authorizeOnlineWidgetRead(_ widget: DJConnectSurfacePushRequest, receipt: DJConnectSurfacePushReceipt,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOnlineWidgetReadAuthorization {
+        guard widget.tokenRole == "widget", widget.deviceID == identity.deviceID, widget.clientType == identity.clientType.rawValue,
+              Self.neutralPairedHTTPSOrigin(baseURL) == baseURL else { throw DJConnectError.invalidResponse }
+        let bytes = try JSONSerialization.data(withJSONObject: [
+            "contract_version": 1, "device_id": identity.deviceID, "client_type": identity.clientType.rawValue,
+            "session_id": widget.sessionID, "registration_id": receipt.registration_id])
+        let data = try await surfacePushPOST("widget/authorize-online-read", bytes: bytes, isCurrent: isCurrent)
+        guard let fields = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
+              Set(fields.keys) == ["success", "contract_version", "registration", "credential", "scope", "cache_policy"]
+        else { throw DJConnectError.invalidResponse }
+        let authorization = try JSONDecoder().decode(DJConnectOnlineWidgetReadAuthorization.self, from: data)
+        guard authorization.isValid, authorization.matches(receipt) else { throw DJConnectError.invalidResponse }
+        return authorization
+    }
+
     // Internal task-owner port; strict outer-v3 validation stays independent of
     // historical v1/v2 APIs. No fallback or new authority is created here.
     @MainActor func nativeSurfacePushV3POST(_ part: String, bytes: Data,
@@ -4010,7 +4050,7 @@ public extension DJConnectClient {
     }
     @MainActor private func surfacePushPOST(_ path: String, bytes: Data,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
-        guard ["context","register","revoke","status","retained-authorize","widget/prepare"].contains(path),
+        guard ["context","register","revoke","status","retained-authorize","widget/prepare","widget/register-online","widget/authorize-online-read"].contains(path),
               isCurrent(), !Task.isCancelled else { throw CancellationError() }
         let originalToken = try loadedToken()
         var request = try authenticatedRequest(path:"/api/djconnect/v1/push/surface/" + path)

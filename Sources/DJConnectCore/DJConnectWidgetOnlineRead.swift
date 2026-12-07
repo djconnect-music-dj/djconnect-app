@@ -1,0 +1,151 @@
+import Foundation
+import Security
+
+struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
+    let contract_version: Int
+    let success: Bool
+    let registration: DJConnectSurfacePushReceipt
+    let credential: String
+    let scope: String
+    let cache_policy: String
+
+    var isValid: Bool {
+        success && contract_version == 1 && scope == "online_widget_read_only" && cache_policy == "private,no-store"
+            && credential.range(of: "^djcwread_[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil
+            && matches(registration) && registration.coordinate.isValid
+            && ["ios", "ipados", "macos", "watchos"].contains(registration.platform)
+            && (1...9_007_199_254_740_991).contains(registration.expires_at_ms)
+    }
+
+    func matches(_ receipt: DJConnectSurfacePushReceipt) -> Bool {
+        receipt.coordinate == registration.coordinate && receipt.expires_at_ms == registration.expires_at_ms
+            && receipt.platform == registration.platform && receipt.state == "registered"
+            && receipt.token_role == "widget" && receipt.cache_policy == "private,no-store"
+    }
+}
+
+/// A device-only credential to ask Core for a current rendering. Every fetch
+/// needs fresh admission from Core, including after app or extension restart.
+@MainActor public enum DJConnectWidgetOnlineRead {
+    public enum Result: Sendable {
+        case unavailable
+        case unconfirmed
+        case widget(DJConnectPassiveSurfaceCache)
+        case watch(DJConnectWatchWidgetCache)
+    }
+
+    struct Record: Codable, Sendable {
+        let origin: URL
+        let sessionID: String
+        let environment: DJConnectPushEnvironment
+        let authorization: DJConnectOnlineWidgetReadAuthorization
+
+        var valid: Bool {
+            DJConnectClient.neutralPairedHTTPSOrigin(origin) == origin
+                && DJConnectSurfacePushCoordinate.identifier(sessionID)
+                && authorization.isValid
+        }
+    }
+
+    static func retain(_ record: Record) throws {
+        guard record.valid, Self.hostBundle == Bundle.main.bundleIdentifier,
+              Self.signedEnvironment == record.environment else { throw DJConnectError.invalidResponse }
+        let bytes = try JSONEncoder().encode(record)
+        guard bytes.count <= 4096 else { throw DJConnectError.invalidResponse }
+        let update: [String: Any] = [kSecValueData as String: bytes,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        let result = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if result == errSecSuccess { return }
+        guard result == errSecItemNotFound,
+              SecItemAdd(query.merging(update) { _, rhs in rhs } as CFDictionary, nil) == errSecSuccess
+        else { throw DJConnectError.invalidResponse }
+    }
+
+    public static func read() async -> Result {
+        guard Self.extensionBundle == Bundle.main.bundleIdentifier,
+              let environment = Self.signedEnvironment else { return .unavailable }
+        do {
+            guard let bytes = try load() else { return .unavailable }
+            guard bytes.count <= 4096, let record = try? JSONDecoder().decode(Record.self, from: bytes),
+                  record.valid, record.environment == environment else { return .unconfirmed }
+            let current: @MainActor @Sendable () -> Bool = {
+                !Task.isCancelled && (try? load()) == bytes
+            }
+            let result = try await DJConnectSurfaceBackgroundHTTP(baseURL: record.origin)
+                .readOnlineWidget(record, isCurrent: current)
+            return current() ? result : .unconfirmed
+        } catch { return .unconfirmed }
+    }
+
+    @discardableResult public static func withdraw() -> Bool {
+        guard !DJConnectLocalization.isQualificationProcess, Bundle.main.bundleIdentifier == Self.hostBundle else {
+            return false
+        }
+        return SecItemDelete(query as CFDictionary) == errSecSuccess
+    }
+
+    private static let hostBundle: String = {
+        #if os(watchOS)
+        "dev.djconnect.ios.watch"
+        #elseif os(macOS)
+        "dev.djconnect.mac"
+        #else
+        "dev.djconnect.ios"
+        #endif
+    }()
+
+    private static let extensionBundle: String = {
+        #if os(watchOS)
+        DJConnectWatchWidgetPushToken.extensionBundleID
+        #else
+        hostBundle + ".track-insight-widget"
+        #endif
+    }()
+
+    private static var signedEnvironment: DJConnectPushEnvironment? {
+        guard !DJConnectLocalization.isQualificationProcess else { return nil }
+        #if targetEnvironment(simulator)
+        return nil
+        #elseif os(macOS)
+        guard let task = SecTaskCreateFromSelf(nil),
+              let raw = SecTaskCopyValueForEntitlement(task, "com.apple.developer.aps-environment" as CFString, nil)
+                as? String else { return nil }
+        #else
+        let raw = DJConnectPushEnvironment.internalSigningEnvironment
+        #endif
+        switch raw {
+        case "development": return .sandbox
+        case "production": return .production
+        default: return nil
+        }
+    }
+
+    private static var query: [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "dev.djconnect.widget.online-read-v1",
+            kSecAttrAccount as String: Self.hostBundle,
+            kSecAttrAccessGroup as String: DJConnectLocalization.appGroupIdentifier,
+            kSecAttrSynchronizable as String: false,
+        ]
+        #if os(macOS)
+        query[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        return query
+    }
+
+    private static func load() throws -> Data? {
+        var request = query
+        request[kSecReturnAttributes as String] = true
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let value = item as? [String: Any],
+              value[kSecAttrAccessGroup as String] as? String == DJConnectLocalization.appGroupIdentifier,
+              value[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String,
+              let bytes = value[kSecValueData as String] as? Data else { throw DJConnectError.invalidResponse }
+        return bytes
+    }
+}

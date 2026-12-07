@@ -97,15 +97,27 @@ struct DJConnectSessionWidgetProvider: TimelineProvider {
     func getSnapshot(in context: Context, completion: @escaping (DJConnectSessionWidgetEntry) -> Void) {
         completion(current())
     }
-    func getTimeline(in context: Context, completion: @escaping (Timeline<DJConnectSessionWidgetEntry>) -> Void) {
-        let entry = current()
+    func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<DJConnectSessionWidgetEntry>) -> Void) {
+        guard !context.isPreview else { completion(timeline(current())); return }
+        Task { @MainActor in
+            let online = await DJConnectWidgetOnlineRead.read()
+            let entry: DJConnectSessionWidgetEntry
+            switch online {
+            case .unavailable: entry = current()
+            case .widget(let cache): entry = .init(date: Date(), snapshot: nil, rich: cache)
+            case .unconfirmed, .watch: entry = .init(date: Date(), snapshot: nil)
+            }
+            completion(timeline(entry))
+        }
+    }
+    private func timeline(_ entry: DJConnectSessionWidgetEntry) -> Timeline<DJConnectSessionWidgetEntry> {
         var entries = [entry]
         let deadlines: [Date] = entry.snapshot?.playbackObservation != nil ? [] :
             Set([entry.snapshot?.expiresAt, entry.palette?.expiresAt, entry.demo?.expiresAt].compactMap { $0 } + (entry.rich?.projection.deadlines ?? [])).sorted()
         for expiry in deadlines where expiry > entry.date {
             entries.append(.init(date: expiry, snapshot: entry.snapshot, palette: entry.palette, rich: entry.rich, demoMode: entry.demoMode, demo: entry.demo))
         }
-        completion(Timeline(entries: entries, policy: .after(Date().addingTimeInterval(15 * 60))))
+        return Timeline(entries: entries, policy: .after(deadlines.first ?? Date().addingTimeInterval(15 * 60)))
     }
     private func current() -> DJConnectSessionWidgetEntry {
         let now = Date()

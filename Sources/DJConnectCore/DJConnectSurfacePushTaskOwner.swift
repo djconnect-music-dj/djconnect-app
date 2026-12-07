@@ -114,6 +114,7 @@ import Foundation
     private var admissionInUse: Admission?
     private var attemptedCandidate: Candidate?
     private var registered: Registered?
+    private var onlineTarget: [String: String]?
     private var pins: [String: Pin] = [:] // Retained minima, including withdrawn/ABA contexts.
 
     public init(role: Role) { self.role = role; provider = nil }
@@ -131,6 +132,7 @@ import Foundation
     public func withdrawLocally() {
         if role == .widget, scope?.clientType == "watchos" { DJConnectWatchWidgetRetainedRead.withdraw() }
         epoch = UUID(); registered = nil; coordinate = nil
+        onlineTarget = nil
         watchReadFloor = nil
         admissionInUse?.withdraw(); admissionInUse = nil
         expiryTask?.cancel(); expiryTask = nil
@@ -189,6 +191,52 @@ import Foundation
                                       request: request, operation: operation, started: started, captured: captured, expected: expected)
         }
     }
+    /// A prepared Widget registers under Core's live authority. Its response is
+    /// status metadata, so this path never sets the original read custody.
+    public func registerOnline(using client: DJConnectClient, observationGeneration: UUID, lockedDisplay: Bool,
+                               authorityIsCurrent: @escaping @MainActor @Sendable () -> Bool) {
+        guard role == .widget, !Task.isCancelled, authorityIsCurrent(), observationGeneration == epoch,
+              task == nil, phase != .uncertain, let scope, let candidate, candidate.role == .widget,
+              candidate != attemptedCandidate, scope.consentGeneration != nil,
+              client.baseURL == scope.origin, client.identity.deviceID == scope.deviceID,
+              client.identity.clientType.rawValue == scope.clientType,
+              registered == nil, let environment = candidate.environment,
+              onlineTarget == nil || onlineTarget == candidate.target else { return }
+        let operation = DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000))
+        guard let request = DJConnectSurfacePushRequest(identity: client.identity, sessionID: scope.sessionID,
+            operationID: operation, platform: candidate.platform, osVersion: candidate.osVersion,
+            target: candidate.target, token: candidate.token, environment: environment,
+            consent: ["background_read": true, "os_snapshot_cache": true, "locked_display": lockedDisplay,
+                      "external_push_content": false, "allow_remote_start": false], expected: coordinate) else { return }
+        let captured = epoch
+        attemptedCandidate = candidate; phase = .registering
+        uncertainOperationID = operation
+        task = Task { [weak self] in
+            guard let self else { return }
+            defer { if epoch == captured { task = nil } }
+            let current: @MainActor @Sendable () -> Bool = {
+                !Task.isCancelled && self.epoch == captured && self.scope == scope &&
+                    self.candidate == candidate && authorityIsCurrent()
+            }
+            do {
+                let receipt = try await client.registerPreparedWidgetOnline(request, isCurrent: current)
+                guard current() else { throw CancellationError() }
+                coordinate = receipt.coordinate; onlineTarget = candidate.target
+                uncertainOperationID = nil; phase = .registered
+                guard let environment = DJConnectPushEnvironment(rawValue: environment) else { return }
+                let reader = try await client.authorizeOnlineWidgetRead(request, receipt: receipt, isCurrent: current)
+                guard current() else { return }
+                try DJConnectWidgetOnlineRead.retain(.init(origin: scope.origin, sessionID: scope.sessionID,
+                    environment: environment, authorization: reader))
+            } catch {
+                guard epoch == captured, phase != .registered else { return }
+                // A failed registration can include a committed Core write.
+                // Keep the original operation and wait for an explicit new scope.
+                phase = .uncertain
+            }
+        }
+    }
+
     private func performRegistration(client: DJConnectClient, scope: Scope, candidate: Candidate, admission: Admission,
                                      request: DJConnectSurfacePushRequest, operation: String, started: ContinuousClock.Instant,
                                      captured: UUID, expected: DJConnectSurfacePushCoordinate?) async {

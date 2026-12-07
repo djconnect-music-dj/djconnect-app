@@ -22,18 +22,28 @@ private struct SessionProvider: TimelineProvider {
         let confirmed = confirmedEntry(at: now)
         let store = context.family == .accessoryRectangular ? DJConnectWatchWidgetTimelineStore() : nil
         let snapshot = store?.snapshot(at: now)
-        if let snapshot, snapshot.hasBootIdentity {
-            let positive = timeline(at: now, confirmed: confirmed, cache: snapshot.playback)
-            if store?.isCurrent(snapshot, at: Date()) == true {
-                completion(positive)
-                return
-            }
-        }
         guard store != nil else {
             completion(timeline(at: now, confirmed: confirmed, cache: nil))
             return
         }
         Task { @MainActor in
+            let online = await DJConnectWidgetOnlineRead.read()
+            switch online {
+            case .watch(let playback):
+                let receivedAt = Date()
+                completion(timeline(at: receivedAt, confirmed: confirmedEntry(at: receivedAt), cache: playback))
+                return
+            case .unconfirmed, .widget:
+                let receivedAt = Date()
+                completion(timeline(at: receivedAt, confirmed: confirmedEntry(at: receivedAt), cache: nil))
+                return
+            case .unavailable:
+                break
+            }
+            if let snapshot, snapshot.hasBootIdentity, store?.isCurrent(snapshot, at: Date()) == true {
+                completion(timeline(at: now, confirmed: confirmed, cache: snapshot.playback))
+                return
+            }
             let retained = await DJConnectWatchWidgetRetainedRead.read()
             let receivedAt = Date()
             let confirmed = confirmedEntry(at: receivedAt)

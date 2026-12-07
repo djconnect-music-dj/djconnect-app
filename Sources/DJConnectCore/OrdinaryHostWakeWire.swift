@@ -225,10 +225,12 @@ enum OrdinaryHostWakeWire {
             try body(["operation_id": .string(witnessOperationID)])
         }
 
-        func targetChallengeRequest(token: Data) throws -> Data {
+        func targetChallengeRequest(token: Data, retainSession: Bool = false) throws -> Data {
             guard (16...2048).contains(token.count), deadline.isCurrent else { throw DJConnectError.invalidResponse }
-            return try body(["operation_id": .string(witnessOperationID),
-                "native_token_sha256": .string(OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: token))))])
+            var request: [String: DirectRichWireJSON] = ["operation_id": .string(witnessOperationID),
+                "native_token_sha256": .string(OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: token))))]
+            if retainSession { request["retain_session"] = .bool(true) }
+            return try body(request)
         }
     }
 
@@ -327,11 +329,12 @@ enum OrdinaryHostWakeWire {
         private let tokenDigest: Data
         private let wakeEnd: Int64
         private let registrationEnd: Int64
+        private let leaseEnd: Int64?
         let deadline: Deadline
         let clientDataHash: Data
 
         init(_ data: Data, role: VerifiedRole, origin: VerifiedOrigin, generation: String,
-             token: Data, now: Int64 = wallNow) throws {
+             token: Data, retainSession: Bool = false, now: Int64 = wallNow) throws {
             let expected = role.expected
             let target: DirectRichWireJSON = .object(["host_bundle_id": .string("dev.djconnect.ios"),
                 "installation_id": .string(role.hostInstallation)])
@@ -358,7 +361,8 @@ enum OrdinaryHostWakeWire {
             guard origin.roleOperationID == role.operationID, (16...2048).contains(token.count),
                   let value = try DirectRichWireJSON.parse(data, maximumBytes: 8192).object,
                   exact(value, ["version": .integer(1), "role_operation_id": .string(role.operationID)],
-                        additional: ["native_original", "current_witness", "challenge"]),
+                        additional: Set(["native_original", "current_witness", "challenge"] + (retainSession ? ["retain_session"] : []))),
+                  !retainSession || value["retain_session"] == .bool(true),
                   let original = value["native_original"]?.object,
                   exact(original, native, additional: hashFields.union(["operation_id", "original_wake_issued_at_ms",
                         "original_wake_expires_at_ms"])),
@@ -376,7 +380,8 @@ enum OrdinaryHostWakeWire {
                   let witnessEnd = witness["expires_at_ms"]?.integer, witnessEnd > max(now, witnessStart),
                   witnessEnd <= min(witnessStart + 15_000, expected.pairing.expiresAt, expected.purposeExpiresAt),
                   let challenge = value["challenge"]?.object,
-                  Set(challenge.keys) == ["challenge_id", "nonce_b64url", "captured_at_ms", "expires_at_ms"],
+                  Set(challenge.keys) == Set(["challenge_id", "nonce_b64url", "captured_at_ms", "expires_at_ms"] +
+                        (retainSession ? ["lease_expires_at_ms"] : [])),
                   DirectRichRequest.isUUID(challenge["challenge_id"]?.string), validNonce(challenge["nonce_b64url"]?.string),
                   let captured = challenge["captured_at_ms"]?.integer, captured >= issued, captured <= now + 1000,
                   let end = challenge["expires_at_ms"]?.integer, end > max(now, captured),
@@ -388,6 +393,13 @@ enum OrdinaryHostWakeWire {
             self.tokenDigest = tokenDigest
             self.wakeEnd = wakeEnd
             registrationEnd = min(origin.expiresAt, role.expiresAt, wakeEnd, witnessEnd)
+            let leaseEnd = challenge["lease_expires_at_ms"]?.integer
+            if retainSession {
+                guard let leaseEnd, now < leaseEnd, leaseEnd <= min(wakeEnd, expected.pairing.expiresAt) else {
+                    throw DJConnectError.invalidResponse
+                }
+            }
+            self.leaseEnd = leaseEnd
             deadline = .init(end: end, now: now, ceiling: origin.deadline.monotonic)
             let transcript = try DirectRichWireJSON.array([
                 .string("DJC-HOST-WAKE-ORDINARY-TARGET-V1"), .string("POST"),
@@ -406,17 +418,19 @@ enum OrdinaryHostWakeWire {
                 "native_assertion_b64": .string(assertion.base64EncodedString())])
         }
 
-        func verify(_ data: Data, now: Int64 = wallNow) throws -> RegisteredTarget {
+        func verify(_ data: Data, localWorkEnd: ContinuousClock.Instant? = nil, now: Int64 = wallNow) throws -> RegisteredTarget {
             let known: [String: DirectRichWireJSON] = [
                 "version": .string("djc-host-app-wake/1"), "purpose_id": .string(role.expected.purpose),
                 "operation_id": .string(operation), "state": .string("registered"),
                 "generation": .string(generation), "revision": .integer(1), "expires_at_ms": .integer(wakeEnd),
-                "transport_expires_at_ms": .null, "operation_state": .string("registered"), "provider_status": .null,
+                "transport_expires_at_ms": leaseEnd.map(DirectRichWireJSON.integer) ?? .null,
+                "operation_state": .string("registered"), "provider_status": .null,
             ]
             guard now < deadline.end, let reply = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
                   exact(reply, known, additional: []) else { throw DJConnectError.invalidResponse }
+            if leaseEnd != nil, localWorkEnd == nil { throw DJConnectError.invalidResponse }
             return .init(purpose: role.expected.purpose, generation: generation,
-                deadline: .init(end: registrationEnd, now: now, ceiling: role.deadline.monotonic))
+                deadline: .init(end: leaseEnd ?? registrationEnd, now: now, ceiling: localWorkEnd ?? role.deadline.monotonic))
         }
     }
 
