@@ -193,7 +193,7 @@ jobs:
             release-apple-internal-4.1.15-40583-push-devices)
               test "$TARGET_DEVICE" = ipad-mini
               test "$DJC_APPLE_RELAY_OPERATION" = deploy
-              test "$CANDIDATE_SHA" = c7c36f8d07dfdc6e847bdc91aa195a2249201bff
+              test "$CANDIDATE_SHA" = a0e309e4451de5621bce0060c3c7ac3287e39a96
               manifest_file=PLATFORM_4_1_APPLE_40583_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.15 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
