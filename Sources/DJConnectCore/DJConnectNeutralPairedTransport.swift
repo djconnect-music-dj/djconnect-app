@@ -312,17 +312,22 @@ enum NeutralAppAttestPublicEvidence {
 /// App-private, backup-excluded storage. An occupied claim is never hidden
 /// or removed on an uncertain OS outcome. app Sandbox and file protection
 /// keep the original credential and proof out of application-group storage.
-private struct NeutralPairedTransportJournal {
+struct NeutralPairedTransportJournal {
     private let root: URL
     private let scope: String
     private let name: String
     private var directory: URL { root.appendingPathComponent(name, isDirectory: true) }
 
-    init(name: String) throws {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                  appropriateFor: nil, create: true)
+    init(name: String, supportDirectory: URL? = nil) throws {
+        let support = try supportDirectory ?? FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
         var root = support.appendingPathComponent("DJConnectNeutralPairedTransport-v1", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        guard mkdir(root.path, 0o700) == 0 || errno == EEXIST else {
+            throw DJConnectError.invalidResponse
+        }
+        let descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { throw DJConnectError.invalidResponse }
+        defer { close(descriptor) }
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try root.setResourceValues(values)

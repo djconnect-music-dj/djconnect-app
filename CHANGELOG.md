@@ -4,6 +4,8 @@ All notable changes to DJConnect App are documented here.
 
 ## Unreleased
 
+- Restore automatic push enrollment after restarting or pairing the Apple app again.
+
 - Negotiate passive projection v3 for original-sample progress without renewing
   source deadlines; keep track Live Activities through a shorter DJ-text expiry.
 - Use the separate paired-Watch widget purpose for Smart Stack title, rounded
