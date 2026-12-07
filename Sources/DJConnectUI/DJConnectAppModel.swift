@@ -3070,6 +3070,8 @@ public final class DJConnectAppModel: ObservableObject {
     private var directActivityWake: (runtime: DJConnectDirectSessionRuntime,
                                      target: DJConnectSessionSurfaceActivityController.NativeTarget,
                                      consent: RegisteredHostWakeRefreshOwner.ActivityConsent)?
+    private var ordinaryActivityWakeTask: Task<Void, Never>?
+    private var ordinaryActivityWakeRetryAfter: ContinuousClock.Instant?
     private struct OrdinaryActivityScope: Equatable, Sendable {
         let origin: URL
         let installation: String
@@ -13451,20 +13453,11 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func requestOriginalHostWake(using host: DJConnectHostWakeFirstKeyOwner,
-                                         ordinaryConsentRevision: Int64? = nil,
                                          intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) {
-        let surfaces: [DJConnectPassiveSurface]
-        if ordinaryConsentRevision != nil {
-            guard host.acceptsPairedLiveActivityOptIn else { return }
-            surfaces = [.liveActivity]
-        } else {
-            guard host.showsOperatorAction else { return }
-            surfaces = host.originalSurfacesData
-        }
-        guard intentIsCurrent() else { return }
+        guard host.showsOperatorAction, intentIsCurrent() else { return }
         guard isAppInForeground, !isDemoMode, pairingStatus == .paired else { host.closeOriginalOperation(); return }
         do {
-            let runtimes = try surfaces.map { surface in
+            let runtimes = try host.originalSurfacesData.map { surface in
                 let role: DJConnectSurfacePushTaskOwner.Role = surface == .widget ? .widget : .liveActivityUpdate
                 guard let consent = nativePushConsentGeneration(role) else { throw CancellationError() }
                 #if os(iOS) && canImport(ActivityKit)
@@ -13479,12 +13472,7 @@ public final class DJConnectAppModel: ObservableObject {
                 #endif
                 return try prepareDirectSessionRuntime(surface: surface, lockedDisplay: surface == .liveActivity)
             }
-            if let ordinaryConsentRevision, let runtime = runtimes.first {
-                host.pairedLiveActivityOptInRequestsFirstKey(runtime: runtime,
-                    expectedConsentRevision: ordinaryConsentRevision, intentIsCurrent: intentIsCurrent)
-            } else {
-                host.operatorRequestsFirstKey(runtimes: runtimes, intentIsCurrent: intentIsCurrent)
-            }
+            host.operatorRequestsFirstKey(runtimes: runtimes, intentIsCurrent: intentIsCurrent)
         } catch {
             #if os(iOS) && canImport(ActivityKit)
             directActivityWake = nil
@@ -14998,8 +14986,7 @@ public final class DJConnectAppModel: ObservableObject {
         let sessionID = session.id
         let binding = settings.binding
         let tokenEpoch = hostWakeAPNSTokenEpoch
-        requestOriginalHostWake(using: owner, ordinaryConsentRevision: ordinaryConsentRevision,
-            intentIsCurrent: { [weak self, weak target] in
+        let current: @MainActor @Sendable () -> Bool = { [weak self, weak target] in
             guard let self, let target else { return false }
             if let ordinaryConsentRevision {
                 guard let intent = self.liveActivityConsentIntent, intent.enabled,
@@ -15017,7 +15004,38 @@ public final class DJConnectAppModel: ObservableObject {
                 self.hostWakeAPNSTokenEpoch == tokenEpoch && self.hostWakeOriginalAPNSToken == hostToken &&
                 self.sessionSurfaceIdentity == presentation &&
                 DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: presentation) === target
-        })
+        }
+        guard let revision = ordinaryConsentRevision else {
+            requestOriginalHostWake(using: owner, intentIsCurrent: current)
+            return
+        }
+        guard ordinaryActivityWakeTask == nil, ordinaryActivityWakeRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true,
+              directActivityWake?.runtime.hasRegisteredHostWakeRead != true,
+              let installation = defaults.string(forKey: haInstallIDKey),
+              let signedEnvironment = Self.apsEnvironmentEntitlement?.lowercased()
+        else { return }
+        let environment: String
+        switch signedEnvironment {
+        case "development", "sandbox": environment = "sandbox"
+        case "production": environment = "production"
+        default: return
+        }
+        guard current(), let runtime = try? prepareDirectSessionRuntime(surface: .liveActivity, lockedDisplay: true) else { return }
+        let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        directActivityWake = (runtime, target, .init(generation: consent))
+        ordinaryActivityWakeRetryAfter = ContinuousClock.now.advanced(by: .seconds(30))
+        ordinaryActivityWakeTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.ordinaryActivityWakeTask = nil }
+            do {
+                try await runtime.enrollOrdinaryLiveActivityWake(installation: installation, platform: platform,
+                    environment: environment, hostToken: hostToken, consentRevision: revision, consentGeneration: consent,
+                    intentIsCurrent: current)
+            } catch {
+                // The exact runtime retains any consumed enrollment attempt.
+                self.log(.debug, "Live Activity background enrollment is unavailable")
+            }
+        }
     }
 
     private func observeActivityPushToken(_ token: DJConnectActivityPushToken, binding: String, session: String) {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import DJConnectCore
@@ -183,6 +184,57 @@ import Testing
         }
         #expect(throws: DJConnectError.self) {
             _ = try witness.verify(JSON.object(pairedOriginACK).canonicalData(), now: now + 4000)
+        }
+    }
+
+    @Test func targetProofRequiresTheOriginalActivityScopeAndUIKitToken() throws {
+        let role = try role().verify(JSON.object(receipt).canonicalData(), now: now)
+        let originWitness = try OrdinaryHostWakeWire.OriginWitness(reply(pairedOriginOriginal, pairedOriginChallenge),
+            role: role, selectedOrigin: origin, now: now)
+        let verifiedOrigin = try originWitness.verify(JSON.object(pairedOriginACK).canonicalData(), now: now)
+        let token = Data(repeating: 71, count: 32)
+        let tokenHash = OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: token)))
+        let generation = "original-live-activity-generation"
+        let targetID = "11111111-2222-4333-8444-cccccccccccc"
+        let hash = JSON.string(String(repeating: "a", count: 64))
+        let target: [String: JSON] = [
+            "version": .string("djc-host-app-wake-native/1"), "core_purpose_id": .string(expected.purpose),
+            "operation_id": .string(targetID), "generation": .string(generation), "revision": .integer(1),
+            "token_role": .string("host_app_wake"), "target": .object(["host_bundle_id": .string("dev.djconnect.ios"),
+                "installation_id": .string(hostInstallation)]), "platform": .string("ipados"), "apns_environment": .string("sandbox"),
+            "paired_subject_binding_sha256": hash, "owner_binding": hash, "device_binding": hash, "source_binding": hash,
+            "selected_ha_origin_sha256": .string(originDigest), "identity_policy_sha256": hash, "deployment_policy_sha256": hash,
+            "native_key_id_b64": .string(nativeKey), "native_token_sha256": .string(tokenHash),
+            "original_wake_issued_at_ms": .integer(now), "original_wake_expires_at_ms": .integer(now + 19_000),
+            "original_display_expires_at_ms": .integer(expected.purposeExpiresAt),
+        ]
+        let challenge: [String: JSON] = ["challenge_id": .string(originChallengeID),
+            "nonce_b64url": .string(String(repeating: "A", count: 43)), "captured_at_ms": .integer(now),
+            "expires_at_ms": .integer(now + 3000)]
+        let successor = original.merging(["operation_id": .string("11111111-2222-4333-8444-dddddddddddd")]) { _, new in new }
+        func proof(_ candidate: [String: JSON]) throws -> OrdinaryHostWakeWire.TargetProof {
+            try .init(JSON.object(["version": .integer(1), "role_operation_id": .string(roleID),
+                "native_original": .object(candidate), "current_witness": .object(successor),
+                "challenge": .object(challenge)]).canonicalData(), role: role, origin: verifiedOrigin,
+                generation: generation, token: token, now: now)
+        }
+        let verified = try proof(target)
+        let confirm = try verified.confirm(token: token, assertion: Data([1]))
+        #expect(try JSON.parse(confirm, maximumBytes: 8192).object?["operation_id"] == .string(operation))
+        #expect(throws: DJConnectError.self) {
+            _ = try verified.confirm(token: Data(repeating: 72, count: 32), assertion: Data([1]))
+        }
+        for field in ["native_token_sha256", "selected_ha_origin_sha256", "generation", "apns_environment"] {
+            #expect(throws: DJConnectError.self) { _ = try proof(target.merging([field: hash]) { _, new in new }) }
+        }
+        let acknowledged: [String: JSON] = ["version": .string("djc-host-app-wake/1"),
+            "purpose_id": .string(expected.purpose), "operation_id": .string(targetID), "state": .string("registered"),
+            "generation": .string(generation), "revision": .integer(1), "expires_at_ms": .integer(now + 19_000),
+            "transport_expires_at_ms": .null, "operation_state": .string("registered"), "provider_status": .null]
+        #expect(try verified.verify(JSON.object(acknowledged).canonicalData(), now: now).purpose == expected.purpose)
+        #expect(throws: DJConnectError.self) {
+            let wrong = acknowledged.merging(["operation_id": .string(operation)]) { _, new in new }
+            _ = try verified.verify(JSON.object(wrong).canonicalData(), now: now)
         }
     }
 

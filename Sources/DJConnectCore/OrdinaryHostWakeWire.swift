@@ -11,6 +11,8 @@ enum OrdinaryHostWakeWire {
         case roleComplete = "role/complete"
         case originChallenge = "origin/challenge"
         case originConfirm = "origin/confirm"
+        case targetChallenge = "target/challenge"
+        case targetConfirm = "target/confirm"
     }
 
     static let path = "/api/djconnect/v1/push/native/live-activity/host-wake/"
@@ -186,9 +188,13 @@ enum OrdinaryHostWakeWire {
             guard let reply = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
                   exact(reply, receiptBinding, additional: ["expires_at_ms"]),
                   let expiresAt = reply["expires_at_ms"]?.integer, now < expiresAt, expiresAt <= end,
-                  let id = reply["role_operation_id"]?.string else { throw DJConnectError.invalidResponse }
+                  let id = reply["role_operation_id"]?.string,
+                  let nativeKeyID = receiptBinding["native_key_id_b64"]?.string,
+                  let hostInstallation = receiptBinding["host_installation_id"]?.string,
+                  let thumbprint = witness.original["role_core_key_thumbprint"]?.string else { throw DJConnectError.invalidResponse }
             return .init(operationID: id, witnessOperationID: witness.operation, expiresAt: expiresAt, expected: witness.expected,
-                deadline: .init(end: expiresAt, now: now, ceiling: witness.ceiling))
+                deadline: .init(end: expiresAt, now: now, ceiling: witness.ceiling),
+                nativeKeyID: nativeKeyID, hostInstallation: hostInstallation, coreThumbprint: thumbprint)
         }
     }
 
@@ -198,18 +204,31 @@ enum OrdinaryHostWakeWire {
         let expiresAt: Int64
         let expected: Expected
         let deadline: Deadline
+        let nativeKeyID: String
+        fileprivate let hostInstallation: String
+        fileprivate let coreThumbprint: String
 
         fileprivate init(operationID: String, witnessOperationID: String, expiresAt: Int64,
-                         expected: Expected, deadline: Deadline) {
+                         expected: Expected, deadline: Deadline, nativeKeyID: String,
+                         hostInstallation: String, coreThumbprint: String) {
             self.operationID = operationID
             self.witnessOperationID = witnessOperationID
             self.expiresAt = expiresAt
             self.expected = expected
             self.deadline = deadline
+            self.nativeKeyID = nativeKeyID
+            self.hostInstallation = hostInstallation
+            self.coreThumbprint = coreThumbprint
         }
 
         func originChallengeRequest() throws -> Data {
             try body(["operation_id": .string(witnessOperationID)])
+        }
+
+        func targetChallengeRequest(token: Data) throws -> Data {
+            guard (16...2048).contains(token.count), deadline.isCurrent else { throw DJConnectError.invalidResponse }
+            return try body(["operation_id": .string(witnessOperationID),
+                "native_token_sha256": .string(OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: token))))])
         }
     }
 
@@ -299,6 +318,113 @@ enum OrdinaryHostWakeWire {
             self.roleOperationID = roleOperationID
             self.deadline = deadline
         }
+    }
+
+    struct TargetProof: Sendable {
+        private let role: VerifiedRole
+        private let operation: String
+        private let generation: String
+        private let tokenDigest: Data
+        private let wakeEnd: Int64
+        private let registrationEnd: Int64
+        let deadline: Deadline
+        let clientDataHash: Data
+
+        init(_ data: Data, role: VerifiedRole, origin: VerifiedOrigin, generation: String,
+             token: Data, now: Int64 = wallNow) throws {
+            let expected = role.expected
+            let target: DirectRichWireJSON = .object(["host_bundle_id": .string("dev.djconnect.ios"),
+                "installation_id": .string(role.hostInstallation)])
+            let tokenDigest = Data(SHA256.hash(data: token))
+            let native: [String: DirectRichWireJSON] = [
+                "version": .string("djc-host-app-wake-native/1"), "core_purpose_id": .string(expected.purpose),
+                "generation": .string(generation), "revision": .integer(1), "token_role": .string("host_app_wake"),
+                "target": target, "platform": .string(expected.platform), "apns_environment": .string(expected.environment),
+                "selected_ha_origin_sha256": .string(origin.originSHA256), "native_key_id_b64": .string(role.nativeKeyID),
+                "native_token_sha256": .string(OrdinaryLiveActivityTargetProof.hex(tokenDigest)),
+                "original_display_expires_at_ms": .integer(expected.purposeExpiresAt),
+            ]
+            let scope: [String: DirectRichWireJSON] = [
+                "version": .integer(1), "transport_operation_id": .string(expected.pairing.operation),
+                "platform": .string(expected.platform), "apns_environment": .string(expected.environment),
+                "consent_generation": .string(expected.consentGeneration),
+                "session_binding_sha256": .string(try DirectRichWireJSON.array([
+                    .string("DJC-DIRECT-RICH-SESSION-V1"), .string(expected.session),
+                ]).digest()), "original_authorize_request_sha256": .string(expected.authorizationDigest),
+                "role_core_key_thumbprint": .string(role.coreThumbprint),
+            ]
+            let hashFields: Set<String> = ["paired_subject_binding_sha256", "owner_binding", "device_binding",
+                "source_binding", "identity_policy_sha256", "deployment_policy_sha256"]
+            guard origin.roleOperationID == role.operationID, (16...2048).contains(token.count),
+                  let value = try DirectRichWireJSON.parse(data, maximumBytes: 8192).object,
+                  exact(value, ["version": .integer(1), "role_operation_id": .string(role.operationID)],
+                        additional: ["native_original", "current_witness", "challenge"]),
+                  let original = value["native_original"]?.object,
+                  exact(original, native, additional: hashFields.union(["operation_id", "original_wake_issued_at_ms",
+                        "original_wake_expires_at_ms"])),
+                  hashFields.allSatisfy({ original[$0]?.string.map(validHash) == true }),
+                  let operation = original["operation_id"]?.string, DirectRichRequest.isUUID(operation),
+                  let issued = original["original_wake_issued_at_ms"]?.integer, issued > now - 15_000, issued <= now + 1000,
+                  let wakeEnd = original["original_wake_expires_at_ms"]?.integer, wakeEnd > max(issued, now),
+                  wakeEnd <= expected.purposeExpiresAt,
+                  let witness = value["current_witness"]?.object,
+                  exact(witness, scope, additional: ["operation_id", "issued_at_ms", "expires_at_ms"]),
+                  let witnessID = witness["operation_id"]?.string, DirectRichRequest.isUUID(witnessID),
+                  witnessID != role.witnessOperationID,
+                  let witnessStart = witness["issued_at_ms"]?.integer,
+                  witnessStart > now - 15_000, witnessStart <= now + 1000,
+                  let witnessEnd = witness["expires_at_ms"]?.integer, witnessEnd > max(now, witnessStart),
+                  witnessEnd <= min(witnessStart + 15_000, expected.pairing.expiresAt, expected.purposeExpiresAt),
+                  let challenge = value["challenge"]?.object,
+                  Set(challenge.keys) == ["challenge_id", "nonce_b64url", "captured_at_ms", "expires_at_ms"],
+                  DirectRichRequest.isUUID(challenge["challenge_id"]?.string), validNonce(challenge["nonce_b64url"]?.string),
+                  let captured = challenge["captured_at_ms"]?.integer, captured >= issued, captured <= now + 1000,
+                  let end = challenge["expires_at_ms"]?.integer, end > max(now, captured),
+                  end <= min(captured + 5000, origin.expiresAt, role.expiresAt, wakeEnd, witnessEnd)
+            else { throw DJConnectError.invalidResponse }
+            self.role = role
+            self.operation = operation
+            self.generation = generation
+            self.tokenDigest = tokenDigest
+            self.wakeEnd = wakeEnd
+            registrationEnd = min(origin.expiresAt, role.expiresAt, wakeEnd, witnessEnd)
+            deadline = .init(end: end, now: now, ceiling: origin.deadline.monotonic)
+            let transcript = try DirectRichWireJSON.array([
+                .string("DJC-HOST-WAKE-ORDINARY-TARGET-V1"), .string("POST"),
+                .string(apiPath + "target/confirm"), .object(challenge), .object(original), .object(witness),
+            ]).canonicalData()
+            clientDataHash = Data(SHA256.hash(data: transcript))
+        }
+
+        func confirm(token: Data, assertion: Data) throws -> Data {
+            guard (16...2048).contains(token.count), Data(SHA256.hash(data: token)) == tokenDigest,
+                  (1...2048).contains(assertion.count) else {
+                throw DJConnectError.invalidResponse
+            }
+            return try body(["operation_id": .string(role.witnessOperationID),
+                "apns_token_b64": .string(token.base64EncodedString()),
+                "native_assertion_b64": .string(assertion.base64EncodedString())])
+        }
+
+        func verify(_ data: Data, now: Int64 = wallNow) throws -> RegisteredTarget {
+            let known: [String: DirectRichWireJSON] = [
+                "version": .string("djc-host-app-wake/1"), "purpose_id": .string(role.expected.purpose),
+                "operation_id": .string(operation), "state": .string("registered"),
+                "generation": .string(generation), "revision": .integer(1), "expires_at_ms": .integer(wakeEnd),
+                "transport_expires_at_ms": .null, "operation_state": .string("registered"), "provider_status": .null,
+            ]
+            guard now < deadline.end, let reply = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
+                  exact(reply, known, additional: []) else { throw DJConnectError.invalidResponse }
+            return .init(purpose: role.expected.purpose, generation: generation,
+                deadline: .init(end: registrationEnd, now: now, ceiling: role.deadline.monotonic))
+        }
+    }
+
+    struct RegisteredTarget: Sendable {
+        let purpose: String
+        let generation: String
+        fileprivate let deadline: Deadline
+        var isCurrent: Bool { deadline.isCurrent }
     }
 
     struct Deadline: Sendable {

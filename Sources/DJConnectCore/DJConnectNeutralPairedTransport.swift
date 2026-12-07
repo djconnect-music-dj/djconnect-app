@@ -1221,6 +1221,45 @@ extension DJConnectClient {
         #endif
     }
 
+    @MainActor func registerOrdinaryLiveActivityWake(purpose: DirectRichReadCustody.OriginalPurposeContext,
+        role: OrdinaryHostWakeWire.VerifiedRole, origin: OrdinaryHostWakeWire.VerifiedOrigin, hostToken: Data,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> OrdinaryHostWakeWire.RegisteredTarget {
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard !DJConnectLocalization.isQualificationProcess, DJConnectHybridTransport.trustedOrigin(baseURL),
+              purpose.pairedOrigin == baseURL, purpose.pairedIdentity == identity, purpose.purposeID == role.expected.purpose,
+              purpose.sessionID == role.expected.session, purpose.originalAuthorizationSHA256 == role.expected.authorizationDigest,
+              try OrdinaryHostWakeWire.OriginWitness.originDigest(baseURL) == origin.originSHA256,
+              let bearer = try tokenStore.loadToken(), !bearer.isEmpty else { throw DJConnectError.invalidResponse }
+        let current: @MainActor @Sendable () -> Bool = {
+            !Task.isCancelled && purpose.isActive && isCurrent() && ActivityAuthorizationInfo().areActivitiesEnabled &&
+                role.deadline.isCurrent && origin.deadline.isCurrent &&
+                Self.neutralPhysicalHostEnvironment(self.identity.clientType) == role.expected.environment &&
+                (try? self.tokenStore.loadToken()) == bearer
+        }
+        let transport = Self.ordinaryActivitySession()
+        defer { transport.invalidateAndCancel() }
+        return try await RendezvousAppKeyOperations.shared.performHostWakeProof(keyIdentifier: role.nativeKeyID) { @MainActor in
+            guard current() else { throw CancellationError() }
+            let reply = try await self.ordinaryActivityExchange(OrdinaryHostWakeWire.Phase.targetChallenge.rawValue,
+                body: role.targetChallengeRequest(token: hostToken), token: bearer, transport: transport,
+                path: OrdinaryHostWakeWire.path, current: current)
+            let target = try OrdinaryHostWakeWire.TargetProof(reply, role: role, origin: origin,
+                generation: purpose.generation, token: hostToken)
+            let targetCurrent: @MainActor @Sendable () -> Bool = { current() && target.deadline.isCurrent }
+            guard targetCurrent() else { throw CancellationError() }
+            let proof = try await DCAppAttestService.shared.generateAssertion(role.nativeKeyID, clientDataHash: target.clientDataHash)
+            guard targetCurrent() else { throw CancellationError() }
+            let confirmed = try await self.ordinaryActivityExchange(OrdinaryHostWakeWire.Phase.targetConfirm.rawValue,
+                body: target.confirm(token: hostToken, assertion: proof), token: bearer, transport: transport,
+                path: OrdinaryHostWakeWire.path, current: targetCurrent)
+            guard targetCurrent() else { throw CancellationError() }
+            return try target.verify(confirmed)
+        }
+        #else
+        throw DJConnectError.invalidResponse
+        #endif
+    }
+
     /// Retain the same paired TLS source before receiving a bilateral origin
     /// challenge. The initial role and neutral paired key remain independent.
     @MainActor private func prepareOrdinaryHostWakeOriginProof(purpose: DirectRichReadCustody.OriginalPurposeContext,

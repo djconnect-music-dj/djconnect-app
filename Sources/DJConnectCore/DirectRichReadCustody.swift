@@ -285,6 +285,23 @@ import Foundation
         return try await client.verifyOrdinaryHostWakeOrigin(purpose: parent, role: role, isCurrent: current)
     }
 
+    func retainOrdinaryLiveActivityWake(role: OrdinaryHostWakeWire.VerifiedRole, origin: OrdinaryHostWakeWire.VerifiedOrigin,
+        hostToken: Data, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        guard let parent = originalPurposeContext, parent.isActive, registeredRead == nil,
+              parent.surface == DJConnectPassiveSurface.liveActivity.rawValue, isCurrent() else { throw CancellationError() }
+        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
+        let consent = try await client.readLiveActivityPushConsent(isCurrent: isCurrent)
+        guard parent.isActive, isCurrent(), consent.enabled, consent.revision == role.expected.consentRevision else {
+            throw CancellationError()
+        }
+        let registration = try await client.registerOrdinaryLiveActivityWake(purpose: parent, role: role, origin: origin,
+            hostToken: hostToken, isCurrent: isCurrent)
+        guard parent.isActive, isCurrent(), registeredRead == nil, registration.isCurrent,
+              registration.purpose == parent.purposeID, registration.generation == parent.generation else { throw CancellationError() }
+        registeredRead = RegisteredReadContinuation(parent: parent, owner: self,
+            registrationIsCurrent: { registration.isCurrent })
+    }
+
     private var ordinaryActivitySDKClaims: Set<Data> = []
 
     func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
