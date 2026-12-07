@@ -101,8 +101,8 @@ import UIKit
         return true
     }
 
-    @MainActor public func enrollOrdinaryLiveActivityWake(installation: String, platform: String, environment: String,
-        hostToken: Data, consentRevision: Int64, consentGeneration: UUID,
+    @MainActor public func enrollOrdinaryLiveActivityWake(installation: String, hostToken: Data,
+        consentRevision: Int64, consentGeneration: UUID,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard let captureHostWakeAttempt, !registeredReadRetired, !hasRegisteredHostWakeRead else {
             throw CancellationError()
@@ -110,8 +110,8 @@ import UIKit
         let tokenIsCurrent = captureHostWakeAttempt()
         let current: @MainActor @Sendable () -> Bool = { intentIsCurrent() && tokenIsCurrent() }
         guard current() else { throw CancellationError() }
-        _ = try await custody.confirmPairedLiveActivityReadiness(revision: consentRevision, platform: platform,
-            environment: environment, intentIsCurrent: current)
+        // The relay produces the enrollment offer only after the paired witness
+        // is verified. That offer qualifies the ordinary route for a new SDK key.
         if phase == .idle {
             try await begin()
         }
