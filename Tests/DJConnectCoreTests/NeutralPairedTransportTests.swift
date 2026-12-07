@@ -180,6 +180,23 @@ import Testing
         }
     }
 
+    @Test func authenticatedStatusCanConfirmTheExistingHTTPSRoute() throws {
+        let configured = try #require(URL(string: "https://ha.example"))
+        let advertised = try #require(URL(string: "https://HA.example:443/"))
+        let local = try #require(URL(string: "http://ha.local:8123"))
+        let replacement = try #require(URL(string: "https://replacement.example"))
+        #expect(DJConnectNeutralHTTPSRoute.confirmationCandidate(
+            previous: configured, advertised: advertised, configured: configured) == configured)
+        #expect(DJConnectNeutralHTTPSRoute.confirmationCandidate(
+            previous: configured, advertised: replacement, configured: configured) == nil)
+        #expect(DJConnectNeutralHTTPSRoute.confirmationCandidate(
+            previous: configured, advertised: replacement, configured: replacement) == nil)
+        #expect(DJConnectNeutralHTTPSRoute.confirmationCandidate(
+            previous: local, advertised: local, configured: local) == nil)
+        #expect(DJConnectNeutralHTTPSRoute.select(activeStatusOrigin: local, configuredRemote: configured,
+                                                  saved: nil, pairing: "own-pair") == nil)
+    }
+
     @Test func retainedAttestationPublicKeyMustMatchTheEstablishedAppleKeyID() throws {
         // Public self-signed P-256 fixture only. It is not an Apple receipt.
         let certificate = try #require(Data(base64Encoded: """
