@@ -72,16 +72,37 @@ import Testing
         try .init(reply(original ?? self.original, challenge ?? witnessChallenge), expected: expected, started: .now, now: now)
     }
 
-    private func offer() throws -> OrdinaryHostWakeWire.Offer {
-        let fields: [String: JSON] = ["version": .integer(1), "state": .string("verified"), "operation_id": .string(operation),
+    private var offerFields: [String: JSON] {
+        ["version": .integer(1), "state": .string("verified"), "operation_id": .string(operation),
             "expires_at_ms": .integer(now + 15_000), "offer": .object(["version": .integer(1), "state": .string("offered"),
                 "offer_id": .string(offerID), "expires_at_ms": .integer(now + 15_000)])]
-        return try .init(JSON.object(fields).canonicalData(), witness: witness(), now: now)
+    }
+
+    private func offer() throws -> OrdinaryHostWakeWire.Offer {
+        try .init(JSON.object(offerFields).canonicalData(), witness: witness(), now: now)
     }
 
     private func role(_ original: [String: JSON]? = nil, _ challenge: [String: JSON]? = nil) throws -> OrdinaryHostWakeWire.Role {
         try .init(reply(original ?? self.original, challenge ?? roleChallenge), offer: offer(), nativeKey: nativeKey,
             hostInstallation: hostInstallation, now: now)
+    }
+
+    @Test func verifiedWitnessNeedsItsOwnCurrentRelayOfferBeforeRoleEnrollment() throws {
+        let currentWitness = try witness()
+        var witnessOnly = offerFields
+        witnessOnly.removeValue(forKey: "offer")
+        let legacyReadiness: [String: JSON] = ["contract_version": .integer(1), "ready": .bool(true)]
+        var foreignWitness = offerFields
+        foreignWitness["operation_id"] = .string(roleID)
+        for reply in [witnessOnly, legacyReadiness, foreignWitness] {
+            #expect(throws: DJConnectError.self) {
+                _ = try OrdinaryHostWakeWire.Offer(JSON.object(reply).canonicalData(), witness: currentWitness, now: now)
+            }
+        }
+        #expect(throws: DJConnectError.self) {
+            _ = try OrdinaryHostWakeWire.Offer(JSON.object(offerFields).canonicalData(), witness: currentWitness, now: now + 15_000)
+        }
+        #expect(try offer().request(nativeKey: nativeKey, neutralKey: neutralKey, hostInstallation: hostInstallation).isEmpty == false)
     }
 
     @Test func originalAndRoleUseTheAPITranscriptsAndClosedProofBodies() throws {

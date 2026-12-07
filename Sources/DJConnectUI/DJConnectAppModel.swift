@@ -15055,25 +15055,17 @@ public final class DJConnectAppModel: ObservableObject {
         }
         guard ordinaryActivityWakeTask == nil, ordinaryActivityWakeRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true,
               directActivityWake?.runtime.hasRegisteredHostWakeRead != true,
-              let installation = defaults.string(forKey: haInstallIDKey),
-              let signedEnvironment = Self.apsEnvironmentEntitlement?.lowercased()
+              let installation = defaults.string(forKey: haInstallIDKey)
         else { return }
-        let environment: String
-        switch signedEnvironment {
-        case "development", "sandbox": environment = "sandbox"
-        case "production": environment = "production"
-        default: return
-        }
         guard current(), let runtime = try? prepareDirectSessionRuntime(surface: .liveActivity, lockedDisplay: true) else { return }
-        let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
         directActivityWake = (runtime, target, .init(generation: consent))
         ordinaryActivityWakeRetryAfter = ContinuousClock.now.advanced(by: .seconds(30))
         ordinaryActivityWakeTask = Task { [weak self] in
             guard let self else { return }
             defer { self.ordinaryActivityWakeTask = nil }
             do {
-                try await runtime.enrollOrdinaryLiveActivityWake(installation: installation, platform: platform,
-                    environment: environment, hostToken: hostToken, consentRevision: revision, consentGeneration: consent,
+                try await runtime.enrollOrdinaryLiveActivityWake(installation: installation, hostToken: hostToken,
+                    consentRevision: revision, consentGeneration: consent,
                     intentIsCurrent: current)
             } catch {
                 // The exact runtime retains any consumed enrollment attempt.

@@ -1156,13 +1156,6 @@ extension DJConnectClient {
         }
         let claimScope = try DirectRichWireJSON.array([.string(scope), .string(binding.operation)]).digest()
         let keyClaim = OrdinaryHostWakeNativeKeyClaim(scope: claimScope)
-        let nativeKey = try await RendezvousAppKeyOperations.shared.performHostWakeFirstKey { @MainActor in
-            guard current() else { throw CancellationError() }
-            try keyClaim.requireUnused()
-            return try await DCAppAttestService.shared.generateKey()
-        }
-        let nativeInstallation = UUID().uuidString.lowercased()
-        guard current(), OrdinaryHostWakeWire.validKey(nativeKey), nativeKey != pairedKey.key else { throw CancellationError() }
         let transport = Self.ordinaryActivitySession()
         defer { transport.invalidateAndCancel() }
         return try await RendezvousAppKeyOperations.shared.performHostWakeProof(keyIdentifier: pairedKey.key) { @MainActor in
@@ -1183,6 +1176,15 @@ extension DJConnectClient {
                 whileLive: witnessLive)
             let offer = try OrdinaryHostWakeWire.Offer(confirmed, witness: witness)
             let offerLive: @MainActor @Sendable () -> Bool = { current() && offer.deadline.isCurrent }
+            let nativeKey = try await RendezvousAppKeyOperations.shared.performHostWakeFirstKey { @MainActor in
+                guard offerLive() else { throw CancellationError() }
+                try keyClaim.requireUnused()
+                return try await DCAppAttestService.shared.generateKey()
+            }
+            let nativeInstallation = UUID().uuidString.lowercased()
+            guard offerLive(), OrdinaryHostWakeWire.validKey(nativeKey), nativeKey != pairedKey.key else {
+                throw CancellationError()
+            }
             let roleReply = try await exchange(.roleChallenge,
                 offer.request(nativeKey: nativeKey, neutralKey: pairedKey.key, hostInstallation: nativeInstallation), whileLive: offerLive)
             let role = try OrdinaryHostWakeWire.Role(roleReply, offer: offer, nativeKey: nativeKey, hostInstallation: nativeInstallation)
