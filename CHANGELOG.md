@@ -4,6 +4,8 @@ All notable changes to DJConnect App are documented here.
 
 ## Unreleased
 
+- Open For-you from the DJ avatar Moments menu and refresh choices on each visit.
+
 - Restore protected storage of push enrollment on Macs using FileVault.
 - Restore widget updates by opening a fresh authorization challenge after a confirmed challenge expires.
 - Start Live Activity background enrollment from the verified paired witness and its relay offer.
