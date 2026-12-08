@@ -22,7 +22,14 @@ sign_bundle() {
     "$requested" "$scratch/entitlements.plist" "$identifier" "$signing_identity" \
     "$MAC_MINI_PROVISIONING_UDID" "$MACBOOK_PROVISIONING_UDID"
   cp "$profile" "$bundle/Contents/embedded.provisionprofile"
+  local signing_flags=()
+  if test "$expected_id" = dev.djconnect.mac &&
+      claim="$(/usr/libexec/PlistBuddy -c 'Print :DJConnectMacNativeAttestationProfile' "$bundle/Contents/Info.plist" 2>/dev/null)"; then
+    test "$claim" = macos_sandbox_apns_production_app_attest_v1
+    signing_flags+=(--options runtime)
+  fi
   /usr/bin/codesign --force --sign "$signing_identity" --timestamp=none \
+    ${signing_flags[@]+"${signing_flags[@]}"} \
     --entitlements "$scratch/entitlements.plist" --generate-entitlement-der "$bundle"
   /usr/bin/codesign -d --entitlements - --xml "$bundle" > "$scratch/signed.plist"
   test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.aps-environment' "$scratch/signed.plist")" = development

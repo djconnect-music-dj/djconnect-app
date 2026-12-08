@@ -110,10 +110,10 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
         guard let task = SecTaskCreateFromSelf(nil),
               let raw = SecTaskCopyValueForEntitlement(task, "com.apple.developer.aps-environment" as CFString, nil)
                 as? String else { return nil }
-        #else
-        let raw = DJConnectPushEnvironment.internalSigningEnvironment
-        #endif
         return DJConnectPushEnvironment(signedAppleEnvironment: raw)
+        #else
+        return DJConnectPushEnvironment(signedAppleEnvironment: DJConnectPushEnvironment.internalSigningEnvironment)
+        #endif
     }
 
     private static var query: [String: Any] {

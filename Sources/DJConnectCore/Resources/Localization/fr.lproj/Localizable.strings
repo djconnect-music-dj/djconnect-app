@@ -1751,7 +1751,7 @@
 "ui.surface.push.widget" = "Widget";
 "ui.surface.push.widget.detail" = "Gardez votre session à jour lorsque vous ajoutez le widget DJConnect.";
 "ui.surface.push.activity" = "Activité en direct";
-"ui.surface.push.activity.detail" = "Affichez votre session en cours sur l’écran verrouillé et, si disponible, dans la Dynamic Island.";
+"ui.surface.push.activity.detail" = "Affichez votre session sur l’écran verrouillé et dans la Dynamic Island. Maintient à jour une activité en direct existante si l’appareil le permet.";
 
 "ui.vibecast.destinations.choose_screen" = "Choisis ton écran";
 "ui.vibecast.destinations.description" = "VibeCast affiche ta session DJ sur un téléviseur ou un autre écran.";
@@ -2011,8 +2011,6 @@
 "ui.push.readiness.ready_to_verify" = "Prêt pour un test sur l’appareil";
 "ui.push.readiness.not_delivery_proof" = "Cet état n’indique pas si un élément a été reçu ou affiché.";
 
-"ui.surface.push.activity_neutral_update" = "Mises à jour d’une activité en direct existante";
 
-"ui.surface.push.activity_neutral_update.detail" = "Choisissez avant de lancer une session DJ. Les mises à jour affichent uniquement l’état et ne démarrent aucune activité. Désactivez les activités en direct pour les révoquer pendant une session.";
 
 "ui.surface.push.activity_status_updated" = "État mis à jour";

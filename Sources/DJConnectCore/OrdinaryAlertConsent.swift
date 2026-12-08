@@ -1,7 +1,17 @@
 import Foundation
 import Security
 
-/// One confirmed choice or token rotation for the paired iPhone/iPad alerts.
+/// A redacted readback of independently confirmed native-alert channel consent.
+public struct DJConnectOrdinaryAlertConfirmation: Sendable, Equatable {
+    public let channels: Set<DJConnectPushChannel>
+    public let expiresAtMilliseconds: Int64
+}
+
+extension OrdinaryAlertConsent.Channel {
+    var pushChannel: DJConnectPushChannel { self == .askDJ ? .askDJ : .moments }
+}
+
+/// One confirmed choice or token rotation for the paired native app alerts.
 enum OrdinaryAlertConsent {
     static let path = "/api/djconnect/v1/push/native/installation/alerts/consent"
 
@@ -113,6 +123,16 @@ enum OrdinaryAlertConsent {
                         && ($0.value.expectedRegistrationID.map(validID) ?? true)
                 }
         }
+        /// A rotation preserves the original choice receipt as its revocation
+        /// reference, but only the acknowledged current recipient may use it.
+        func confirmedChannels(wanted: Set<Channel>, registrationID: String?) -> Set<DJConnectPushChannel> {
+            guard isValid, let registrationID, recipient?.registrationID == registrationID,
+                  pending[Lane.recipient.key] == nil else { return [] }
+            return Set(wanted.compactMap { channel in
+                guard choices[channel.rawValue]?.enabled == true, pending[channel.rawValue] == nil else { return nil }
+                return channel.pushChannel
+            })
+        }
     }
 
     /// Only the opaque receipts and an unreconciled operation ID are stored.
@@ -157,11 +177,12 @@ enum OrdinaryAlertConsent {
 
     @MainActor private static var inFlight: Set<String> = []
 
+    @discardableResult
     @MainActor static func reconcile(wanted: Set<Channel>, nativeToken: Data?, registrationID: String?,
                                     scope: String, transport: String, pairingGeneration: String,
                                     environment: String, storage: Storage,
                                     isCurrent: @escaping @MainActor @Sendable () -> Bool,
-                                    exchange: (String, Data) async throws -> Data) async throws {
+                                    exchange: (String, Data) async throws -> Data) async throws -> Set<DJConnectPushChannel> {
         func execute(_ request: Request, expectedRegistrationID: String? = nil) async throws {
             _ = try await perform(request, scope: scope, transport: transport, pairingGeneration: pairingGeneration,
                 environment: environment, storage: storage, isCurrent: isCurrent,
@@ -202,6 +223,8 @@ enum OrdinaryAlertConsent {
             }
         }
         if let channelFailure { throw channelFailure }
+        guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+        return try storage.load().confirmedChannels(wanted: wanted, registrationID: registrationID)
     }
 
     @MainActor static func perform(_ request: Request, scope: String, transport: String, pairingGeneration: String,

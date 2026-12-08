@@ -7,9 +7,12 @@ private struct SessionEntry: TimelineEntry {
     let date: Date
     let destination: DJConnectWatchStackEntry.Destination?
     var playback: DJConnectWatchWidgetCache? = nil
+    var isGalleryPreview = false
 }
 private struct SessionProvider: TimelineProvider {
-    func placeholder(in context: Context) -> SessionEntry { .init(date: Date(), destination: nil) }
+    func placeholder(in context: Context) -> SessionEntry {
+        .init(date: Date(), destination: nil, isGalleryPreview: context.isPreview)
+    }
     func getSnapshot(in context: Context, completion: @escaping (SessionEntry) -> Void) {
         completion(placeholder(in: context))
     }
@@ -99,7 +102,9 @@ private struct SessionComplicationView: View {
     }
     var body: some View {
         Group {
-            if family == .accessoryRectangular {
+            if entry.isGalleryPreview {
+                WatchWidgetGalleryBrandPreview(family: family)
+            } else if family == .accessoryRectangular {
                 if let cache = entry.playback, cache.isCurrent(at: entry.date),
                    let track = cache.projection.currentTrack(at: entry.date) {
                     HStack(spacing: 8) {
@@ -139,17 +144,94 @@ private struct SessionComplicationView: View {
             }
         }
         .containerBackground(for: .widget) {
-            let mood = entry.playback.flatMap { $0.isCurrent(at: entry.date) ? $0.projection.mood.value : nil }
-            let colors = DJConnectSessionMoodTheme(sessionMood: mood).colorValues.map { value in
-                Color(red: Double((value >> 16) & 255) / 255,
-                    green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255).opacity(0.35)
+            if entry.isGalleryPreview, family == .accessoryRectangular {
+                WatchWidgetGalleryBackdrop()
+            } else {
+                let mood = entry.playback.flatMap { $0.isCurrent(at: entry.date) ? $0.projection.mood.value : nil }
+                let colors = DJConnectSessionMoodTheme(sessionMood: mood).colorValues.map { value in
+                    Color(red: Double((value >> 16) & 255) / 255,
+                        green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255).opacity(0.35)
+                }
+                LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
             }
-            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
         }
         // The app confirms the current destination again; this URL carries no Session authority.
-        .widgetURL(entry.destination?.url ?? URL(string: "djconnect://"))
+        .widgetURL(entry.isGalleryPreview ? nil : (entry.destination?.url ?? URL(string: "djconnect://")))
     }
 }
+// Gallery card content is static, branded and independent of playback, pairing and consent.
+private struct WatchWidgetGalleryBrandPreview: View {
+    let family: WidgetFamily
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    private var mark: some View {
+        Image("BrandHeadset")
+            .renderingMode(renderingMode == .fullColor ? .original : .template)
+            .resizable()
+            .scaledToFit()
+            .widgetAccentable()
+    }
+
+    var body: some View {
+        switch family {
+        case .accessoryRectangular:
+            HStack(spacing: 5) {
+                mark.frame(width: 23, height: 23).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("DJConnect").font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                    Text(DJConnectLocalization.localized(key: "brand.tagline"))
+                        .font(.caption2).lineLimit(2).minimumScaleFactor(0.8)
+                }
+                .layoutPriority(1)
+            }
+            .foregroundStyle(renderingMode == .fullColor ? Color.white : Color.primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        case .accessoryInline:
+            Label("DJConnect", systemImage: "waveform")
+        case .accessoryCircular, .accessoryCorner:
+            mark
+                .frame(width: 21, height: 21)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { AccessoryWidgetBackground() }
+                .accessibilityLabel("DJConnect")
+        @unknown default:
+            Label("DJConnect", systemImage: "waveform")
+        }
+    }
+}
+
+private struct WatchWidgetGalleryBackdrop: View {
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    var body: some View {
+        if renderingMode == .fullColor {
+            ZStack {
+                Color.black
+                LinearGradient(colors: DJConnectSessionMoodTheme.brand.colorValues.map { value in
+                    Color(red: Double((value >> 16) & 255) / 255,
+                          green: Double((value >> 8) & 255) / 255,
+                          blue: Double(value & 255) / 255).opacity(0.56)
+                }, startPoint: .topLeading, endPoint: .bottomTrailing)
+                Canvas { context, size in
+                    for row in 0..<4 {
+                        let y = size.height * (0.57 + Double(row) * 0.1)
+                        let curve = size.height * 0.29
+                        var wave = Path()
+                        wave.move(to: CGPoint(x: 0, y: y))
+                        wave.addCurve(to: CGPoint(x: size.width, y: y - curve / 2),
+                                      control1: CGPoint(x: size.width * 0.35, y: y + curve),
+                                      control2: CGPoint(x: size.width * 0.63, y: y - curve * 1.8))
+                        context.stroke(wave, with: .color(.white.opacity(0.14)), lineWidth: 0.65)
+                    }
+                }
+            }
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct WatchWidgetCover: View {
     let cache: DJConnectWatchWidgetCache
     let date: Date

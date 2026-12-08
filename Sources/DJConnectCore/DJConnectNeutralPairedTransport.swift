@@ -22,6 +22,48 @@ extension Data.WritingOptions {
     }
 }
 
+/// A closed policy selector, not evidence that the SDK returned a specific
+/// AAGUID. Only the API can verify that from the original Apple proof.
+enum NeutralPairedTransportAttestationProfile: String {
+    case nativeMacDevelopment = "macos_sandbox_apns_production_app_attest_v1"
+
+    static func permits(_ profile: Self?, clientType: String, apnsEnvironment: String) -> Bool {
+        switch (clientType, apnsEnvironment, profile) {
+        case ("ios", "sandbox", nil), ("ios", "production", nil),
+             ("macos", "sandbox", .nativeMacDevelopment): return true
+        default: return false
+        }
+    }
+
+    /// Missing signed App Attest environment is not shorthand for production.
+    /// The closed profile admits only the known native Mac signing shape.
+    static func nativeMacSigningShape(bundleID: String?, applicationID: String?, teamID: String?,
+                                      aps: String?, optIn: [String]?, appAttestEnvironmentPresent: Bool,
+                                      releaseProfile: String?) -> Bool {
+        bundleID == "dev.djconnect.mac" && teamID == "ZEML4LPXH4" &&
+            applicationID == "ZEML4LPXH4.dev.djconnect.mac" &&
+            aps == "development" && optIn == ["CDhash"] &&
+            !appAttestEnvironmentPresent && releaseProfile == Self.nativeMacDevelopment.rawValue
+    }
+
+    static func matches(_ object: [String: DirectRichWireJSON], profile: Self?) -> Bool {
+        object["attestation_profile"] == profile.map { .string($0.rawValue) }
+    }
+
+    static func fields(_ base: Set<String>, profile: Self?) -> Set<String> {
+        profile == nil ? base : base.union(["attestation_profile"])
+    }
+
+    static func selector(apnsEnvironment: String, profile: Self?, operationID: String? = nil) -> DirectRichWireJSON {
+        var fields: [String: DirectRichWireJSON] = [
+            "version": .integer(1), "apns_environment": .string(apnsEnvironment),
+        ]
+        if let profile { fields["attestation_profile"] = .string(profile.rawValue) }
+        if let operationID { fields["operation_id"] = .string(operationID) }
+        return .object(fields)
+    }
+}
+
 /// Closed wire for the neutral installation transport. None of its replies
 /// grants a delivery role, a channel preference or a native surface lease.
 struct NeutralPairedTransportChallenge {
@@ -38,18 +80,21 @@ struct NeutralPairedTransportChallenge {
     private let metadataOnly: Bool
 
     init(reply: Data, installation: String, clientType: String, environment: String,
-         started: ContinuousClock.Instant, now: Int64 = Self.wallMilliseconds, metadataOnly: Bool = false) throws {
-        guard let envelope = try DirectRichWireJSON.parse(reply, maximumBytes: 4_096).object,
+         profile: NeutralPairedTransportAttestationProfile? = nil, started: ContinuousClock.Instant,
+         now: Int64 = Self.wallMilliseconds, metadataOnly: Bool = false) throws {
+        typealias Profile = NeutralPairedTransportAttestationProfile
+        guard Profile.permits(profile, clientType: clientType, apnsEnvironment: environment),
+              let envelope = try DirectRichWireJSON.parse(reply, maximumBytes: 4_096).object,
               Set(envelope.keys) == ["version", "challenge", "original"], envelope["version"] == .integer(1),
               let challenge = envelope["challenge"]?.object, let original = envelope["original"]?.object,
-              Set(challenge.keys) == ["version", "audience", "operation_id", "ha_install_id",
-                "install_credential_id", "challenge_id", "challenge_nonce", "expires_at_ms"],
-              Set(original.keys) == ["version", "operation_id", "pairing_generation", "pair_binding",
-                "owner_binding", "device_binding", "core_key_thumbprint", "client_type", "apns_environment"],
+              Set(challenge.keys) == Profile.fields(["version", "audience", "operation_id", "ha_install_id",
+                "install_credential_id", "challenge_id", "challenge_nonce", "expires_at_ms"], profile: profile),
+              Set(original.keys) == Profile.fields(["version", "operation_id", "pairing_generation", "pair_binding",
+                "owner_binding", "device_binding", "core_key_thumbprint", "client_type", "apns_environment"], profile: profile),
+              Profile.matches(challenge, profile: profile), Profile.matches(original, profile: profile),
               challenge["version"] == .integer(1), original["version"] == .integer(1),
               challenge["audience"] == .string(Self.audience), challenge["ha_install_id"] == .string(installation),
               original["client_type"] == .string(clientType), original["apns_environment"] == .string(environment),
-              ["ios", "macos"].contains(clientType), ["sandbox", "production"].contains(environment),
               let operation = original["operation_id"]?.string, Self.validID(operation),
               challenge["operation_id"] == .string(operation),
               ["ha_install_id", "install_credential_id", "challenge_id"].allSatisfy({ Self.validID(challenge[$0]?.string) }),
@@ -75,7 +120,7 @@ struct NeutralPairedTransportChallenge {
         pairing = original.filter { $0.key != "operation_id" }
         deadline = metadataOnly ? .now
             : min(started.advanced(by: .seconds(120)), ContinuousClock.now.advanced(by: .milliseconds(expiry - now)))
-        receiptBinding = [
+        var binding: [String: DirectRichWireJSON] = [
             "version": .integer(1), "state": .string("registered"), "audience": .string(Self.audience),
             "operation_id": .string(operation), "ha_install_id": .string(installation),
             "install_credential_id": challenge["install_credential_id"]!,
@@ -83,6 +128,8 @@ struct NeutralPairedTransportChallenge {
             "client_type": .string(clientType), "apns_environment": .string(environment),
             "transcript_sha256": .string(hash.map { String(format: "%02x", $0) }.joined()),
         ]
+        binding["attestation_profile"] = profile.map { .string($0.rawValue) }
+        receiptBinding = binding
     }
 
     var isCurrent: Bool { !metadataOnly && ContinuousClock.now < deadline && Self.wallMilliseconds < expiresAt }
@@ -175,9 +222,11 @@ struct NeutralPairedTransportStatus {
     let state: State
     let expiry: Int64?
 
-    init(body: Data) throws {
+    init(body: Data, profile: NeutralPairedTransportAttestationProfile? = nil) throws {
+        typealias Profile = NeutralPairedTransportAttestationProfile
         guard let fields = try DirectRichWireJSON.parse(body, maximumBytes: 512).object,
-              Set(fields.keys) == ["version", "state", "expires_at_ms"],
+              Set(fields.keys) == Profile.fields(["version", "state", "expires_at_ms"], profile: profile),
+              Profile.matches(fields, profile: profile),
               fields["version"] == .integer(1), let label = fields["state"]?.string,
               let state = State(rawValue: label) else { throw DJConnectError.invalidResponse }
         if state == .absent {
@@ -596,13 +645,33 @@ public extension DJConnectClient {
             isCurrent() && Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment &&
                 (try? self.tokenStore.loadToken()) == token
         }
-        let scopeDigest = neutralPairedKeyScope(installation: expectedInstallation, environment: environment, token: token)
+        let clientType = identity.clientType.rawValue
+        let profile: NeutralPairedTransportAttestationProfile? = identity.clientType == .macos ? .nativeMacDevelopment : nil
+        guard NeutralPairedTransportAttestationProfile.permits(profile, clientType: clientType,
+                                                              apnsEnvironment: environment) else {
+            throw DJConnectError.invalidResponse
+        }
+        let scopeDigest = neutralPairedKeyScope(installation: expectedInstallation, environment: environment,
+                                               token: token, profile: profile)
         let journal = try NeutralPairedTransportJournal(name: scopeDigest)
         let lock = try journal.lock()
         defer { close(lock) }
         let custody = NeutralPairedTransportEstablishedKey(scope: scopeDigest)
         let established = try custody.load()
-        let clientType = identity.clientType.rawValue
+        #if os(macOS)
+        // The authorized canary is only the first exact operation, never a
+        // new attempt/retry after uncertain App Attest or a random successor.
+        if try journal.isOccupied() {
+            guard established != nil else { throw DJConnectMacCanaryWire.Failure.closed }
+            return // Normal consent still requires the retained exact API receipt.
+        }
+        guard established == nil, let canary = try DJConnectMacCanaryConnection(installation: expectedInstallation) else {
+            throw DJConnectMacCanaryWire.Failure.closed
+        }
+        defer { canary.close() }
+        try await canary.preReady()
+        guard current() else { throw CancellationError() }
+        #endif
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
@@ -616,7 +685,7 @@ public extension DJConnectClient {
         func readChallenge(_ data: Data, started: ContinuousClock.Instant,
                            metadataOnly: Bool = false) throws -> NeutralPairedTransportChallenge {
             try .init(reply: data, installation: expectedInstallation, clientType: clientType,
-                      environment: environment, started: started, metadataOnly: metadataOnly)
+                      environment: environment, profile: profile, started: started, metadataOnly: metadataOnly)
         }
 
         func exchange(_ action: String, payload: Data) async throws -> DJConnectBoundedHTTPTransport.Response {
@@ -688,12 +757,10 @@ public extension DJConnectClient {
                   established == nil || established?.operation == prior.operationID else {
                 throw DJConnectError.invalidResponse
             }
-            let fields: [String: DirectRichWireJSON] = [
-                "version": .integer(1), "operation_id": .string(prior.operationID),
-                "apns_environment": .string(environment),
-            ]
-            let reply = try await exchange("status", payload: DirectRichWireJSON.object(fields).canonicalData())
-            let status = try NeutralPairedTransportStatus(body: reply.data)
+            let selector = NeutralPairedTransportAttestationProfile.selector(apnsEnvironment: environment,
+                profile: profile, operationID: prior.operationID)
+            let reply = try await exchange("status", payload: selector.canonicalData())
+            let status = try NeutralPairedTransportStatus(body: reply.data, profile: profile)
             let pending = try selected.pending()
             let saved = try selected.savedReceipt()
             if let saved, let pending, status.state == .registered || status.state == .stale {
@@ -747,13 +814,19 @@ public extension DJConnectClient {
         }
         let challengeSent = ContinuousClock.now
         try await NeutralPairedTransportOperation.run(challenge: {
-            let payload = try DirectRichWireJSON.object(["version": .integer(1),
-                                                         "apns_environment": .string(environment)]).canonicalData()
+            let payload = try NeutralPairedTransportAttestationProfile.selector(
+                apnsEnvironment: environment, profile: profile).canonicalData()
             let response = try await exchange("challenge", payload: payload)
             let challenge = try readChallenge(response.data, started: challengeSent)
             if let predecessor, !challenge.isSuccessor(of: predecessor) {
                 throw DJConnectError.invalidResponse
             }
+            #if os(macOS)
+            // Pre-ready is separate; pin the actual server original before
+            // the SDK is allowed to create/attest the first key.
+            try await canary.admit(challenge)
+            guard current(), challenge.isCurrent else { throw CancellationError() }
+            #endif
             return challenge
         }, claim: { challenge in
             if predecessor != nil {
@@ -767,6 +840,13 @@ public extension DJConnectClient {
             try await DCAppAttestService.shared.attestKey(key, clientDataHash: hash)
         }, register: { challenge, key, proof in
             _ = try challenge.registration(key: key, proof: proof)
+            #if os(macOS)
+            // Only the attested key's public identifier and original transcript
+            // go to the peer. Keep raw Apple proof solely on App→Core register.
+            guard current(), challenge.isCurrent else { throw CancellationError() }
+            try await canary.seal(key: key, original: challenge)
+            guard current(), challenge.isCurrent else { throw CancellationError() }
+            #endif
             // The original proof is retained only inside the protected host
             // journal for exact status recovery and future public-key readback.
             try selected.stage(.init(original: challenge.reply, key: key, proof: proof))
@@ -789,15 +869,8 @@ public extension DJConnectClient {
     @MainActor private static func neutralPhysicalHostEnvironment(_ clientType: DJConnectClientType) -> String? {
         let signed: String?
         #if os(macOS)
-        guard #available(macOS 27.0, *), clientType == .macos, Bundle.main.bundleIdentifier == "dev.djconnect.mac",
-              NSApplication.shared.isActive, DCAppAttestService.shared.isSupported,
-              let task = SecTaskCreateFromSelf(nil),
-              let attestation = SecTaskCopyValueForEntitlement(task,
-                "com.apple.developer.devicecheck.appattest-environment" as CFString, nil) as? String,
-              let notification = SecTaskCopyValueForEntitlement(task,
-                "com.apple.developer.aps-environment" as CFString, nil) as? String,
-              attestation == notification else { return nil }
-        signed = notification
+        guard clientType == .macos, DJConnectMacCanaryConnection.hostPin() != nil else { return nil }
+        signed = "development" // Signed App entitlement, not an App Attest AAGUID claim.
         #else
         guard clientType == .ios, Bundle.main.bundleIdentifier == "dev.djconnect.ios",
               UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
@@ -837,6 +910,11 @@ public struct DJConnectOrdinaryLiveActivityRegistration: Sendable {
     public let operationID: String
     public let expiresAtMilliseconds: Int64
     public let updateScope: DJConnectOrdinaryLiveActivityUpdateScope?
+
+    public func isCurrent(updateScope expected: DJConnectOrdinaryLiveActivityUpdateScope?,
+                          nowMilliseconds: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Bool {
+        updateScope == expected && nowMilliseconds < expiresAtMilliseconds
+    }
 
     init(operationID: String, expiresAtMilliseconds: Int64, updateScope: DJConnectOrdinaryLiveActivityUpdateScope? = nil) {
         self.operationID = operationID
@@ -1009,8 +1087,10 @@ struct OrdinaryLiveActivityTargetProof: Sendable {
 }
 
 private extension DJConnectClient {
-    func neutralPairedKeyScope(installation: String, environment: String, token: String) -> String {
-        let identityFields = [installation, identity.deviceID, identity.clientType.rawValue, environment, token]
+    func neutralPairedKeyScope(installation: String, environment: String, token: String,
+                               profile: NeutralPairedTransportAttestationProfile? = nil) -> String {
+        var identityFields = [installation, identity.deviceID, identity.clientType.rawValue, environment, token]
+        if let profile { identityFields.append(profile.rawValue) }
         let scope = identityFields.map { "\($0.utf8.count):\($0)" }.joined()
         return OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: Data(scope.utf8))))
     }
@@ -1124,21 +1204,23 @@ extension DJConnectClient {
     /// Reconcile visible app-alert choices on the original verified Apple pairing.
     @MainActor public func reconcileOrdinaryAlertConsent(askDJ: Bool, moments: Bool, nativeToken: Data?,
         registrationID: String?, installation: String,
-        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryAlertConfirmation {
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
         guard !DJConnectLocalization.isQualificationProcess, let origin = Self.neutralPairedHTTPSOrigin(baseURL),
               let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
               identity.clientType != .macos || environment == "sandbox",
               let token = try tokenStore.loadToken(), !token.isEmpty, isCurrent()
         else { throw DJConnectError.invalidResponse }
-        let neutralScope = neutralPairedKeyScope(installation: installation, environment: environment, token: token)
+        let profile: NeutralPairedTransportAttestationProfile? = identity.clientType == .macos ? .nativeMacDevelopment : nil
+        let neutralScope = neutralPairedKeyScope(installation: installation, environment: environment,
+                                               token: token, profile: profile)
         let established = NeutralPairedTransportEstablishedKey(scope: neutralScope)
         guard let key = try established.load(), key.publicSPKI != nil else { throw DJConnectError.invalidResponse }
         let (journal, _) = try NeutralPairedTransportJournal(name: neutralScope).current()
         guard let receipt = try journal.savedReceipt() else { throw DJConnectError.invalidResponse }
         let pairedOriginal = try journal.original()
         let original = try NeutralPairedTransportChallenge(reply: pairedOriginal, installation: installation,
-            clientType: identity.clientType.rawValue, environment: environment, started: .now, metadataOnly: true)
+            clientType: identity.clientType.rawValue, environment: environment, profile: profile, started: .now, metadataOnly: true)
         let pairing = try original.hostWakePairing(from: receipt)
         guard pairing.operation == key.operation,
               let fields = try DirectRichWireJSON.parse(pairedOriginal, maximumBytes: 4096).object?["original"]?.object,
@@ -1197,11 +1279,13 @@ extension DJConnectClient {
             == ["version": .integer(1), "not_dispatched_readback": .bool(true)]
         else { throw DJConnectError.invalidResponse }
         let wanted = Set<OrdinaryAlertConsent.Channel>([askDJ ? .askDJ : nil, moments ? .moments : nil].compactMap { $0 })
-        try await OrdinaryAlertConsent.reconcile(wanted: wanted, nativeToken: nativeToken, registrationID: registrationID,
+        let channels = try await OrdinaryAlertConsent.reconcile(wanted: wanted, nativeToken: nativeToken, registrationID: registrationID,
             scope: scope, transport: pairing.operation, pairingGeneration: pairing.generation, environment: environment,
             storage: .keychain(scope: scope), isCurrent: pairedCurrent) { path, body in
                 try await exchange(path, body)
             }
+        guard pairedCurrent() else { throw CancellationError() }
+        return .init(channels: channels, expiresAtMilliseconds: pairing.expiresAt)
         #else
         throw DJConnectError.invalidResponse
         #endif
@@ -1530,6 +1614,187 @@ private struct OrdinaryHostWakeNativeKeyClaim: Sendable {
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         attributes[kSecValueData as String] = try DirectRichWireJSON.array([.string(installation), .string(key)]).canonicalData()
         guard SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess else { throw DJConnectError.invalidResponse }
+    }
+}
+#endif
+
+#if os(macOS)
+/// An explicitly approved private host may gain admission from its signed
+/// manifest and protected broker only. Standard builds have no instance of
+/// this scope and never allocate a broker connection.
+@objc(DJConnectMacCanaryXPC) private protocol DJConnectMacCanaryXPC {
+    func exchange(_ request: Data, reply: @escaping @Sendable (Data?) -> Void)
+}
+
+@MainActor private final class DJConnectMacCanaryConnection {
+    private typealias Wire = DJConnectMacCanaryWire
+    private let pin: Wire.Pin
+    private let installation: String
+    private var scope: Wire.Scope?
+    private let nonce: String
+    private let connection: NSXPCConnection
+    private var continuation: CheckedContinuation<Data, any Error>?
+    private var inFlight: UUID?
+    private var timeout: Task<Void, Never>?
+    private var closed = false
+    private enum State { case fresh, ready, original(String), accepted }
+    private var state: State = .fresh
+
+    private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    static func hostPin() -> DJConnectMacCanaryWire.Pin? {
+        #if arch(arm64)
+        guard #available(macOS 27.0, *), Bundle.main.bundleIdentifier == "dev.djconnect.mac",
+              NSApplication.shared.isActive, DCAppAttestService.shared.isSupported,
+              let propertyList = Bundle.main.object(forInfoDictionaryKey: Wire.marker) as? [String: Any],
+              let bytes = try? JSONSerialization.data(withJSONObject: propertyList, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let pin = try? Wire.decode(Wire.Pin.self, bytes), pin.valid, let task = SecTaskCreateFromSelf(nil),
+              let groups = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil) as? [String],
+              groups.contains(Wire.group),
+              NeutralPairedTransportAttestationProfile.nativeMacSigningShape(
+                bundleID: Bundle.main.bundleIdentifier,
+                applicationID: SecTaskCopyValueForEntitlement(task, "com.apple.application-identifier" as CFString, nil) as? String,
+                teamID: SecTaskCopyValueForEntitlement(task, "com.apple.developer.team-identifier" as CFString, nil) as? String,
+                aps: SecTaskCopyValueForEntitlement(task, "com.apple.developer.aps-environment" as CFString, nil) as? String,
+                optIn: SecTaskCopyValueForEntitlement(task, "com.apple.developer.devicecheck.app-attest-opt-in" as CFString, nil) as? [String],
+                appAttestEnvironmentPresent: SecTaskCopyValueForEntitlement(task,
+                    "com.apple.developer.devicecheck.appattest-environment" as CFString, nil) != nil,
+                releaseProfile: Bundle.main.object(forInfoDictionaryKey: "DJConnectMacNativeAttestationProfile") as? String)
+              else { return nil }
+        var code: SecCode?, requirement: SecRequirement?
+        let expected = #"anchor apple generic and identifier "dev.djconnect.mac" and certificate leaf[subject.OU] = "ZEML4LPXH4""#
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(expected as CFString, [], &requirement) == errSecSuccess, let requirement,
+              SecCodeCheckValidity(code, [], requirement) == errSecSuccess else { return nil }
+        return pin
+        #else
+        return nil
+        #endif
+    }
+
+    init?(installation: String) throws {
+        guard let pin = Self.hostPin(), pin.permits(installation: installation) else { return nil }
+        var random = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else { throw Wire.Failure.closed }
+        self.pin = pin
+        self.installation = installation
+        nonce = Data(random).base64EncodedString()
+        let expected = """
+            anchor apple generic and identifier "\(Wire.brokerID)" and certificate leaf[subject.OU] = "ZEML4LPXH4" and certificate leaf = H"\(pin.brokerCertificateSHA1)" and cdhash H"\(pin.brokerCDHash)"
+            """
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(expected as CFString, [], &requirement) == errSecSuccess,
+              requirement != nil else { throw Wire.Failure.closed }
+        connection = NSXPCConnection(machServiceName: pin.serviceName)
+        connection.setCodeSigningRequirement(expected)
+        connection.remoteObjectInterface = NSXPCInterface(with: DJConnectMacCanaryXPC.self)
+        let lost: @Sendable () -> Void = { [weak self] in Task { @MainActor in self?.close() } }
+        connection.interruptionHandler = lost
+        connection.invalidationHandler = lost
+        connection.resume()
+    }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        timeout?.cancel()
+        timeout = nil
+        inFlight = nil
+        let pending = continuation
+        continuation = nil
+        pending?.resume(throwing: Wire.Failure.lost)
+        connection.invalidate()
+    }
+
+    private func settle(_ data: Data?, requestID: UUID) {
+        guard inFlight == requestID, let continuation else { return }
+        guard let data else { close(); return }
+        inFlight = nil
+        self.continuation = nil
+        timeout?.cancel()
+        timeout = nil
+        continuation.resume(returning: data)
+    }
+
+    private func sendBytes(_ bytes: Data, until expiry: Int64) async throws -> Data {
+        do {
+            try Task.checkCancellation()
+            guard !closed, inFlight == nil, Self.hostPin() == pin, expiry > Self.now else { throw Wire.Failure.closed }
+            let id = UUID()
+            let data: Data = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { pending in
+                    inFlight = id
+                    continuation = pending
+                    timeout = Task { [weak self] in
+                        do { try await Task.sleep(for: .milliseconds(max(0, min(15_000, expiry - Self.now)))) }
+                        catch { return }
+                        self?.settle(nil, requestID: id)
+                    }
+                    guard let peer = connection.remoteObjectProxyWithErrorHandler({ [weak self] _ in
+                        Task { @MainActor in self?.settle(nil, requestID: id) }
+                    }) as? DJConnectMacCanaryXPC else {
+                        settle(nil, requestID: id)
+                        return
+                    }
+                    peer.exchange(bytes) { [weak self] reply in
+                        Task { @MainActor in self?.settle(reply, requestID: id) }
+                    }
+                }
+            } onCancel: { [weak self] in
+                Task { @MainActor in self?.close() }
+            }
+            try Task.checkCancellation()
+            guard !closed, Self.hostPin() == pin, expiry > Self.now else { throw Wire.Failure.closed }
+            return data
+        } catch { close(); throw error }
+    }
+
+    private func send(_ phase: Wire.Phase, expecting status: Wire.Status, until expiry: Int64,
+                      original: Data? = nil, transcript: String? = nil, key: String? = nil) async throws {
+        do {
+            guard let scope, scope.permits(installation: installation, now: Self.now) else { throw Wire.Failure.closed }
+            let request = Wire.Request(version: 1, phase: phase, approvalID: scope.approvalID,
+                operationID: scope.operationID, probeNonce: nonce, originalB64: original?.base64EncodedString(),
+                transcriptSHA256: transcript, keyID: key)
+            guard request.valid else { throw Wire.Failure.invalid }
+            let data = try await sendBytes(Wire.encode(request), until: expiry)
+            let ack = try Wire.decode(Wire.Ack.self, data)
+            guard ack.matches(request, status: status, now: Self.now, maxExpiry: expiry) else { throw Wire.Failure.closed }
+        } catch { close(); throw error }
+    }
+
+    func preReady() async throws {
+        do {
+            guard case .fresh = state else { throw Wire.Failure.closed }
+            let discovery = Wire.Discovery(version: 1, scope: Wire.scope,
+                installationSHA256: pin.installationSHA256, probeNonce: nonce)
+            let reply = try await sendBytes(Wire.encode(discovery), until: Self.now + 15_000)
+            let offer = try Wire.decode(Wire.Offer.self, reply)
+            guard offer.matches(discovery, pin: pin, installation: installation, now: Self.now) else { throw Wire.Failure.closed }
+            scope = offer.readyScope // Accepted only from kernel-pinned protected broker, never local prefs.
+            try await send(.preReady, expecting: .ready, until: offer.readyScope.expiresAtMS)
+            state = .ready
+        } catch { close(); throw error }
+    }
+
+    func admit(_ original: NeutralPairedTransportChallenge) async throws {
+        guard case .ready = state, let scope, original.operationID == scope.operationID, original.isCurrent else {
+            close(); throw Wire.Failure.closed
+        }
+        let canonical = try DirectRichWireJSON.parse(original.reply, maximumBytes: 4_096).canonicalData()
+        let digest = original.clientDataHash.map { String(format: "%02x", $0) }.joined()
+        try await send(.admitOriginal, expecting: .originalAdmitted, until: min(scope.expiresAtMS, original.expiresAt),
+            original: canonical, transcript: digest)
+        state = .original(digest)
+    }
+
+    func seal(key: String, original: NeutralPairedTransportChallenge) async throws {
+        guard case .original(let digest) = state, let scope, original.operationID == scope.operationID,
+              original.clientDataHash.map({ String(format: "%02x", $0) }).joined() == digest,
+              original.isCurrent else { close(); throw Wire.Failure.closed }
+        try await send(.sealKey, expecting: .witnessRecorded, until: min(scope.expiresAtMS, original.expiresAt),
+            transcript: digest, key: key)
+        state = .accepted
     }
 }
 #endif

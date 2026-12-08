@@ -11271,6 +11271,155 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
     #expect(stepsSource.contains("ui.mini.games") == false)
 }
 
+@Test(.isolatedClientResources) func watchQueueAndPlaylistsShareVisibleAccessibleTextOverflow() throws {
+    let source = try loadRepositoryText("Apps/DJConnectWatch/DJConnectWatchRootView.swift")
+    let queue = try #require(source.structBody(named: "DJConnectWatchQueueRow"))
+    let playlist = try #require(source.structBody(named: "DJConnectWatchPlaylistRow"))
+    let labels = try #require(source.structBody(named: "DJConnectWatchMediaRowText"))
+    let overflow = try #require(source.structBody(named: "DJConnectWatchScrollingTitle"))
+
+    #expect(queue.contains("DJConnectWatchMediaRowText(title: item.title, subtitle: subtitle)"))
+    #expect(playlist.contains("DJConnectWatchMediaRowText(title: playlist.name, subtitle: playlist.subtitle)"))
+    #expect(labels.contains("DJConnectWatchScrollingTitle(title: title, allowsAnimation: isVisible)"))
+    #expect(labels.contains("DJConnectWatchScrollingTitle(title: subtitle, allowsAnimation: isVisible)"))
+    #expect(labels.contains(".onScrollVisibilityChange"))
+    #expect(overflow.contains("allowsAnimation && scenePhase == .active && !isLuminanceReduced && !wraps"))
+    #expect(overflow.contains("canMeasureOverflow && availableWidth > 0 && overflow > 1"))
+    #expect(overflow.contains("if animates"))
+    #expect(overflow.contains("TimelineView"))
+    #expect(overflow.contains("reduceMotion || voiceOver || dynamicTypeSize.isAccessibilitySize"))
+    #expect(overflow.contains(".lineLimit(wraps ? nil : 1)"))
+    #expect(overflow.contains(".accessibilityLabel(Text(title))"))
+    #expect(overflow.contains(".accessibilityHidden(true)"))
+    #expect(overflow.contains(".allowsHitTesting(false)"))
+}
+
+@Test(.isolatedClientResources) func watchDJSettingsStackOnlyAudioChoicesAndPutSessionDateLast() throws {
+    let source = try loadRepositoryText("Apps/DJConnectWatch/DJConnectWatchSessionView.swift")
+    let settings = try #require(source.structBody(named: "DJConnectWatchSharedDJSettingsView"))
+    let label = try #require(source.structBody(named: "DJConnectWatchStackedPreferenceLabel"))
+    let session = try #require(source.structBody(named: "DJConnectWatchSessionView"))
+    #expect(settings.contains(#"let stacksValue = field == "output" || field == "voice""#))
+    #expect(settings.contains("DJConnectWatchStackedPreferenceLabel(title: title, value: selectedTitle)"))
+    #expect(settings.contains("LabeledContent(title, value: selectedTitle)"))
+    #expect(settings.contains("selectedIcon(field: field, value: selected)"))
+    #expect(settings.contains("link.accessibilityLabel(Text(title)).accessibilityValue(Text(selectedTitle))"))
+    #expect(label.contains("VStack(alignment: .leading"))
+    #expect(label.contains(".lineLimit(nil)"))
+    #expect(label.contains(".fixedSize(horizontal: false, vertical: true)"))
+    let title = try #require(label.range(of: "Text(title)"))
+    let value = try #require(label.range(of: "Text(value)"))
+    #expect(title.lowerBound < value.lowerBound)
+    #expect(session.components(separatedBy: "ui.session.started_at").count == 2)
+    let endControl = try #require(session.range(of: "watch-session-end"))
+    let startedAt = try #require(session.range(of: "ui.session.started_at"))
+    #expect(endControl.lowerBound < startedAt.lowerBound)
+    #expect(session.contains("let session = snapshot.session, let started = DJConnectHistoryEntry.date(session.startedAt)"))
+    #expect(session.contains(".day().month().hour().minute().locale(Locale(identifier: model.language))"))
+}
+
+@Test(.isolatedClientResources) func watchMoodPendingUsesExactlyOneInlineSpinnerOnTheSubmittedChoice() throws {
+    let source = try loadRepositoryText("Apps/DJConnectWatch/DJConnectWatchRootView.swift")
+    let mood = try #require(source.structBody(named: "DJConnectWatchCompanionMoodView"))
+    #expect(mood.contains("pendingLiveMood = (selected: session.selectedMood, requested: mood)"))
+    #expect(mood.contains("pending: pendingLiveMood.requested, disabled: true"))
+    #expect(mood.contains("defer { pendingLiveMood = nil }"))
+    #expect(mood.contains("if await model.updateSessionMood(intent) { dismiss() }"))
+    #expect(mood.contains("if pending == mood {\n                        ProgressView()"))
+    #expect(mood.components(separatedBy: "ProgressView()").count == 2)
+    #expect(!mood.contains("if model.isUpdatingSessionMood { ProgressView() }"))
+    #expect(mood.contains(#".accessibilityValue(Text(pending == mood ? watchLocalizedKey(model.language, "ui.dj_settings.saving") : ""))"#))
+    #expect(mood.contains("state.outcomeUnknown || settings.hasUncertainOperation"))
+}
+
+@Test(.isolatedClientResources) func watchDiscoverAboutAndPrivacyKeepTheRightEntryPointBehavior() throws {
+    let source = try loadRepositoryText("Apps/DJConnectWatch/DJConnectWatchRootView.swift")
+    let model = try loadRepositoryText("Apps/DJConnectWatch/DJConnectWatchModel.swift")
+    let discovery = try #require(source.structBody(named: "DJConnectWatchDiscoveryView"))
+    let row = try #require(source.structBody(named: "DJConnectWatchDiscoveryRow"))
+    let labels = try #require(source.structBody(named: "DJConnectWatchMediaRowText"))
+    let about = try #require(source.structBody(named: "DJConnectWatchAboutView"))
+    let privacy = try #require(source.structBody(named: "DJConnectWatchPrivacyView"))
+    #expect(discovery.contains("DJConnectWatchDiscoveryDetailView(sectionID: section.id, item: item)"))
+    #expect(row.contains("DJConnectWatchMediaRowText(title: item.title, subtitle: item.subtitle, reason: item.reason)"))
+    #expect(row.contains(".layoutPriority(1)"))
+    #expect(labels.contains("DJConnectWatchScrollingTitle(title: reason, allowsAnimation: isVisible)"))
+    #expect(labels.contains(".onScrollVisibilityChange"))
+    #expect(about.contains("DJConnectWatchPushReadinessRow.supported(model.pushChannelReadiness)"))
+    #expect(about.contains("if !model.isDemoMode, !pushRows.isEmpty"))
+    #expect(source.contains("guard state != .unsupported else { return nil }"))
+    #expect(model.contains("client == .watchos, channel == .askDJ, channel.isSupported(on: client)"))
+    #expect(model.contains("remote?.channels.first(where: { $0.channel == channel })?.state == .unsupported"))
+    #expect(model.contains("locallyConfirmed: confirmed, core: channelRemote"))
+    #expect(model.contains("confirmed = channel == .askDJ && permission == true && pushNotificationStatus.state == .registered"))
+    #expect(about.contains("pushNotificationStatusTitle")) // Keep the connection/transport diagnostic.
+    #expect(!privacy.contains("ui.privacy.full-statement"))
+    for copy in ["connection", "home-assistant", "choices", "push", "diagnostics"] {
+        #expect(privacy.contains("ui.privacy." + copy))
+    }
+    #expect(try loadRepositoryText("Sources/DJConnectUI/DJConnectRootView.swift").contains("ui.privacy.full-statement"))
+}
+
+@Test(.isolatedClientResources) func watchArtworkTimingStaysBetweenSeekControlsAndBelowTheTrackDetailChrome() throws {
+    let source = try loadRepositoryText("Apps/DJConnectWatch/DJConnectWatchRootView.swift")
+    let track = try #require(source.structBody(named: "DJConnectWatchCompanionTrackView"))
+    let infoStart = try #require(track.range(of: "private func trackInfo"))
+    let timingStart = try #require(track.range(of: "private var artworkTrackTiming"))
+    let info = String(track[infoStart.lowerBound..<timingStart.lowerBound])
+    #expect(!info.contains("trackTiming"))
+    #expect(!info.contains("artworkTrackTiming"))
+    #expect(info.contains(".padding(.top, max(52, insets.top) + watchListItemPadding)"))
+    #expect(info.contains("watch.v2.ask_about") && info.contains("Track Insight"))
+    let back = try #require(track.range(of: "playbackButton(icon: \"gobackward.15\""))
+    let forward = try #require(track.range(of: "playbackButton(icon: \"goforward.15\""))
+    let middle = String(track[back.upperBound..<forward.lowerBound])
+    #expect(middle.contains("artworkTrackTiming"))
+    #expect(middle.contains(".frame(height: 44)"))
+    #expect(middle.contains(".allowsHitTesting(false)"))
+    #expect(track.components(separatedBy: "artworkTrackTiming").count == 3)
+    #expect(track.contains("duration > 0") && track.contains("timeIntervalSince(progressObservedAt)"))
+    #expect(track.contains(".caption2.monospacedDigit()"))
+    #expect(track.contains("Task.sleep(for: .seconds(5))"))
+}
+
+@Test(.isolatedClientResources) func watchWidgetGalleryBrandPreviewIsStaticAndNotLiveConsent() throws {
+    let source = try loadRepositoryText("Apps/DJConnectWatchComplications/DJConnectWatchComplications.swift")
+    let preview = try #require(source.structBody(named: "WatchWidgetGalleryBrandPreview"))
+    let backdrop = try #require(source.structBody(named: "WatchWidgetGalleryBackdrop"))
+    let view = try #require(source.structBody(named: "SessionComplicationView"))
+    #expect(source.contains("destination: nil, isGalleryPreview: context.isPreview"))
+    #expect(source.contains("completion(placeholder(in: context))"))
+    let previewGate = try #require(source.range(of: "guard !context.isPreview else {"))
+    let productionRead = try #require(source.range(of: "let confirmed = confirmedEntry(at: now)"))
+    let noReload = try #require(source.range(of: "policy: .never"))
+    #expect(previewGate.lowerBound < noReload.lowerBound && noReload.lowerBound < productionRead.lowerBound)
+    #expect(source.contains("DJConnectWidgetOnlineRead.read()"))
+    #expect(view.contains("if entry.isGalleryPreview {"))
+    #expect(view.contains("WatchWidgetGalleryBrandPreview(family: family)"))
+    #expect(view.contains("entry.isGalleryPreview, family == .accessoryRectangular"))
+    #expect(view.contains(".widgetURL(entry.isGalleryPreview ? nil :"))
+    #expect(preview.contains(#"Image("BrandHeadset")"#))
+    #expect(preview.contains(#"Text("DJConnect")"#))
+    #expect(preview.contains(#"localized(key: "brand.tagline")"#))
+    #expect(preview.contains("case .accessoryRectangular:"))
+    #expect(preview.contains("case .accessoryInline:"))
+    #expect(preview.contains("case .accessoryCircular, .accessoryCorner:"))
+    #expect(preview.contains("renderingMode == .fullColor ? .original : .template"))
+    #expect(preview.contains("Color.white : Color.primary"))
+    #expect(preview.contains("AccessoryWidgetBackground()"))
+    #expect(backdrop.contains("DJConnectSessionMoodTheme.brand.colorValues"))
+    #expect(backdrop.contains("Canvas"))
+    #expect(backdrop.contains("if renderingMode == .fullColor"))
+    #expect(!preview.contains("TimelineView") && !backdrop.contains("TimelineView"))
+    #expect(!preview.contains("UserDefaults") && !backdrop.contains("UserDefaults"))
+    #expect(source.contains(".supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline, .accessoryCorner])"))
+    for kind in ["DJConnectComplication", "DJConnectNowPlayingComplication", "DJConnectQueueComplication",
+                 "DJConnectPlaylistsComplication", "DJConnectTrackInsightComplication", "DJConnectAskDJComplication"] {
+        #expect(source.components(separatedBy: "configuration(\"\(kind)\")").count == 2)
+    }
+    #expect(source.contains(".pushHandler(DJConnectWatchWidgetPushHandler.self)"))
+}
+
 @MainActor
 @Test(.isolatedClientResources) func uiTestRuntimeFixtureBuildsDeterministicPlayableContent() throws {
     let model = DJConnectAppModel(
@@ -16014,6 +16163,28 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
     #expect(request.value(forHTTPHeaderField: "X-DJConnect-Client-Type") == "macos")
     #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer paired-test-token")
     #expect(request.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+}
+
+@Test(.isolatedClientResources) func oneLiveActivitySwitchIncludesStatusOnlyOnAnExplicitSupportedTurnOn() {
+    typealias Intent = DJConnectAppModel.LiveActivitySwitchUpdateIntent
+    func action(_ on: Bool, alreadyOn: Bool = false, supported: Bool = true,
+                session: String? = nil, presentation: String? = nil) -> Intent.Action {
+        Intent.changing(to: on, alreadyOn: alreadyOn, supportsStatus: supported,
+                        activeSessionID: session, existingPresentationID: presentation)
+    }
+    #expect(action(true) == .enable(nil))
+    #expect(action(true, alreadyOn: true) == .preserve)
+    #expect(action(true, alreadyOn: true, supported: false) == .preserve)
+    #expect(action(true, supported: false) == .revoke)
+    #expect(action(false, alreadyOn: true, session: "active", presentation: "local") == .revoke)
+    #expect(action(false, supported: false) == .revoke)
+
+    let expected = Intent.Deferral(sessionID: "active", presentationID: "local")
+    #expect(action(true, session: "active", presentation: "local") == .enable(expected))
+    #expect(!expected.permits(sessionID: "active", presentationID: nil))
+    #expect(!expected.permits(sessionID: "another-session", presentationID: "local"))
+    #expect(expected.permits(sessionID: "another-session", presentationID: "different-activity"))
+    #expect(action(true, presentation: "local") == .enable(.init(sessionID: nil, presentationID: "local")))
 }
 
 @Test(.isolatedClientResources) func ordinaryNeutralActivityDisplayUsesBoundedFoundationDateAndNoPrivateFrame() throws {

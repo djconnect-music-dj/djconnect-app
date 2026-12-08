@@ -5,8 +5,9 @@ set -euo pipefail
 # internal iPhone + paired Watch target, or one approved iPad target. Profiles
 # and private keys stay local.
 
-if test "$#" -ne 3 && test "$#" -ne 4; then
+if test "$#" -ne 3 && test "$#" -ne 4 && test "$#" -ne 5; then
   echo "usage: $0 <DJConnect.app> <signing-identity> <ios-device-udid> [watch-udid]" >&2
+  echo "The protected paired receipt-only relay supplies its verified inputs as the fifth argument." >&2
   exit 64
 fi
 
@@ -14,6 +15,17 @@ app_bundle="$1"
 signing_identity="$2"
 ios_device_udid="$3"
 watch_udid="${4:-}"
+protected_watch_inputs="${5:-}"
+if test "$#" -eq 5; then
+  test -n "$protected_watch_inputs" && test "${OPERATION:-}" = signed_host_receipt_only
+  test "${MANIFEST_ID:-}" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest
+  test "${GITHUB_REF:-}" = refs/heads/main
+  test "$protected_watch_inputs" = "$(dirname "$app_bundle")/watch-signing-inputs"
+  test -n "$watch_udid" && test -d "$protected_watch_inputs" && test ! -L "$protected_watch_inputs"
+  for f in watch-info.plist watch-entitlements.plist watch-profile-sha256.txt watch-profile-path.txt; do
+    test -f "$protected_watch_inputs/$f" && test ! -L "$protected_watch_inputs/$f"
+  done
+fi
 
 test -d "$app_bundle"
 security find-identity -v -p codesigning | grep -F -- "$signing_identity" >/dev/null
@@ -35,12 +47,27 @@ sign_bundle() {
     test -n "$watch_udid" || { echo "watch bundle found without an approved Watch UDID" >&2; exit 1; }
     required_udid="$watch_udid"
   fi
-  profile="$(/usr/bin/python3 "$script_dir/select_internal_ios_profile.py" \
-    "$identifier" "$required_udid" "$signing_identity" "${profiles[@]}")"
-  decoded="$scratch/${identifier}.profile.plist"
   entitlements="$scratch/${identifier}.entitlements.plist"
-  security cms -D -i "$profile" > "$decoded"
-  plutil -extract Entitlements xml1 -o "$entitlements" "$decoded"
+  if [[ -n "$protected_watch_inputs" && "$identifier" = dev.djconnect.ios.watch ]]; then
+    # Receipt-only sidecars were produced from the immutable approved archive
+    # and exact staged CMS. Never pick an ordinary/global or wildcard Watch profile.
+    test "$bundle" = "$app_bundle/Watch/DJConnect.app"
+    profile="$(cat "$protected_watch_inputs/watch-profile-path.txt")"
+    local expected_profile_sha
+    expected_profile_sha="$(cat "$protected_watch_inputs/watch-profile-sha256.txt")"
+    printf '%s' "$expected_profile_sha" | grep -Eq '^[0-9a-f]{64}$'
+    test -f "$profile" && test ! -L "$profile"
+    test "$(shasum -a 256 "$profile" | awk '{print $1}')" = "$expected_profile_sha"
+    test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.devicecheck.appattest-environment' "$protected_watch_inputs/watch-entitlements.plist")" = development
+    cp "$protected_watch_inputs/watch-info.plist" "$bundle/Info.plist"
+    cp "$protected_watch_inputs/watch-entitlements.plist" "$entitlements"
+  else
+    profile="$(/usr/bin/python3 "$script_dir/select_internal_ios_profile.py" \
+      "$identifier" "$required_udid" "$signing_identity" "${profiles[@]}")"
+    decoded="$scratch/${identifier}.profile.plist"
+    security cms -D -i "$profile" > "$decoded"
+    plutil -extract Entitlements xml1 -o "$entitlements" "$decoded"
+  fi
   if [[ "$identifier" = dev.djconnect.ios ]]; then
     # A provisioning profile lists allowed values. The signed application
     # requests a single App Attest environment, matching the iOS target.
@@ -78,7 +105,7 @@ PYTHON
       /usr/bin/codesign -d --entitlements - --xml "$bundle" > "$scratch/signed.plist"
       test "$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$scratch/signed.plist")" = "$apns_environment"
       test "$(/usr/libexec/PlistBuddy -c 'Print :DJConnectInternalAPNSEnvironment' "$bundle/Info.plist")" = "$apns_environment"
-      if [[ "$identifier" = dev.djconnect.ios ]]; then
+      if [[ "$identifier" = dev.djconnect.ios || ( -n "$protected_watch_inputs" && "$identifier" = dev.djconnect.ios.watch ) ]]; then
         test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.devicecheck.appattest-environment' "$scratch/signed.plist")" = development
       fi
       ;;

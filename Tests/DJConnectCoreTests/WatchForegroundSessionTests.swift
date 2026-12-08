@@ -62,6 +62,125 @@ private func watchSettings() throws -> DJConnectProfileDJSettingsResponse {
     #expect(state.current() == nil && state.unavailable)
 }
 
+@Test(.isolatedClientResources) @MainActor
+func watchForegroundSessionWarmResumeRetainsOnlyDisplayAndCoalescesRead() async throws {
+    let owner = "own-confirmed-pair"
+    let value = try nativeWatchSpeechFixture().2
+    let state = DJConnectWatchForegroundSession()
+    state.bind(owner: owner, active: true)
+    await state.refresh { value }
+    let display = try #require(state.current()?.session?.selectedMood)
+    state.suspendForResume(owner: owner)
+    #expect(state.snapshot == nil && state.current() == nil && state.stackEntry() == nil)
+    #expect(state.resumePresentation(owner: owner)?.mood == display)
+    #expect(state.resumePresentation(owner: "other-pair") == nil)
+    #expect(state.resumePresentation(owner: owner, uptime: ProcessInfo.processInfo.systemUptime + 30) == nil)
+
+    state.beginResume(owner: owner)
+    #expect(state.isResuming && !state.isRefreshing)
+    #expect(state.resumePresentation(owner: owner)?.mood == display)
+    var gate: CheckedContinuation<DJConnectWatchSessionSnapshot, any Error>?
+    let read = Task { await state.refresh(force: true) { try await withCheckedThrowingContinuation { gate = $0 } } }
+    while gate == nil { await Task.yield() }
+    var duplicate = false
+    await state.refresh(force: true) { duplicate = true; return value }
+    #expect(!duplicate && state.isRefreshing && state.isResuming)
+    var wrote = false
+    await state.change(language: "nl", write: { _ in wrote = true }, read: { value })
+    #expect(!wrote && state.resumePresentation(owner: owner) != nil)
+    gate?.resume(returning: value)
+    await read.value
+    #expect(state.current()?.session?.id == value.session?.id)
+    #expect(!state.isResuming && !state.isRefreshing && state.resumePresentation(owner: owner) == nil)
+}
+
+@Test(.isolatedClientResources) @MainActor
+func watchForegroundSessionWarmResumeColdUnpairedOrConfirmedIdleNeverShowsOldMain() async throws {
+    let idle = DJConnectWatchSessionSnapshot(settings: try watchSettings(), session: nil)
+    let value = try nativeWatchSpeechFixture().2
+    let state = DJConnectWatchForegroundSession()
+    var called = false
+    await state.refresh(force: true) { called = true; return value }
+    #expect(!called && !state.isResuming && state.resumePresentation(owner: nil) == nil)
+
+    state.beginResume(owner: "pair")
+    #expect(state.resumePresentation(owner: "pair") == nil)
+    await state.refresh(force: true) { value }
+    state.suspendForResume(owner: "pair")
+    state.beginResume(owner: "pair")
+    #expect(state.resumePresentation(owner: "pair") != nil)
+    await state.refresh(force: true) { idle }
+    #expect(!state.isResuming && state.resumePresentation(owner: "pair") == nil)
+    #expect(state.current() != nil && state.current()?.session == nil)
+
+    state.suspendForResume(owner: "pair")
+    state.beginResume(owner: "pair")
+    #expect(state.resumePresentation(owner: "pair") == nil)
+}
+
+@Test(.isolatedClientResources) @MainActor
+func watchForegroundSessionWarmResumeTimeoutAuthAndOldGenerationCannotRearmMain() async throws {
+    let value = try nativeWatchSpeechFixture().2
+    let state = DJConnectWatchForegroundSession()
+    state.beginResume(owner: "pair-a")
+    await state.refresh(force: true) { value }
+    state.suspendForResume(owner: "pair-a")
+    state.beginResume(owner: "pair-a")
+    await state.refresh(force: true) { throw DJConnectError.invalidConfiguration("synthetic unreachable") }
+    #expect(!state.isResuming && state.unavailable && state.failureKey == "watch.session.connect_phone")
+    #expect(state.resumePresentation(owner: "pair-a") == nil && state.current() == nil)
+    await state.refresh(force: true) { value } // Explicit Retry, no old authority.
+    #expect(state.current() != nil && !state.unavailable)
+
+    state.suspendForResume(owner: "pair-a")
+    state.beginResume(owner: "pair-a")
+    var gate: CheckedContinuation<DJConnectWatchSessionSnapshot, any Error>?
+    let old = Task { await state.refresh(force: true) { try await withCheckedThrowingContinuation { gate = $0 } } }
+    while gate == nil { await Task.yield() }
+    state.bind(owner: nil, active: false)
+    #expect(state.current() == nil && state.resumePresentation(owner: "pair-a") == nil)
+    state.beginResume(owner: "pair-b")
+    gate?.resume(returning: value)
+    await old.value
+    #expect(state.isResuming && state.current() == nil && state.resumePresentation(owner: "pair-b") == nil)
+    await state.refresh(force: true) { throw DJConnectError.authStale(statusCode: 401, message: nil) }
+    #expect(!state.isResuming && state.failureKey == "watch.session.pair_again" && state.current() == nil)
+}
+
+@Test(.isolatedClientResources) @MainActor
+func watchForegroundSessionWarmResumeCancellationClearsItsOwnOverlayOnly() async throws {
+    let value = try nativeWatchSpeechFixture().2
+    let state = DJConnectWatchForegroundSession()
+    state.beginResume(owner: "pair")
+    await state.refresh(force: true) { value }
+    state.suspendForResume(owner: "pair")
+    state.beginResume(owner: "pair")
+    var gate: CheckedContinuation<DJConnectWatchSessionSnapshot, any Error>?
+    let read = Task { await state.refresh(force: true) { try await withCheckedThrowingContinuation { gate = $0 } } }
+    while gate == nil { await Task.yield() }
+    read.cancel()
+    gate?.resume(returning: value)
+    await read.value
+    #expect(!state.isResuming && !state.isRefreshing)
+    #expect(state.current() == nil && state.resumePresentation(owner: "pair") == nil)
+}
+
+@Test(.isolatedClientResources)
+func watchForegroundSessionAndNotificationSettingsKeepOneLoaderAndOneCard() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    let view = try String(contentsOf: root.appendingPathComponent("Apps/DJConnectWatch/DJConnectWatchRootView.swift"), encoding: .utf8)
+    let model = try String(contentsOf: root.appendingPathComponent("Apps/DJConnectWatch/DJConnectWatchModel.swift"), encoding: .utf8)
+    #expect(view.contains("scenePhase == .active && state.isResuming && isRetainingMain"))
+    #expect(view.contains(".allowsHitTesting(!state.isResuming && !isRetainingMain)"))
+    #expect(view.components(separatedBy: "watch-session-resuming").count == 2)
+    #expect(view.contains("DJConnectWatchSettingsSection(title: \"Smart Stack\", showsPanel: false)"))
+    #expect(view.contains("if showsPanel { DJConnectWatchPanel(cornerRadius: 12) }"))
+    #expect(!view.contains("watch.v2.notification.pending"))
+    #expect(model.contains("confirmed = channel == .askDJ && permission == true"))
+    #expect(model.contains("foregroundSessionWakeID == wake"))
+}
+
 @Test(.isolatedClientResources) @MainActor func watchStackUsesOnlyConfirmedWatchSessionState() async throws {
     let active = try nativeWatchSpeechFixture().2
     let idle = DJConnectWatchSessionSnapshot(settings: try watchSettings(), session: nil)
@@ -587,4 +706,42 @@ private func watchVoiceWAV(samples: Int = 96_000) -> Data {
     #expect(locator.sessionID == "example-session" && locator.momentID == "example-moment")
     #expect(!locator.isPending(at: now.addingTimeInterval(61)))
     #expect(throws: (any Error).self) { try DJConnectWatchMomentOpenIntent(notification: body, at: now.addingTimeInterval(61)) }
+}
+
+@Test(.isolatedClientResources)
+func watchForegroundSessionAlertPermissionHasOneDeliberatePromptAndRecovery() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    let view = try String(contentsOf: root.appendingPathComponent("Apps/DJConnectWatch/DJConnectWatchRootView.swift"), encoding: .utf8)
+    let model = try String(contentsOf: root.appendingPathComponent("Apps/DJConnectWatch/DJConnectWatchModel.swift"), encoding: .utf8)
+    #expect(!view.contains("watch.v2.notification.permission"))
+    #expect(view.contains("model.watchAlertDisplayPermissionGranted && model.watchAskDJNotificationsEnabled"))
+    #expect(view.contains("model.watchAlertDisplayPermissionGranted && model.watchMomentNotificationsEnabled"))
+    #expect(view.contains("onDismiss: model.didDismissWatchAlertPermissionExplanation"))
+    #expect(view.contains("ui.push.setup.watch_settings"))
+    #expect(model.contains("setWatchVisiblePushChoices(askDJ:enabled,signedMomentsOn:false,recheckStoredChoice:enabled)"))
+    #expect(model.contains("setWatchVisiblePushChoices(askDJ:watchAskDJNotificationsEnabled,signedMomentsOn:true,recheckStoredChoice:true)"))
+    #expect(model.contains("if pending.signedMomentsOn { submitSignedWatchMomentPreference(true) }"))
+    #expect(model.contains("submitSignedWatchMomentPreference(false)"))
+    #expect(view.contains("await model.refreshSignedWatchMomentPreference()"))
+    #expect(model.contains("if signedWatchMomentConsentOn, let momentScope = signedWatchMomentPair?.digest"))
+    #expect(model.contains("hasCurrentSignedWatchMomentNativeToken ? [\"dj_moments_v1\"] : []"))
+    #expect(model.contains("choice.choose(askDJ:askDJ,moments:false)"))
+    #expect(model.contains("guard choice.allowsRegistration else { return }"))
+    #expect(model.contains("confirmed = channel == .askDJ && permission == true"))
+    #expect(model.components(separatedBy: "requestAuthorization(options: [.alert, .sound])").count == 2)
+    #expect(model.components(separatedBy: "isShowingAskDJNotificationPermissionExplanation = true").count == 2)
+    #expect(model.contains("guard proceed, isAppForeground, watchAlertPreferenceIsCurrent"))
+    #expect(model.contains("guard isAppForeground, !watchAlertPermissionRequestInProgress, pendingWatchAlertPermissionCommit == nil"))
+    #expect(model.contains("guard isAppForeground, let pending = pendingWatchAlertPermissionCommit else { return }"))
+    #expect(model.contains("guard watchAlertPreferenceIsCurrent(scope: pending.scope, request: pending.request)"))
+    #expect(!model.contains("allowSystemPrompt"))
+    for locale in ["nl", "en", "de", "fr", "es"] {
+        let path = "Sources/DJConnectCore/Resources/Localization/\(locale).lproj/Localizable.strings"
+        let strings = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+        for key in ["watch.v2.notifications", "ui.privacy.push", "watch.apple.will.ask.for.permission.next",
+                    "watch.continue", "watch.not.now", "ui.push.setup.watch_settings"] {
+            #expect(strings.contains("\"\(key)\" = "))
+        }
+    }
 }

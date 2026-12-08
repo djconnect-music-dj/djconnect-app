@@ -143,7 +143,7 @@ struct DJConnectWatchRootView: View {
         }
         .id(model.watchHomeOpenSequence)
         .overlay {
-            if scenePhase == .active && model.isUpdatingSessionSettings {
+            if scenePhase == .active && model.isUpdatingSessionSettings && !model.foregroundSession.isResuming {
                 ProgressView()
                     .tint(.white)
                     .padding(10)
@@ -161,9 +161,13 @@ struct DJConnectWatchRootView: View {
             DJConnectWatchMicrophonePermissionView(kind: .voiceActivation)
                 .environmentObject(model)
         }
-        .sheet(isPresented: $model.isShowingAskDJNotificationPermissionExplanation) {
+        .sheet(
+            isPresented: $model.isShowingAskDJNotificationPermissionExplanation,
+            onDismiss: model.didDismissWatchAlertPermissionExplanation
+        ) {
             DJConnectWatchAskDJNotificationPermissionView()
                 .environmentObject(model)
+                .interactiveDismissDisabled()
         }
         .sheet(isPresented: $model.isShowingWelcome) {
             DJConnectWatchWelcomeView()
@@ -174,11 +178,8 @@ struct DJConnectWatchRootView: View {
             DJConnectWatchMusicDNAOptInPromptView()
                 .environmentObject(model)
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             model.handleAppForegroundChange(phase == .active)
-        }
-        .onAppear {
-            model.handleAppForegroundChange(scenePhase == .active)
         }
     }
 
@@ -259,10 +260,6 @@ struct DJConnectWatchRootView: View {
 
     private var pairedView: some View {
         DJConnectWatchCompanionPages(model: model, state: model.foregroundSession)
-            .task {
-                await model.refreshMainScreenStatusIfNeeded()
-                if !model.isDemoMode { await model.refreshForegroundSession() }
-            }
     }
 
     private var pairingSuccessView: some View {
@@ -1704,7 +1701,7 @@ private struct DJConnectWatchAskDJNotificationPermissionView: View {
                 VStack(spacing: 10) {
                     DJConnectHeroGlyph(systemImage: "bell.badge.fill")
 
-                    Text(watchLocalizedKey(model.language, "ui.ask.dj.notifications"))
+                    Text(watchLocalizedKey(model.language, "watch.v2.notifications"))
                         .font(.headline.weight(.bold))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
@@ -1768,6 +1765,21 @@ private struct DJConnectWatchBrandCard: View {
     }
 }
 
+private struct DJConnectWatchPushReadinessRow: Identifiable {
+    let channel: DJConnectPushChannel
+    let state: DJConnectPushChannelReadiness.State
+
+    var id: DJConnectPushChannel { channel }
+
+    static func supported(_ readiness: (DJConnectPushChannel) -> DJConnectPushChannelReadiness.State) -> [Self] {
+        DJConnectPushChannel.allCases.compactMap { channel in
+            let state = readiness(channel)
+            guard state != .unsupported else { return nil }
+            return Self(channel: channel, state: state)
+        }
+    }
+}
+
 private struct DJConnectWatchAboutView: View {
     @EnvironmentObject private var model: DJConnectWatchModel
 
@@ -1823,12 +1835,13 @@ private struct DJConnectWatchAboutView: View {
                         }
                     }
 
-                    if !model.isDemoMode {
+                    let pushRows = DJConnectWatchPushReadinessRow.supported(model.pushChannelReadiness)
+                    if !model.isDemoMode, !pushRows.isEmpty {
                         DJConnectWatchSettingsSection(title: watchLocalizedKey(model.language, "ui.push.notifications")) {
-                            ForEach(DJConnectPushChannel.allCases) { channel in
-                                aboutRow(watchLocalizedKey(model.language, channel.labelKey),
-                                         watchLocalizedKey(model.language, model.pushChannelReadiness(channel).labelKey))
-                                    .accessibilityIdentifier("push-readiness-" + channel.rawValue)
+                            ForEach(pushRows) { row in
+                                aboutRow(watchLocalizedKey(model.language, row.channel.labelKey),
+                                         watchLocalizedKey(model.language, row.state.labelKey))
+                                    .accessibilityIdentifier("push-readiness-" + row.channel.rawValue)
                             }
                             Text(watchLocalizedKey(model.language, "ui.push.readiness.not_delivery_proof"))
                                 .font(.caption2).foregroundStyle(.secondary)
@@ -2066,9 +2079,6 @@ private struct DJConnectWatchPrivacyView: View {
                         Text(watchLocalizedKey(model.language, "ui.privacy.choices"))
                         Text(watchLocalizedKey(model.language, "ui.privacy.push"))
                         Text(watchLocalizedKey(model.language, "ui.privacy.diagnostics"))
-                        Link(watchLocalizedKey(model.language, "ui.privacy.full-statement"),
-                             destination: DJConnectLocalization.privacyStatementURL(language: model.language))
-                            .accessibilityIdentifier("privacy-full-statement")
                     }
                 }
                 .font(.caption2)
@@ -2422,6 +2432,7 @@ private struct DJConnectWatchSettingsView: View {
 
 private struct DJConnectWatchSettingsSection<Content: View>: View {
     let title: String
+    var showsPanel = true
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -2433,7 +2444,9 @@ private struct DJConnectWatchSettingsSection<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(watchListItemPadding)
-        .background(DJConnectWatchPanel(cornerRadius: 12))
+        .background {
+            if showsPanel { DJConnectWatchPanel(cornerRadius: 12) }
+        }
     }
 }
 
@@ -2847,22 +2860,8 @@ private struct DJConnectWatchDiscoveryRow: View {
             DJConnectWatchArtwork(url: model.resolvedDiscoveryArtworkURL(item.imageURL), fallbackSystemImage: "sparkles")
                 .frame(width: 40, height: 40)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                if let subtitle = item.subtitle {
-                    Text(subtitle)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(1)
-                }
-                Text(item.reason)
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.58))
-                    .lineLimit(2)
-            }
+            DJConnectWatchMediaRowText(title: item.title, subtitle: item.subtitle, reason: item.reason)
+                .layoutPriority(1)
 
             Spacer(minLength: 4)
 
@@ -3053,23 +3052,8 @@ private struct DJConnectWatchQueueRow: View {
                 .frame(width: 34, height: 34)
                 .padding(.top, 1)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(3)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.58))
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .layoutPriority(1)
+            DJConnectWatchMediaRowText(title: item.title, subtitle: subtitle)
+                .layoutPriority(1)
 
             Spacer(minLength: 4)
 
@@ -3108,23 +3092,8 @@ private struct DJConnectWatchPlaylistRow: View {
                 .frame(width: 34, height: 34)
                 .padding(.top, 1)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(playlist.name)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(3)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let subtitle = playlist.subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.58))
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .layoutPriority(1)
+            DJConnectWatchMediaRowText(title: playlist.name, subtitle: playlist.subtitle)
+                .layoutPriority(1)
 
             Spacer(minLength: 4)
 
@@ -3145,6 +3114,34 @@ private struct DJConnectWatchPlaylistRow: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: 66, alignment: .topLeading)
         .background(DJConnectWatchFlatRowBackground())
+    }
+}
+
+/// Keep the same overflow presentation in queue, playlist and Discover rows without
+/// animating the text of lazily retained offscreen rows or a dimmed display.
+private struct DJConnectWatchMediaRowText: View {
+    let title: String
+    let subtitle: String?
+    var reason: String? = nil
+    @State private var isVisible = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            DJConnectWatchScrollingTitle(title: title, allowsAnimation: isVisible)
+                .font(.caption.weight(reason == nil ? .semibold : .bold))
+                .foregroundStyle(.white)
+            if let subtitle, !subtitle.isEmpty {
+                DJConnectWatchScrollingTitle(title: subtitle, allowsAnimation: isVisible)
+                    .font(reason == nil ? .caption2 : .caption2.weight(.semibold))
+                    .foregroundStyle(.white.opacity(reason == nil ? 0.58 : 0.62))
+            }
+            if let reason, !reason.isEmpty {
+                DJConnectWatchScrollingTitle(title: reason, allowsAnimation: isVisible)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.58))
+            }
+        }
+        .onScrollVisibilityChange(threshold: 0.1) { isVisible = $0 }
     }
 }
 
@@ -4423,50 +4420,74 @@ private extension TrackVibeProfile {
     }
 }
 
+/// Like the iPhone/Mac queue, pan only the measured excess width. Accessibility
+/// gets the original label, and either accessibility setting offers static wrap.
 private struct DJConnectWatchScrollingTitle: View {
     let title: String
+    var allowsAnimation = true
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var availableWidth: CGFloat = 0
     @State private var textWidth: CGFloat = 0
-    @State private var startedAt = Date()
+    @State private var startedAt = Date.now
+
+    private var wraps: Bool { reduceMotion || voiceOver || dynamicTypeSize.isAccessibilitySize }
+    private var overflow: CGFloat { max(0, textWidth - availableWidth) }
+    private var canMeasureOverflow: Bool {
+        allowsAnimation && scenePhase == .active && !isLuminanceReduced && !wraps
+    }
+    private var animates: Bool { canMeasureOverflow && availableWidth > 0 && overflow > 1 }
 
     var body: some View {
-        if reduceMotion || dynamicTypeSize.isAccessibilitySize {
-            Text(title).fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text(title).lineLimit(1).hidden()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay {
-                    GeometryReader { geometry in
-                        let distance = max(0, textWidth - geometry.size.width)
-                        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: distance <= 1 || scenePhase != .active)) { clock in
-                            Text(title)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
-                                .offset(x: -offset(at: clock.date, distance: distance))
-                        }
+        Text(title)
+            .lineLimit(wraps ? nil : 1)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(animates ? 0 : 1)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
+            .background(alignment: .leading) {
+                if canMeasureOverflow {
+                    Text(title)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .hidden()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
+                }
+            }
+            .overlay(alignment: .leading) {
+                if animates {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                        Text(title)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .offset(x: offset(at: timeline.date))
                     }
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
                 }
-                .clipped()
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(title)
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { startedAt = Date() }
-                }
-        }
+            }
+            .clipped()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(title))
+            .onChange(of: title) { startedAt = .now }
+            .onChange(of: overflow) { startedAt = .now }
+            .onChange(of: animates) { startedAt = .now }
     }
 
-    private func offset(at date: Date, distance: CGFloat) -> CGFloat {
-        guard distance > 1, scenePhase == .active else { return 0 }
-        let travel = Double(distance) / 24
-        let elapsed = max(0, date.timeIntervalSince(startedAt))
-            .truncatingRemainder(dividingBy: 2 * (travel + 1.4))
-        if elapsed < travel + 1.4 {
-            return min(distance, CGFloat(max(0, elapsed - 1.4) * 24))
-        }
-        return max(0, distance - CGFloat(max(0, elapsed - travel - 2.8) * 24))
+    private func offset(at date: Date) -> CGFloat {
+        let speed: CGFloat = 24
+        let pause: TimeInterval = 1.4
+        let leg = pause + TimeInterval(overflow / speed)
+        let phase = max(0, date.timeIntervalSince(startedAt)).truncatingRemainder(dividingBy: 2 * leg)
+        let distance = phase < leg
+            ? CGFloat(max(0, phase - pause)) * speed
+            : overflow - CGFloat(max(0, phase - leg - pause)) * speed
+        return layoutDirection == .leftToRight ? -distance : distance
     }
 }
 
@@ -4516,16 +4537,21 @@ private struct DJConnectWatchCompanionPages: View {
     private var scope: SessionScope? {
         snapshot.map { SessionScope(binding: $0.settings.binding, sessionID: $0.session?.id) }
     }
-    private var needsSessionReadback: Bool { snapshot == nil && !model.isDemoMode }
+    private var isRetainingMain: Bool { model.foregroundResumePresentation != nil }
+    private var needsSessionReadback: Bool { snapshot == nil && !isRetainingMain && !model.isDemoMode }
     private var isLoadingSession: Bool {
-        needsSessionReadback && confirmedScope == nil && !startupGraceElapsed && !state.unavailable
+        needsSessionReadback && (state.isResuming
+            || (confirmedScope == nil && !startupGraceElapsed && !state.unavailable))
     }
     private var isWaitingForReadback: Bool { needsSessionReadback && !isLoadingSession }
 
     private var session: DJConnectSessionRuntime? { snapshot?.session }
+    private var showsSessionMain: Bool { session != nil || demoSession != nil || isRetainingMain }
     private var demoSession: DJConnectWatchDemoSession? { model.isDemoMode ? model.companionDemoSession : nil }
     private var context: DJConnectConversationContext { .init(sessionID: demoSession?.id ?? session?.id) }
-    private var theme: DJConnectSessionMoodTheme { .init(sessionMood: demoSession?.mood ?? session?.selectedMood) }
+    private var theme: DJConnectSessionMoodTheme {
+        .init(sessionMood: demoSession?.mood ?? session?.selectedMood ?? model.foregroundResumePresentation?.mood)
+    }
     private var accent: Color { theme.watchColors[1] }
     private var moreTitleColor: Color {
         guard session != nil || demoSession != nil, theme != .brand else { return watchAccentPurple }
@@ -4552,7 +4578,7 @@ private struct DJConnectWatchCompanionPages: View {
         if model.canChooseWatchWidgetDisplay || model.watchWidgetDisplayEnabled {
             model.setWatchWidgetDisplayEnabled(wantsSmartStack)
         }
-        model.setWatchVisiblePushChoices(askDJ: wantsWatchAskDJAlerts, moments: wantsWatchMoments)
+        model.setWatchVisiblePushChoices(askDJ: wantsWatchAskDJAlerts, signedMomentsOn: wantsWatchMoments)
     }
 
     private var watchPushSetup: some View {
@@ -4598,9 +4624,8 @@ private struct DJConnectWatchCompanionPages: View {
     }
 
     private var mainPageOrder: [Int] {
-        if isLoadingSession { return [0] }
-        let hasSession = demoSession != nil || (!model.isDemoMode && (scope ?? confirmedScope)?.sessionID != nil)
-        return hasSession ? [0, 3, 1, 2] : [0, 2]
+        if isLoadingSession || isRetainingMain { return [0] }
+        return session != nil || demoSession != nil ? [0, 3, 1, 2] : [0, 2]
     }
 
     var body: some View {
@@ -4655,6 +4680,8 @@ private struct DJConnectWatchCompanionPages: View {
             }
             .environment(\.layoutDirection, .leftToRight)
             .tabViewStyle(.page(indexDisplayMode: .never))
+            .disabled(state.isResuming || isRetainingMain)
+            .allowsHitTesting(!state.isResuming && !isRetainingMain)
             .overlay {
                 // Pin the dots to the screen edge, below the home volume control,
                 // rather than to the TabView's bottom safe-area boundary.
@@ -4782,6 +4809,23 @@ private struct DJConnectWatchCompanionPages: View {
             watchPushSetup
                 .interactiveDismissDisabled()
         }
+        .overlay {
+            if scenePhase == .active && state.isResuming && isRetainingMain {
+                ProgressView()
+                    .tint(.white)
+                    .padding(10)
+                    .background(.regularMaterial, in: Circle())
+                    .accessibilityLabel(text("watch.session.loading"))
+                    .accessibilityIdentifier("watch-session-resuming")
+                    .allowsHitTesting(false)
+            }
+        }
+        .onChange(of: state.isResuming) { _, pending in
+            guard pending, isRetainingMain else { return }
+            page = 0
+            flowPosition = 0
+            destination = nil
+        }
         .onChange(of: model.watchHomeOpenSequence) { _, _ in page = 0; flowPosition = 0; destination = nil }
         .onChange(of: model.watchMomentOpenIntent, initial: true) { _, intent in
             if let intent { page = 0; destination = .notification(intent) }
@@ -4829,7 +4873,7 @@ private struct DJConnectWatchCompanionPages: View {
     private var homeBackground: some View {
         ZStack {
             DJConnectWatchCanvas(theme: theme)
-            if session != nil, let url = model.playback?.albumImageURL {
+            if (session != nil || isRetainingMain), let url = model.playback?.albumImageURL {
                 GeometryReader { geometry in
                     AsyncImage(url: url) { phase in
                         if let artwork = phase.image {
@@ -4872,7 +4916,7 @@ private struct DJConnectWatchCompanionPages: View {
     @ViewBuilder private var home: some View {
         if isWaitingForReadback {
             sessionReadbackPlaceholder
-        } else if isLoadingSession || ((session != nil || demoSession != nil) && !dynamicTypeSize.isAccessibilitySize) {
+        } else if isLoadingSession || (showsSessionMain && !dynamicTypeSize.isAccessibilitySize) {
             ZStack {
                 // This target shares the controls' layout bounds, beneath every action.
                 // A background outside home's ignored safe area can steal corner taps.
@@ -4946,11 +4990,11 @@ private struct DJConnectWatchCompanionPages: View {
             homePlaybackControls
             homeActions
         }
-        .accessibilityIdentifier(session == nil && demoSession == nil ? "watch-general-home" : "watch-session-home")
+        .accessibilityIdentifier(showsSessionMain ? "watch-session-home" : "watch-general-home")
     }
 
     @ViewBuilder private var homeHeading: some View {
-        if session != nil || demoSession != nil {
+        if showsSessionMain {
             NavigationLink { DJConnectWatchCompanionTrackView(playback: model.playback, context: context, binding: snapshot?.settings.binding) } label: {
                 trackHeading(title: demoSession?.track ?? model.playback?.trackName ?? "DJConnect",
                              artist: demoSession?.artist ?? model.playback?.artistName,
@@ -4984,7 +5028,7 @@ private struct DJConnectWatchCompanionPages: View {
 
     private var homePlaybackControls: some View {
         HStack(spacing: 6) {
-            if session != nil || demoSession != nil {
+            if showsSessionMain {
                 Button { Task { await model.sendCommand(model.playback?.isPlaying == true ? "pause" : "play") } } label: {
                     Image(systemName: model.playback?.isPlaying == true ? "pause.fill" : "play.fill")
                         .font(.system(size: 24, weight: .semibold))
@@ -5017,7 +5061,7 @@ private struct DJConnectWatchCompanionPages: View {
                 }
             }
             .onDisappear { finishHeldVoice(send: false) }
-            if session != nil || demoSession != nil {
+            if showsSessionMain {
                 Button { Task { await model.sendCommand("next") } } label: {
                     Image(systemName: "forward.end.fill")
                         .font(.system(size: 24, weight: .semibold))
@@ -5069,7 +5113,7 @@ private struct DJConnectWatchCompanionPages: View {
     }
 
     @ViewBuilder private var homeActions: some View {
-        if session != nil || demoSession != nil {
+        if showsSessionMain {
             HStack {
                 NavigationLink { DJConnectWatchQueueView() } label: {
                     Image(systemName: "list.number").frame(minWidth: 44, minHeight: 44)
@@ -6018,7 +6062,6 @@ private struct DJConnectWatchCompanionTrackView: View {
                         .foregroundStyle(.secondary)
                         .id(album)
                 }
-                trackTiming
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(spacing: 6) {
@@ -6047,12 +6090,14 @@ private struct DJConnectWatchCompanionTrackView: View {
             .buttonStyle(DJConnectWatchFlatActionRowStyle())
         }
         .padding(.horizontal, watchRowInset)
-        .padding(.top, max(52, insets.top + 6))
+        // Paging extends behind the native back material; start content
+        // below it without changing the artwork page's safe-area behavior.
+        .padding(.top, max(52, insets.top) + watchListItemPadding)
         .padding(.bottom, insets.bottom + 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    @ViewBuilder private var trackTiming: some View {
+    @ViewBuilder private var artworkTrackTiming: some View {
         let isCurrentTrack = model.isDemoMode || (original?.uri != nil && model.playback?.uri == original?.uri)
         let live = isCurrentTrack ? model.playback : nil
         let timing = live ?? original
@@ -6062,7 +6107,11 @@ private struct DJConnectWatchCompanionTrackView: View {
                 let elapsed = min(Double(duration) / 1000, Double(max(0, progress)) / 1000 + sinceObservation)
                 Text("\(trackTime(Int(elapsed))) / \(trackTime(duration / 1000))")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(0.7)
+                    .shadow(color: .black.opacity(0.8), radius: 2)
             }
         }
     }
@@ -6163,9 +6212,18 @@ private struct DJConnectWatchCompanionTrackView: View {
                 playbackButton(icon: "gobackward.15", label: "ui.back.15.seconds") {
                     await model.sendCommand("seek_relative", value: .int(-15_000))
                 }
+                .frame(width: 44)
+                ZStack {
+                    Color.clear.accessibilityHidden(true)
+                    artworkTrackTiming
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .allowsHitTesting(false)
                 playbackButton(icon: "goforward.15", label: "ui.forward.15.seconds") {
                     await model.sendCommand("seek_relative", value: .int(15_000))
                 }
+                .frame(width: 44)
             }
             .disabled(!canSeek)
         }
@@ -6321,6 +6379,7 @@ struct DJConnectWatchCompanionMoodView: View {
     @EnvironmentObject private var model: DJConnectWatchModel
     @Environment(\.dismiss) private var dismiss
     @State private var pendingMood: String?
+    @State private var pendingLiveMood: (selected: String, requested: String)?
     @ObservedObject var state: DJConnectWatchForegroundSession
     @ObservedObject var settings: ProfileDJSettingsModel
 
@@ -6335,6 +6394,10 @@ struct DJConnectWatchCompanionMoodView: View {
                     pendingMood = mood
                     model.chooseCompanionDemoSetting(.mood, value: mood, sessionID: demoSessionID)
                 }
+            } else if let pendingLiveMood {
+                // Keep the submitted row through refresh, without claiming the
+                // previous confirmed selection changed before readback.
+                moodChoices(selected: pendingLiveMood.selected, pending: pendingLiveMood.requested, disabled: true) { _ in }
             } else if demoSessionID == nil, let current = state.current(), let session = current.session,
                settings.response?.binding == current.settings.binding, !current.settings.requiresSelection,
                let revision = session.confirmedMoodRevision {
@@ -6343,14 +6406,15 @@ struct DJConnectWatchCompanionMoodView: View {
                                 state.outcomeUnknown || settings.hasUncertainOperation) { mood in
                     let intent = DJConnectWatchSessionMoodIntent(binding: current.settings.binding,
                         sessionID: session.id, mood: mood, expectedRevision: revision)
+                    pendingLiveMood = (selected: session.selectedMood, requested: mood)
                     Task {
+                        defer { pendingLiveMood = nil }
                         if await model.updateSessionMood(intent) { dismiss() }
                     }
                 }
             } else {
                 Text(watchLocalizedKey(model.language, "ui.dj_settings.unavailable")).font(.caption).foregroundStyle(.secondary)
             }
-            if model.isUpdatingSessionMood { ProgressView() }
         }
         .listStyle(.plain)
         .watchStandardBackground()
@@ -6360,7 +6424,8 @@ struct DJConnectWatchCompanionMoodView: View {
         }
     }
 
-    private func moodChoices(selected: String, disabled: Bool, change: @escaping (String) -> Void) -> some View {
+    private func moodChoices(selected: String, pending: String? = nil, disabled: Bool,
+                             change: @escaping (String) -> Void) -> some View {
         ForEach(moods, id: \.self) { option in
             let mood = option.rawValue
             Button {
@@ -6375,12 +6440,17 @@ struct DJConnectWatchCompanionMoodView: View {
                         .accessibilityHidden(true)
                     Text(watchLocalizedKey(model.language, "ui.session.mood." + mood))
                     Spacer()
-                    if selected == mood { Image(systemName: "checkmark").accessibilityHidden(true) }
+                    if pending == mood {
+                        ProgressView().controlSize(.mini).accessibilityHidden(true)
+                    } else if selected == mood {
+                        Image(systemName: "checkmark").accessibilityHidden(true)
+                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected == mood ? .isSelected : [])
+            .accessibilityValue(Text(pending == mood ? watchLocalizedKey(model.language, "ui.dj_settings.saving") : ""))
             .disabled(disabled)
         }
     }
@@ -6490,33 +6560,37 @@ private struct DJConnectWatchSmartStackPreference: View {
 
 private struct DJConnectWatchCompanionNotificationsView: View {
     @EnvironmentObject private var model: DJConnectWatchModel
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         DJConnectWatchList {
             Toggle(watchLocalizedKey(model.language, "ui.push.setup.ask_dj"), isOn: Binding(
-                get: { model.watchAskDJNotificationsEnabled },
+                get: { model.watchAlertDisplayPermissionGranted && model.watchAskDJNotificationsEnabled },
                 set: { model.setWatchAskDJNotificationsAllowed($0) }
             ))
             Toggle(watchLocalizedKey(model.language, "watch.v2.moments"), isOn: Binding(
-                get: { model.watchMomentNotificationsEnabled },
+                get: { model.watchAlertDisplayPermissionGranted && model.watchMomentNotificationsEnabled },
                 set: { model.setWatchMomentNotificationsAllowed($0) }
             ))
-            // Ordinary push registration does not acknowledge the Moment preference.
-            if model.watchMomentNotificationsEnabled {
-                Text(watchLocalizedKey(model.language, "watch.v2.notification.pending"))
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
             if !model.isDemoMode {
-                DJConnectWatchSettingsSection(title: "Smart Stack") {
+                // DJConnectWatchList already supplies this row's perimeter.
+                DJConnectWatchSettingsSection(title: "Smart Stack", showsPanel: false) {
                     DJConnectWatchSmartStackPreference(session: model.foregroundSession)
                 }
+            }
+            if model.watchMomentPreferenceAwaitingConfirmation {
+                Text(watchLocalizedKey(model.language, "ui.push.readiness.awaiting_confirmation"))
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             if model.watchNotificationSettingsRequired {
                 Text(watchLocalizedKey(model.language, "ui.push.setup.watch_settings"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-            } else {
-                Button(watchLocalizedKey(model.language, "watch.v2.notification.permission")) { model.requestWatchNotificationPermission() }
-                    .buttonStyle(.plain)
+            }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active {
+                await model.refreshWatchAlertDisplayPermission()
+                await model.refreshSignedWatchMomentPreference()
             }
         }
         .watchStandardBackground()

@@ -1,12 +1,15 @@
 """Publish fixed-role signing evidence for the protected macOS WidgetKit build."""
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from macos_development_entitlements import APP_ATTEST, MAC_APP_ATTEST_OPT_IN
@@ -15,6 +18,58 @@ from signed_iphone_host_receipt import REPOSITORY, canonical, require, valid
 
 MAC_APP = "dev.djconnect.mac"
 MAC_WIDGET = "dev.djconnect.mac.track-insight-widget"
+MAC_ATTESTATION_PROFILE = "macos_sandbox_apns_production_app_attest_v1"
+MAC_ATTESTATION_PROFILE_KEY = "DJConnectMacNativeAttestationProfile"
+MAC_APS = "com.apple.developer.aps-environment"
+APP_ID = "com.apple.application-identifier"
+TEAM = "com.apple.developer.team-identifier"
+
+
+def exact_mac_development_shape(entitlements):
+    return (
+        entitlements.get(APP_ID) == f"{TEAM_ID}.{MAC_APP}"
+        and entitlements.get(TEAM) == TEAM_ID
+        and entitlements.get(MAC_APS) == "development"
+        and entitlements.get(MAC_APP_ATTEST_OPT_IN) == ["CDhash"]
+    )
+
+
+def validate_mac_development_profile(profile, signing_leaf, identity, devices, now):
+    """Prove the absent entitlement really is absent in Apple-issued input."""
+    granted = profile["Entitlements"]
+    require(
+        exact_mac_development_shape(granted) and APP_ATTEST not in granted
+        and profile.get("TeamIdentifier") == [TEAM_ID] and profile.get("Platform") == ["OSX"]
+        and not profile.get("ProvisionsAllDevices", False)
+        and len(set(devices)) == 2 and all(devices)
+        and set(devices) <= set(profile.get("ProvisionedDevices", []))
+        and profile["ExpirationDate"] > now
+        and valid(r"[A-Fa-f0-9]{40}", identity)
+        and hashlib.sha1(signing_leaf).hexdigest().upper() == identity.upper()
+        and signing_leaf in profile["DeveloperCertificates"]
+    )
+
+
+def verify_hardened_runtime(signature_details):
+    matches = re.findall(r"^CodeDirectory .+ flags=0x([0-9a-f]+)\([^)]*\)", signature_details, re.MULTILINE)
+    require(len(matches) == 1 and int(matches[0], 16) & 0x10000 != 0)
+
+
+def read_bound_mac_development_profile(app, identity, devices):
+    signature = subprocess.run(["/usr/bin/codesign", "-d", "--verbose=4", app], check=True,
+                               capture_output=True, text=True)
+    verify_hardened_runtime(signature.stderr)
+    path = app / "Contents" / "embedded.provisionprofile"
+    require(path.is_file() and not path.is_symlink())
+    profile = plistlib.loads(subprocess.check_output(
+        ["/usr/bin/security", "cms", "-D", "-i", path], stderr=subprocess.PIPE))
+    with tempfile.TemporaryDirectory() as temporary:
+        prefix = str(Path(temporary) / "certificate")
+        subprocess.run(["/usr/bin/codesign", "-d", "--extract-certificates=" + prefix, app],
+                       check=True, capture_output=True)
+        leaf = Path(prefix + "0").read_bytes()
+    validate_mac_development_profile(profile, leaf, identity, devices, datetime.datetime.utcnow())
+    return profile["Entitlements"]
 
 
 def build_receipt(evidence, metadata, artifact_sha256):
@@ -63,21 +118,34 @@ def build_receipt(evidence, metadata, artifact_sha256):
     }
 
 
-def build_alert_receipt(evidence, metadata, artifact_sha256, entitlements):
-    """Use only the already verified Mac host+app executable, never widget rights."""
-    if APP_ATTEST not in entitlements:
-        return None  # The old WidgetKit-only artifact stays supported.
+def build_alert_receipt(evidence, metadata, artifact_sha256, entitlements, *, info=None, profile_entitlements=None):
+    """Prove the signed distribution shape, never a live Apple AAGUID or key."""
+    marker = (info or {}).get(MAC_ATTESTATION_PROFILE_KEY)
+    if marker is not None:
+        require(marker == MAC_ATTESTATION_PROFILE)
+        require(
+            exact_mac_development_shape(entitlements)
+            and APP_ATTEST not in entitlements
+            and not any(entitlements.get(key, False) for key in (
+                "get-task-allow", "com.apple.security.get-task-allow",
+                "com.apple.security.cs.disable-library-validation",
+                "com.apple.security.cs.allow-dyld-environment-variables",
+                "com.apple.security.cs.allow-unsigned-executable-memory"))
+            and isinstance(profile_entitlements, dict)
+            and exact_mac_development_shape(profile_entitlements)
+            and APP_ATTEST not in profile_entitlements
+            and info.get("CFBundleIdentifier") == MAC_APP
+            and info.get("CFBundlePackageType") == "APPL"
+            and info.get("CFBundleVersion") == evidence["host"]["build"]
+        )
+    else:
+        if APP_ATTEST not in entitlements:
+            return None  # The old WidgetKit-only artifact stays supported.
+        require(exact_mac_development_shape(entitlements) and entitlements[APP_ATTEST] == "development")
     widget = build_receipt(evidence, metadata, artifact_sha256)["payload"]
-    require(
-        entitlements.get("com.apple.application-identifier") == f"{TEAM_ID}.{MAC_APP}"
-        and entitlements.get("com.apple.developer.team-identifier") == TEAM_ID
-        and entitlements.get("com.apple.developer.aps-environment") == "development"
-        and entitlements.get(APP_ATTEST) == "development"
-        and entitlements.get(MAC_APP_ATTEST_OPT_IN) == ["CDhash"]
-    )
     payload = {
-        "kind": "ordinary_mac_alert_signed_distribution_v1",
-        "schema_version": 1,
+        "kind": "ordinary_mac_alert_signed_distribution_v2" if marker else "ordinary_mac_alert_signed_distribution_v1",
+        "schema_version": 2 if marker else 1,
         "candidate_sha": widget["candidate_sha"],
         "signed_artifact_sha256": widget["signed_artifact_sha256"],
         "signed_executable_sha256": evidence["host"]["executable_sha256"],
@@ -87,9 +155,11 @@ def build_alert_receipt(evidence, metadata, artifact_sha256, entitlements):
         "distribution": "development",
         "apns_environment": "sandbox",
         "aps_environment_entitlement": "development",
-        "app_attest_environment_entitlement": "development",
+        "app_attest_environment_entitlement": None if marker else "development",
         "mac_app_attest_opt_in": "CDhash",
     }
+    if marker:
+        payload["attestation_profile"] = marker
     source = {
         key: metadata[key]
         for key in ("repository", "run_id", "run_attempt", "relay_source_sha", "manifest_id",
@@ -148,7 +218,16 @@ def main():
                 "unsigned_artifact_id": env["ARTIFACT_ID"],
                 "unsigned_artifact_sha256": env["ARTIFACT_SHA256"],
             }
-            alert = build_alert_receipt(evidence, alert_metadata, args.archive_sha256, grants)
+            with (args.app / "Contents" / "Info.plist").open("rb") as file:
+                info = plistlib.load(file)
+            require(isinstance(info, dict))
+            profile_entitlements = None
+            if MAC_ATTESTATION_PROFILE_KEY in info:
+                require(info.get(MAC_ATTESTATION_PROFILE_KEY) == MAC_ATTESTATION_PROFILE)
+                profile_entitlements = read_bound_mac_development_profile(args.app, env["SIGNING_IDENTITY"],
+                    [env["MAC_MINI_PROVISIONING_UDID"], env["MACBOOK_PROVISIONING_UDID"]])
+            alert = build_alert_receipt(evidence, alert_metadata, args.archive_sha256, grants,
+                                        info=info, profile_entitlements=profile_entitlements)
             if alert is not None:
                 with args.alert_receipt.open("xb") as output:
                     output.write(canonical(alert) + b"\n")

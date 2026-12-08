@@ -1,5 +1,6 @@
 """Synthetic signed-iPhone receipt fixtures. No device or signing operations."""
 
+import datetime
 import hashlib
 import json
 import plistlib
@@ -130,6 +131,79 @@ class SignedHostDistributionTests(unittest.TestCase):
                 macos_widget.build_alert_receipt(evidence, metadata, "c" * 64, {**signed, **invalid})
         with self.assertRaises((ValueError, RuntimeError)):
             macos_widget.build_alert_receipt(evidence, {**metadata, "unsigned_artifact_id": "0"}, "c" * 64, signed)
+
+    def test_native_mac_v2_attests_signing_shape_not_an_aaguid_or_device(self):
+        mac = macos_widget
+        host = {"bundle_id": mac.MAC_APP, "build": "40587", "executable_sha256": "a" * 64}
+        evidence = {"schema_version": 1, "platform": "MacOSX", "apns_environment": "sandbox", "host": host,
+                    "widget": {"bundle_id": mac.MAC_WIDGET, "build": "40587", "executable_sha256": "b" * 64}}
+        metadata = {**self.metadata, "manifest_id": METADATA["manifest_id"], "unsigned_artifact_id": "4242",
+                    "unsigned_artifact_sha256": "d" * 64}
+        exact = {mac.APP_ID: f"{mac.TEAM_ID}.{mac.MAC_APP}", mac.TEAM: mac.TEAM_ID,
+                 mac.MAC_APS: "development", mac.MAC_APP_ATTEST_OPT_IN: ["CDhash"]}
+        info = {mac.MAC_ATTESTATION_PROFILE_KEY: mac.MAC_ATTESTATION_PROFILE, "CFBundleIdentifier": mac.MAC_APP,
+                "CFBundlePackageType": "APPL", "CFBundleVersion": "40587"}
+        output = mac.build_alert_receipt(evidence, metadata, "c" * 64, exact, info=info, profile_entitlements=exact)
+        self.assertEqual(output["payload"], {
+            "kind": "ordinary_mac_alert_signed_distribution_v2", "schema_version": 2,
+            "candidate_sha": metadata["candidate_sha"], "signed_artifact_sha256": "c" * 64,
+            "signed_executable_sha256": "a" * 64, "signed_bundle_id": mac.MAC_APP,
+            "signed_team_id": mac.TEAM_ID, "signed_bundle_build": "40587", "distribution": "development",
+            "apns_environment": "sandbox", "aps_environment_entitlement": "development",
+            "app_attest_environment_entitlement": None, "mac_app_attest_opt_in": "CDhash",
+            "attestation_profile": "macos_sandbox_apns_production_app_attest_v1",
+        })
+        self.assertEqual(output["signed_environment_receipt_sha256"],
+                         hashlib.sha256(receipt.canonical(output["payload"])).hexdigest())
+        for wrong in ({mac.APP_ATTEST: "production"}, {mac.APP_ATTEST: "development"}, {mac.APP_ATTEST: None},
+                      {mac.MAC_APS: "production"}, {mac.APP_ID: f"{mac.TEAM_ID}.{mac.MAC_WIDGET}"},
+                      {mac.TEAM: "FOREIGN1234"}, {mac.MAC_APP_ATTEST_OPT_IN: ["CDhash", "*"]}):
+            for signed, profile in ((exact | wrong, exact), (exact, exact | wrong)):
+                with self.subTest(wrong=wrong, signed=signed == exact), self.assertRaises((ValueError, RuntimeError)):
+                    mac.build_alert_receipt(evidence, metadata, "c" * 64, signed, info=info, profile_entitlements=profile)
+        for debug_entitlement in ("com.apple.security.get-task-allow",
+                                  "com.apple.security.cs.disable-library-validation",
+                                  "com.apple.security.cs.allow-dyld-environment-variables"):
+            with self.subTest(debug_entitlement=debug_entitlement), self.assertRaises((ValueError, RuntimeError)):
+                mac.build_alert_receipt(evidence, metadata, "c" * 64, exact | {debug_entitlement: True},
+                                        info=info, profile_entitlements=exact)
+        for override in ({mac.MAC_ATTESTATION_PROFILE_KEY: "experimental"}, {"CFBundleVersion": "40586"},
+                         {"CFBundleIdentifier": mac.MAC_WIDGET}, {"CFBundlePackageType": "XPC!"}):
+            with self.subTest(override=override), self.assertRaises((ValueError, RuntimeError)):
+                mac.build_alert_receipt(evidence, metadata, "c" * 64, exact, info=info | override, profile_entitlements=exact)
+        with self.assertRaises((ValueError, RuntimeError)):
+            mac.build_alert_receipt(evidence, metadata, "c" * 64, exact, info=info)
+        # A workflow cannot convert absent signed metadata into v2.
+        self.assertIsNone(mac.build_alert_receipt(
+            evidence, metadata | {mac.MAC_ATTESTATION_PROFILE_KEY: mac.MAC_ATTESTATION_PROFILE}, "c" * 64, exact,
+            profile_entitlements=exact))
+
+    def test_native_mac_v2_requires_exact_current_development_profile_and_leaf(self):
+        mac = macos_widget
+        now = datetime.datetime(2026, 12, 8)
+        leaf = b"fixture-certificate"
+        fingerprint = hashlib.sha1(leaf).hexdigest()
+        devices = ["fixture-mac-mini", "fixture-macbook"]
+        entitlement = {mac.APP_ID: f"{mac.TEAM_ID}.{mac.MAC_APP}", mac.TEAM: mac.TEAM_ID,
+                       mac.MAC_APS: "development", mac.MAC_APP_ATTEST_OPT_IN: ["CDhash"]}
+        profile = {"Entitlements": entitlement, "TeamIdentifier": [mac.TEAM_ID], "Platform": ["OSX"],
+                   "ProvisionedDevices": devices, "ExpirationDate": now + datetime.timedelta(hours=1),
+                   "DeveloperCertificates": [leaf]}
+        mac.validate_mac_development_profile(profile, leaf, fingerprint, devices, now)
+        for override in ({"Entitlements": entitlement | {mac.APP_ATTEST: "production"}},
+                         {"ProvisionsAllDevices": True}, {"Platform": ["iOS"]}, {"ExpirationDate": now},
+                         {"ProvisionedDevices": devices[:1]}, {"TeamIdentifier": ["OTHERTEAM"]},
+                         {"DeveloperCertificates": [b"foreign"]}):
+            with self.subTest(override=override), self.assertRaises((ValueError, RuntimeError)):
+                mac.validate_mac_development_profile(profile | override, leaf, fingerprint, devices, now)
+        with self.assertRaises((ValueError, RuntimeError)):
+            mac.validate_mac_development_profile(profile, b"wrong", fingerprint, devices, now)
+        with self.assertRaises((ValueError, RuntimeError)):
+            mac.validate_mac_development_profile(profile, leaf, fingerprint, devices[:1] * 2, now)
+        mac.verify_hardened_runtime("CodeDirectory v=20500 size=908 flags=0x10000(runtime) hashes=47+7")
+        for signature in ("", "CodeDirectory v=20500 size=908 flags=0x0(none) hashes=47+7"):
+            with self.assertRaises((ValueError, RuntimeError)):
+                mac.verify_hardened_runtime(signature)
 
     def test_testflight_future_build_has_exact_redacted_evidence(self):
         document = self.build()

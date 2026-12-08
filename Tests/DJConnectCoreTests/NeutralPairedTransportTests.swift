@@ -73,6 +73,102 @@ import Testing
         }
     }
 
+    @Test func nativeMacProfileIsBoundInBothSignedObjectsAndBothResponses() throws {
+        typealias Profile = NeutralPairedTransportAttestationProfile
+        let now: Int64 = 1_798_000_000_000
+        let (mobileChallenge, mobileOriginal) = fields(now: now)
+        let profile = Profile.nativeMacDevelopment
+        let named = DirectRichWireJSON.string(profile.rawValue)
+        var challenge = mobileChallenge
+        challenge["attestation_profile"] = named
+        var original = mobileOriginal
+        original["client_type"] = .string("macos")
+        original["attestation_profile"] = named
+        func parse(_ challenge: [String: DirectRichWireJSON], _ original: [String: DirectRichWireJSON],
+                   client: String = "macos", apns: String = "sandbox", profile: Profile? = .nativeMacDevelopment) throws
+            -> NeutralPairedTransportChallenge {
+            let envelope = try DirectRichWireJSON.object(["version": .integer(1), "challenge": .object(challenge),
+                                                        "original": .object(original)]).canonicalData()
+            return try .init(reply: envelope, installation: expectedInstallation, clientType: client,
+                             environment: apns, profile: profile, started: .now, now: now)
+        }
+        let bound = try parse(challenge, original)
+        let digest = bound.clientDataHash.map { String(format: "%02x", $0) }.joined()
+        #expect(digest == "12c5e8968ac2604dc9ced6094445fc5fdb35b8c6533786db892579de657e8f37")
+        let exactTranscript = try DirectRichWireJSON.array([
+            .string("DJC-INSTALLATION-PAIRED-TRANSPORT-V1"), .string("POST"),
+            .string("/v1/push/native/installation/transport/register"), .object(challenge), .object(original),
+        ]).canonicalData()
+        #expect(bound.clientDataHash == Data(SHA256.hash(data: exactTranscript)))
+        #expect(bound.clientDataHash != (try self.parse(challenge: mobileChallenge, original: mobileOriginal, now: now)).clientDataHash)
+        let outgoing = try bound.registration(key: Data(repeating: 3, count: 32).base64EncodedString(), proof: Data([1]))
+        let outgoingFields = try #require(DirectRichWireJSON.parse(outgoing, maximumBytes: 4096).object)
+        #expect(Set(outgoingFields.keys) == ["version", "operation_id", "apple_proof"])
+        var receipt: [String: DirectRichWireJSON] = [
+            "version": .integer(1), "state": .string("registered"), "audience": .string(NeutralPairedTransportChallenge.audience),
+            "operation_id": .string(operation), "ha_install_id": .string(expectedInstallation),
+            "install_credential_id": .string("fixture-credential"), "pairing_generation": .string("fixture-pair"),
+            "core_key_thumbprint": .string(String(repeating: "d", count: 64)), "client_type": .string("macos"),
+            "apns_environment": .string("sandbox"), "transcript_sha256": .string(digest),
+            "attestation_profile": named, "evidence_expires_at_ms": .integer(now + 360_000),
+        ]
+        try bound.validateReceipt(DirectRichWireJSON.object(receipt).canonicalData(), now: now)
+        receipt["attestation_profile"] = nil
+        #expect(throws: DJConnectError.self) {
+            try bound.validateReceipt(DirectRichWireJSON.object(receipt).canonicalData(), now: now)
+        }
+        for invalid in [nil, .string("production"), .null] as [DirectRichWireJSON?] {
+            var badChallenge = challenge; badChallenge["attestation_profile"] = invalid
+            var badOriginal = original; badOriginal["attestation_profile"] = invalid
+            #expect(throws: DJConnectError.self) { _ = try parse(badChallenge, original) }
+            #expect(throws: DJConnectError.self) { _ = try parse(challenge, badOriginal) }
+        }
+        #expect(throws: DJConnectError.self) { _ = try parse(challenge, original, client: "ios") }
+        #expect(throws: DJConnectError.self) { _ = try parse(challenge, original, apns: "production") }
+        #expect(throws: DJConnectError.self) { _ = try parse(challenge, original, profile: nil) }
+        let status: [String: DirectRichWireJSON] = ["version": .integer(1), "state": .string("pending"),
+            "expires_at_ms": .integer(now + 100), "attestation_profile": named]
+        let bytes = try DirectRichWireJSON.object(status).canonicalData()
+        #expect(try NeutralPairedTransportStatus(body: bytes, profile: profile).state == .pending)
+        #expect(throws: DJConnectError.self) { _ = try NeutralPairedTransportStatus(body: bytes) }
+        #expect(Profile.selector(apnsEnvironment: "sandbox", profile: profile, operationID: operation) ==
+            .object(["version": .integer(1), "apns_environment": .string("sandbox"),
+                     "attestation_profile": named, "operation_id": .string(operation)]))
+        #expect(Profile.selector(apnsEnvironment: "sandbox", profile: nil) ==
+            .object(["version": .integer(1), "apns_environment": .string("sandbox")]))
+    }
+
+    @Test func macPolicySigningShapeDoesNotTreatAnAbsentGrantAsAnAppleProof() {
+        typealias Profile = NeutralPairedTransportAttestationProfile
+        func valid(bundle: String? = "dev.djconnect.mac", appID: String? = "ZEML4LPXH4.dev.djconnect.mac",
+                   team: String? = "ZEML4LPXH4", aps: String? = "development", optIn: [String]? = ["CDhash"],
+                   explicit: Bool = false, release: String? = Profile.nativeMacDevelopment.rawValue) -> Bool {
+            Profile.nativeMacSigningShape(bundleID: bundle, applicationID: appID, teamID: team, aps: aps, optIn: optIn,
+                                          appAttestEnvironmentPresent: explicit, releaseProfile: release)
+        }
+        #expect(valid())
+        #expect(!valid(explicit: true))
+        #expect(!valid(bundle: "dev.djconnect.mac.track-insight-widget"))
+        #expect(!valid(appID: "OTHER.dev.djconnect.mac"))
+        #expect(!valid(team: nil))
+        #expect(!valid(aps: "production"))
+        #expect(!valid(aps: nil))
+        #expect(!valid(optIn: ["CDhash", "*"]))
+        #expect(!valid(release: nil))
+        #expect(!valid(release: "allow_all"))
+    }
+
+    @Test func activityRegistrationDoesNotConfuseEndOnlyAndScopedUpdateProof() {
+        let terminal = DJConnectOrdinaryLiveActivityRegistration(operationID: "end", expiresAtMilliseconds: 10)
+        let scoped = DJConnectOrdinaryLiveActivityRegistration(operationID: "update", expiresAtMilliseconds: 10,
+            updateScope: .neutralExistingActivity)
+        #expect(terminal.isCurrent(updateScope: nil, nowMilliseconds: 9))
+        #expect(!terminal.isCurrent(updateScope: .neutralExistingActivity, nowMilliseconds: 9))
+        #expect(!scoped.isCurrent(updateScope: nil, nowMilliseconds: 9))
+        #expect(scoped.isCurrent(updateScope: .neutralExistingActivity, nowMilliseconds: 9))
+        #expect(!scoped.isCurrent(updateScope: .neutralExistingActivity, nowMilliseconds: 10))
+    }
+
     @Test func rejectsExpiredWrongPairOrUnknownChallengeFields() throws {
         let now: Int64 = 1_798_000_000_000
         let (challenge, original) = fields(now: now)
