@@ -9403,18 +9403,20 @@ private struct IdleDJSessionView: View {
                     Task { await model.startDJSession(mood: startMood) }
                 } label: {
                     HStack(spacing: 12) {
-                        Group {
-                            if model.isStartingDJSession {
-                                ProgressView().tint(.white)
-                            } else {
-                                DJPersonaMark()
-                                    .fill(.white)
-                                    .accessibilityHidden(true)
-                            }
+                        if !model.isStartingDJSession {
+                            DJPersonaMark()
+                                .fill(.white)
+                                .frame(width: 28, height: 28)
+                                .accessibilityHidden(true)
                         }
-                        .frame(width: 28, height: 28)
                         Text(localizedKey(model.language, "ui.session.start"))
                             .font(.headline)
+                        if model.isStartingDJSession {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                                .frame(height: 28)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                 }
