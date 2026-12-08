@@ -109,6 +109,9 @@ struct AskDJComposerHelpPopout: View {
                         Button(action: showMore) {
                             Label(DJConnectLocalization.localized(key: "ui.more", language: model.language), systemImage: "ellipsis.circle")
                         }
+                        #if os(macOS)
+                        .djConnectButtonStyle(DJConnectButtonStyle())
+                        #endif
                         .accessibilityIdentifier("ask-dj-more-" + surface.rawValue)
                     }
                 } else {
@@ -402,6 +405,9 @@ struct AskDJSuggestionStrip: View {
             Button(action: more) {
                 Label(DJConnectLocalization.localized(key: "ui.more", language: model.language), systemImage: "ellipsis.circle")
             }
+            #if os(macOS)
+            .djConnectButtonStyle(DJConnectButtonStyle())
+            #endif
             .accessibilityIdentifier("ask-dj-more-" + surface.rawValue)
         }
         .task(id: visibleScope.active && visibleScope.visible) {
