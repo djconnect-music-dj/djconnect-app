@@ -9,6 +9,7 @@ import sys
 
 MAC_APP_ID = "dev.djconnect.mac"
 APP_ATTEST = "com.apple.developer.devicecheck.appattest-environment"
+MAC_APP_ATTEST_OPT_IN = "com.apple.developer.devicecheck.app-attest-opt-in"
 
 
 def signing_entitlements(profile, requested, bundle_id, identity, devices, now):
@@ -40,6 +41,12 @@ def signing_entitlements(profile, requested, bundle_id, identity, devices, now):
         raise ValueError("App Attest must be derived from the exact Mac host profile")
     signed = {**requested, key: requested_environment, "com.apple.application-identifier": identifier,
               "com.apple.developer.team-identifier": team}
+    if bundle_id == MAC_APP_ID:
+        if requested.get(MAC_APP_ATTEST_OPT_IN) != ["CDhash"] or granted.get(MAC_APP_ATTEST_OPT_IN) != ["CDhash"]:
+            raise ValueError("The exact Mac host profile must grant App Attest Opt-In (CDhash)")
+        signed[MAC_APP_ATTEST_OPT_IN] = granted[MAC_APP_ATTEST_OPT_IN]
+    elif MAC_APP_ATTEST_OPT_IN in requested:
+        raise ValueError("Only the Mac host can request App Attest Opt-In")
     app_attest = granted.get(APP_ATTEST)
     if bundle_id == MAC_APP_ID and (
         app_attest == "development" or
