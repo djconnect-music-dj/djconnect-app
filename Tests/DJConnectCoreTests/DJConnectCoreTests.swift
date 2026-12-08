@@ -15999,7 +15999,7 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
 
 @Test(.isolatedClientResources) func fivePushStatusUsesOnlyPairedGETCoordinates() throws {
     let identity = DJConnectIdentity(deviceID: "djconnect-macos-8F3A2C91B45D", deviceName: "Local Mac",
-                                     clientType: .macos, platform: .macos, firmware: "4.1.0")
+                                     clientType: .macos, firmware: "4.1.0", platform: .macos)
     let client = DJConnectClient(baseURL: try #require(URL(string: "https://ha.example")), identity: identity,
         tokenStore: DJConnectInMemoryTokenStore(token: "paired-test-token"))
     let request = try client.pushChannelStatusRequest()
@@ -16028,4 +16028,61 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
     #expect(tooLong.neutralActivityFreshness(at: now, systemStale: false) == nil)
     let terminal = try snapshot(#"{"observedAt":820000000,"expiresAt":820000000}"#)
     #expect(terminal.neutralActivityFreshness(at: now, systemStale: false) == nil)
+}
+
+
+@Test(.isolatedClientResources) func pushReadbackRejectsCachedAndDelayedCoreStatusAfterHAAddressEdit() throws {
+    let old = try #require(URL(string: "https://previous-ha.example"))
+    let new = try #require(URL(string: "https://current-ha.example"))
+    let pair = "same-opaque-pair"
+    let clock = ContinuousClock.now
+    func fixture(moments: String) throws -> DJConnectPushChannelStatus {
+        let wire = DJConnectPushChannel.allCases.map { channel -> [String: String] in
+            ["channel": channel.rawValue, "state": channel == .moments ? moments : "unknown",
+             "first_missing_evidence": "alert_consent_receipt"]
+        }
+        return try JSONDecoder().decode(DJConnectPushChannelStatus.self,
+            from: JSONSerialization.data(withJSONObject: ["contract_version": 1, "channels": wire]))
+    }
+    let oldStatus = try fixture(moments: "consent_off")
+    let freshStatus = try fixture(moments: "unknown")
+    var fence = DJConnectPushChannelReadbackFence()
+    let oldGeneration = fence.generation
+    fence.authenticate(origin: old, pairing: pair, startedIn: oldGeneration)
+    let oldRequest = try #require(fence.begin(origin: old, pairing: pair))
+    fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
+    #expect(fence.status(origin: old, pairing: pair, now: clock) == oldStatus)
+
+    fence.invalidate()
+    #expect(!DJConnectPushChannelReadbackFence.usesCurrentConfig(
+        origin: old, configuredAddress: new, explicitAddress: true,
+        lastKnownLocal: old, currentRoutes: [old]))
+    #expect(fence.status(origin: old, pairing: pair, now: clock) == nil)
+    #expect(fence.begin(origin: old, pairing: pair) == nil)
+    fence.authenticate(origin: old, pairing: pair, startedIn: oldGeneration)
+    #expect(fence.begin(origin: old, pairing: pair) == nil)
+    fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
+    #expect(fence.status(origin: old, pairing: pair, now: clock) == nil)
+
+    let replacementGeneration = fence.generation
+    #expect(DJConnectPushChannelReadbackFence.usesCurrentConfig(
+        origin: new, configuredAddress: new, explicitAddress: true,
+        lastKnownLocal: new, currentRoutes: [new]))
+    fence.authenticate(origin: new, pairing: pair, startedIn: replacementGeneration)
+    let newRequest = try #require(fence.begin(origin: new, pairing: pair))
+    fence.accept(freshStatus, attempt: newRequest, origin: new, pairing: pair, now: clock)
+    fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
+    #expect(fence.status(origin: new, pairing: pair, now: clock) == freshStatus)
+    #expect(fence.status(origin: new, pairing: "different-pair", now: clock) == nil)
+    #expect(fence.status(origin: new, pairing: pair, now: clock.advanced(by: .seconds(30))) == nil)
+
+    // Returning to the original address still needs a newly authenticated status.
+    fence.invalidate()
+    fence.authenticate(origin: old, pairing: pair, startedIn: oldGeneration)
+    #expect(fence.begin(origin: old, pairing: pair) == nil)
+    fence.authenticate(origin: old, pairing: pair, startedIn: fence.generation)
+    let returned = try #require(fence.begin(origin: old, pairing: pair))
+    #expect(returned != oldRequest)
+    fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
+    #expect(fence.status(origin: old, pairing: pair, now: clock) == nil)
 }

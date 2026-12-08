@@ -870,6 +870,83 @@ struct DJConnectLocalAudioRoute: Equatable, Sendable {
     }
 }
 
+/// Diagnostic-only custody; editing a route never changes registration or other native state.
+struct DJConnectPushChannelReadbackFence {
+    struct Source: Equatable {
+        let generation: UUID
+        let origin: URL
+        let pairing: String
+    }
+
+    struct Request: Equatable {
+        let source: Source
+        let id: UUID
+    }
+
+    private(set) var generation = UUID()
+    private var source: Source?
+    private var request: Request?
+    private var observation: (source: Source, expiresAt: ContinuousClock.Instant, status: DJConnectPushChannelStatus)?
+
+    mutating func invalidate() {
+        generation = UUID()
+        source = nil
+        request = nil
+        observation = nil
+    }
+
+    mutating func authenticate(origin: URL, pairing: String, startedIn generation: UUID) {
+        guard generation == self.generation else { return }
+        let verified = Source(generation: generation, origin: origin, pairing: pairing)
+        if verified != source {
+            source = verified
+            request = nil
+            observation = nil
+        }
+    }
+
+    mutating func begin(origin: URL?, pairing: String?) -> Request? {
+        request = nil
+        observation = nil
+        guard let source = matching(origin: origin, pairing: pairing) else { return nil }
+        let next = Request(source: source, id: UUID())
+        request = next
+        return next
+    }
+
+    func isCurrent(_ attempt: Request, origin: URL?, pairing: String?) -> Bool {
+        request == attempt && matching(origin: origin, pairing: pairing) == attempt.source
+    }
+
+    mutating func accept(_ status: DJConnectPushChannelStatus, attempt: Request, origin: URL?, pairing: String?,
+                         now: ContinuousClock.Instant = .now) {
+        guard isCurrent(attempt, origin: origin, pairing: pairing) else { return }
+        observation = (attempt.source, now.advanced(by: .seconds(30)), status)
+    }
+
+    func status(origin: URL?, pairing: String?, now: ContinuousClock.Instant = .now) -> DJConnectPushChannelStatus? {
+        guard let observation, matching(origin: origin, pairing: pairing) == observation.source,
+              now < observation.expiresAt else { return nil }
+        return observation.status
+    }
+
+    static func usesCurrentConfig(origin: URL, configuredAddress: URL?, explicitAddress: Bool,
+                                  lastKnownLocal: URL?, currentRoutes: [URL]) -> Bool {
+        guard !explicitAddress || configuredAddress != nil else { return false }
+        if let configuredAddress, let lastKnownLocal, configuredAddress != lastKnownLocal {
+            // The editable HA address changed, while the general route owner
+            // still has a previous local address. Don't present its diagnostics.
+            return false
+        }
+        return currentRoutes.contains(origin)
+    }
+
+    private func matching(origin: URL?, pairing: String?) -> Source? {
+        guard let source, source.generation == generation, source.origin == origin, source.pairing == pairing else { return nil }
+        return source
+    }
+}
+
 @MainActor
 public final class DJConnectAppModel: ObservableObject {
     #if os(iOS)
@@ -1890,7 +1967,7 @@ public final class DJConnectAppModel: ObservableObject {
     @Published public var homeAssistantURL = "" {
         didSet {
             if oldValue != homeAssistantURL {
-                invalidateAskDJHelpObservationContext(); cancelRendezvous()
+                invalidateAskDJHelpObservationContext(); cancelRendezvous(); invalidatePushChannelReadbackRoute()
                 retireSessionSurfacesForOriginChange(interruptSessionSource:
                     Self.normalizedHomeAssistantURL(from: oldValue) != Self.normalizedHomeAssistantURL(from: homeAssistantURL))
             }
@@ -1903,7 +1980,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
     @Published public private(set) var haLocalURL = "" {
         didSet { if oldValue != haLocalURL {
-            invalidateAskDJHelpObservationContext(); cancelRendezvous()
+            invalidateAskDJHelpObservationContext(); cancelRendezvous(); invalidatePushChannelReadbackRoute()
             // Recording the already selected local address is not a switch
             // away from the original HTTP source used to learn that address.
             retireSessionSurfacesForOriginChange(interruptSessionSource: haConnectionMode != .remote &&
@@ -1912,7 +1989,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
     @Published public private(set) var haRemoteURL = "" {
         didSet { if oldValue != haRemoteURL {
-            invalidateAskDJHelpObservationContext(); cancelRendezvous()
+            invalidateAskDJHelpObservationContext(); cancelRendezvous(); invalidatePushChannelReadbackRoute()
             retireSessionSurfacesForOriginChange(interruptSessionSource: haConnectionMode == .remote &&
                 Self.normalizedHomeAssistantURL(from: oldValue) != Self.normalizedHomeAssistantURL(from: haRemoteURL))
         } }
@@ -2093,6 +2170,7 @@ public final class DJConnectAppModel: ObservableObject {
                 hybridTransport = nil; hybridTransportKey = nil
                 hybridConnectionDiagnostics = nil
                 authenticatedStatusOrigin = nil
+                invalidatePushChannelReadbackRoute()
                 invalidateSessionRequest()
                 activeDJSession = nil
                 stopSessionBroadcast()
@@ -4565,6 +4643,7 @@ public final class DJConnectAppModel: ObservableObject {
         speechAutoplayAdmission.reset()
         cancelAutomaticSpeech()
         authenticatedStatusOrigin = nil
+        invalidatePushChannelReadbackRoute()
         bindProfileDJSettings(active: false)
         syncSessionSurfaces(refreshWidgetOnBackground: enteringBackground) // Reconcile only the existing background scope.
         if let hybridTransport { Task { await hybridTransport.lifecycle(foreground: false) } }
@@ -5553,6 +5632,7 @@ public final class DJConnectAppModel: ObservableObject {
         do {
             // Pairing completion belongs to this accepted credential and
             // installation, independently of conversation/UI suspension.
+            let pushDiagnosticGeneration = pushChannelReadbackFence.generation
             let response = try await client.postPairingCompletionStatus(DJConnectStatusPayload(
                 identity: identity, haPairingStatus: .paired, language: currentRequestLocale,
                 logLevel: logLevel, appBuild: buildVersion, localAudioSupported: true,
@@ -5561,7 +5641,7 @@ public final class DJConnectAppModel: ObservableObject {
                 wakewordPhrase: wakeWordPhrase, wakewordStatus: "\(wakeWordStatus)",
                 mood: confirmedSessionMoodInt, musicDNAKey: askDJMusicDNAKey))
             guard current(), pairingStatus == .waitingForHomeAssistantCompletion else { return .withdrawn }
-            commitHomeAssistantPairingStatus(response, client: client)
+            commitHomeAssistantPairingStatus(response, client: client, pushDiagnosticGeneration: pushDiagnosticGeneration)
             return .finished
         } catch is CancellationError {
             guard current(), pairingStatus == .waitingForHomeAssistantCompletion else { return .withdrawn }
@@ -5586,7 +5666,8 @@ public final class DJConnectAppModel: ObservableObject {
         }
     }
 
-    private func commitHomeAssistantPairingStatus(_ response: DJConnectEnvelope<DJConnectPlayback>, client: DJConnectClient) {
+    private func commitHomeAssistantPairingStatus(_ response: DJConnectEnvelope<DJConnectPlayback>, client: DJConnectClient,
+                                                  pushDiagnosticGeneration: UUID) {
         guard validateHomeAssistantVersion(haVersion: response.haVersion,
             haMajorMinor: response.haMajorMinor, message: response.message) else { return }
         // The setup flow's installation ID is provisional. Only this
@@ -5601,6 +5682,7 @@ public final class DJConnectAppModel: ObservableObject {
         authenticatedStatusOrigin = client.baseURL
         completeHomeAssistantPairing()
         rememberNeutralHTTPSRoute(response, origin: client.baseURL)
+        confirmPushChannelReadbackRoute(response, origin: client.baseURL, startedIn: pushDiagnosticGeneration)
     }
 
     private func clearPendingHomeAssistantSetup() {
@@ -8938,6 +9020,7 @@ public final class DJConnectAppModel: ObservableObject {
 
     private func applyConnectionUnavailableState(message: String? = nil) {
         authenticatedStatusOrigin = nil
+        invalidatePushChannelReadbackRoute()
         clearRuntimeState(backendAvailableAfterClear: false)
         isConnected = false
         if pairingStatus == .paired {
@@ -10743,6 +10826,7 @@ public final class DJConnectAppModel: ObservableObject {
         defer { endpointStatusRefreshInProgress = false }
         let local = haLocalURL, remote = haRemoteURL, install = defaults.string(forKey: haInstallIDKey)
         let epoch = sessionHistory.responseEpoch
+        let pushDiagnosticGeneration = pushChannelReadbackFence.generation
         endpointStatusRefreshAt = Date()
         endpointStatusRefreshContext = speechContext
         do {
@@ -10753,7 +10837,12 @@ public final class DJConnectAppModel: ObservableObject {
                 wakewordStatus: "\(wakeWordStatus)", mood: confirmedSessionMoodInt, musicDNAKey: askDJMusicDNAKey))
             guard !Task.isCancelled, epoch == sessionHistory.responseEpoch, isAppInForeground,
                   speechContext == currentDeviceSpeechContext else { return }
+            let canConfirmPushDiagnostic = pushChannelReadbackFence.generation == pushDiagnosticGeneration &&
+                authenticatedStatusOrigin == client.baseURL
             _ = applyStatusEndpoints(response, expectedLocal: local, expectedRemote: remote, expectedInstall: install)
+            if canConfirmPushDiagnostic {
+                confirmPushChannelReadbackRoute(response, origin: client.baseURL, startedIn: pushChannelReadbackFence.generation)
+            }
             rememberNeutralHTTPSRoute(response, origin: client.baseURL, previouslyConfiguredRemote: remote)
             refreshNeutralPairedTransport()
             endpointStatusRefreshContext = currentDeviceSpeechContext
@@ -10770,6 +10859,7 @@ public final class DJConnectAppModel: ObservableObject {
                                isStillValid: (@MainActor () -> Bool)? = nil) async throws {
         let local = haLocalURL, remote = haRemoteURL, install = defaults.string(forKey: haInstallIDKey)
         let epoch = sessionHistory.responseEpoch
+        let pushDiagnosticGeneration = pushChannelReadbackFence.generation
         deviceSpeechAvailability = nil
         let speechContext = currentDeviceSpeechContext
         func originalStatusContextMatches(_ response: DJConnectEnvelope<DJConnectPlayback>) -> Bool {
@@ -10808,7 +10898,8 @@ public final class DJConnectAppModel: ObservableObject {
                 return
             }
             guard originalStatusContextMatches(response) else { throw CancellationError() }
-            commitStatusResponse(response, client: client, local: local, remote: remote, install: install)
+            commitStatusResponse(response, client: client, local: local, remote: remote, install: install,
+                                 pushDiagnosticGeneration: pushDiagnosticGeneration)
         } catch let error as DJConnectError {
             guard isStillValid?() != false else { throw CancellationError() }
             try handleStatusRefreshFailure(error)
@@ -10816,7 +10907,8 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func commitStatusResponse(_ response: DJConnectEnvelope<DJConnectPlayback>, client: DJConnectClient,
-        local: String, remote: String, install: String?) {
+        local: String, remote: String, install: String?, pushDiagnosticGeneration: UUID) {
+        let canConfirmPushDiagnostic = pushChannelReadbackFence.generation == pushDiagnosticGeneration
         _ = applyStatusEndpoints(response, expectedLocal: local, expectedRemote: remote, expectedInstall: install)
         endpointStatusRefreshAt = Date()
         endpointStatusRefreshContext = currentDeviceSpeechContext
@@ -10841,6 +10933,11 @@ public final class DJConnectAppModel: ObservableObject {
         authenticatedStatusOrigin = client.baseURL
         rememberNeutralHTTPSRoute(response, origin: client.baseURL, previouslyConfiguredRemote: remote)
         markHomeAssistantReachable(backendAvailableAfterResponse: hasPlaybackSnapshot ? true : (response.backendAvailable ?? true))
+        if canConfirmPushDiagnostic {
+            // Authenticated settings may update an address synchronously above. The
+            // witness can adopt the resulting generation only if this origin is still configured.
+            confirmPushChannelReadbackRoute(response, origin: client.baseURL, startedIn: pushChannelReadbackFence.generation)
+        }
         refreshAutomaticSurfaceDiscovery()
         refreshNeutralPairedTransport()
         #if os(iOS) && canImport(ActivityKit)
@@ -13384,39 +13481,52 @@ public final class DJConnectAppModel: ObservableObject {
         #endif
     }
 
-    private struct PushChannelCoreObservation {
-        let pairing: String
-        let origin: URL
-        let expiresAt: ContinuousClock.Instant
-        let status: DJConnectPushChannelStatus
+    @Published private var pushChannelReadbackFence = DJConnectPushChannelReadbackFence()
+
+    private func invalidatePushChannelReadbackRoute() {
+        pushChannelReadbackFence.invalidate()
     }
-    @Published private var pushChannelCoreObservation: PushChannelCoreObservation?
+
+    private func confirmPushChannelReadbackRoute(_ response: DJConnectEnvelope<DJConnectPlayback>, origin: URL,
+                                                 startedIn generation: UUID) {
+        guard response.success, let installation = response.haInstallID, !installation.isEmpty,
+              installation == defaults.string(forKey: haInstallIDKey),
+              let pairing = nativePushConsentPairing, pushDiagnosticOriginStillConfigured(origin) else { return }
+        pushChannelReadbackFence.authenticate(origin: origin, pairing: pairing, startedIn: generation)
+    }
+
+    private func pushDiagnosticOriginStillConfigured(_ origin: URL) -> Bool {
+        guard let routes = try? homeAssistantClientRoutes() else { return false }
+        return DJConnectPushChannelReadbackFence.usesCurrentConfig(
+            origin: origin, configuredAddress: Self.normalizedHomeAssistantURL(from: homeAssistantURL),
+            explicitAddress: !homeAssistantURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            lastKnownLocal: Self.normalizedHomeAssistantURL(from: haLocalURL),
+            currentRoutes: [routes.localURL, routes.remoteURL].compactMap { $0 })
+    }
 
     func refreshPushChannelReadback() async {
-        pushChannelCoreObservation = nil
         guard isAppInForeground, !isDemoMode, let pairing = nativePushConsentPairing,
-              let origin = authenticatedStatusOrigin else { return }
+              let origin = authenticatedStatusOrigin, pushDiagnosticOriginStillConfigured(origin),
+              let attempt = pushChannelReadbackFence.begin(origin: origin, pairing: pairing) else { return }
         let epoch = pairingTaskGeneration
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
             return !Task.isCancelled && self.isAppInForeground && !self.isDemoMode &&
-                self.pairingTaskGeneration == epoch && self.nativePushConsentPairing == pairing &&
-                self.authenticatedStatusOrigin == origin
+                self.pairingTaskGeneration == epoch && self.pushDiagnosticOriginStillConfigured(origin) &&
+                self.pushChannelReadbackFence.isCurrent(attempt, origin: self.authenticatedStatusOrigin,
+                                                        pairing: self.nativePushConsentPairing)
         }
         let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
         guard let status = await client.readPushChannelStatus(isCurrent: current), current() else { return }
-        pushChannelCoreObservation = .init(pairing: pairing, origin: origin,
-            expiresAt: ContinuousClock.now.advanced(by: .seconds(30)), status: status)
+        pushChannelReadbackFence.accept(status, attempt: attempt, origin: origin, pairing: pairing)
     }
 
     func pushChannelReadiness(_ channel: DJConnectPushChannel) -> DJConnectPushChannelReadiness.State {
         let pairing = nativePushConsentPairing
-        let remote: DJConnectPushChannelStatus? = {
-            guard let observation = pushChannelCoreObservation, observation.pairing == pairing,
-                  observation.origin == authenticatedStatusOrigin, ContinuousClock.now < observation.expiresAt
-            else { return nil }
-            return observation.status
-        }()
+        let remote: DJConnectPushChannelStatus? = authenticatedStatusOrigin.flatMap { origin in
+            guard pushDiagnosticOriginStillConfigured(origin) else { return nil }
+            return pushChannelReadbackFence.status(origin: origin, pairing: pairing)
+        }
         let enabled: Bool
         let blockers: [DJConnectPushChannelReadiness.State?]
         let confirmed: Bool
