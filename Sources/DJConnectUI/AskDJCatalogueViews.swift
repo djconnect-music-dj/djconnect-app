@@ -53,7 +53,11 @@ struct AskDJHelpPanel<Compact: View, Catalogue: View>: View {
             HStack {
                 if expanded {
                     Button { expanded = false } label: { Image(systemName: "chevron.left") }
+                        #if os(macOS)
+                        .djConnectButtonStyle(DJConnectButtonStyle(shape: .icon))
+                        #else
                         .buttonStyle(.plain).frame(width: 44, height: 44)
+                        #endif
                         .accessibilityLabel(backLabel).accessibilityIdentifier("ask-dj-suggestions-back")
                 }
                 Text(title).font(.title2.bold()).foregroundStyle(.white)
