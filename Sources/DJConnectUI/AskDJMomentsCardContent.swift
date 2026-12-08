@@ -6,6 +6,7 @@ import AppKit
 
 struct AskDJMomentsCardContent: View {
     @ObservedObject var controller: AskDJMomentsController
+    var model: DJConnectAppModel? = nil
     let language: String
     let mood: String?
     let result: () -> AnyView
@@ -13,6 +14,7 @@ struct AskDJMomentsCardContent: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var reading = false
     @State private var scrollVisible = false
+    @State private var showsForYou = false
     #if os(macOS)
     @State private var windowVisible = false
     #else
@@ -20,6 +22,20 @@ struct AskDJMomentsCardContent: View {
     #endif
     private func text(_ key: String) -> String { DJConnectLocalization.localized(key: "ui.ask_moments." + key, language: language) }
     var body: some View {
+        Group {
+            if showsForYou, controller.presentation.phase == .choosing, let model {
+                SessionForYouContent(model: model) {
+                    DJConnectHaptics.selection()
+                    showsForYou = false
+                }
+            } else {
+                momentOptions
+            }
+        }
+        .onChange(of: controller.generation) { _, _ in showsForYou = false }
+    }
+
+    @ViewBuilder private var momentOptions: some View {
         let generation = controller.generation
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
@@ -38,9 +54,13 @@ struct AskDJMomentsCardContent: View {
             switch controller.presentation.phase {
             case .choosing:
                 if controller.loading { Text(text("loading_inventory")) }
-                if let inventory = controller.inventory {
-                    AskDJMomentsCatalogue(inventory: inventory, language: language, unavailableLabel: text("unavailable"),
-                                          mood: mood, select: controller.select)
+                if controller.inventory != nil || model?.sessionForYou.scope != nil {
+                    AskDJMomentsCatalogue(inventory: controller.inventory, language: language,
+                        unavailableLabel: text("unavailable"), mood: mood,
+                        openForYou: model?.sessionForYou.scope == nil ? nil : {
+                            DJConnectHaptics.selection()
+                            showsForYou = true
+                        }, select: controller.select)
                 }
             case .pending:
                 if !controller.outcomeUnknown {
@@ -113,10 +133,11 @@ struct AskDJMomentsCardContent: View {
 }
 
 struct AskDJMomentsCatalogue: View {
-    let inventory: DJConnectAskDJMoments.Inventory
+    let inventory: DJConnectAskDJMoments.Inventory?
     let language: String
     let unavailableLabel: String
     var mood: String? = nil
+    var openForYou: (() -> Void)? = nil
     let select: (DJConnectAskDJMoments.Item) -> Void
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -128,7 +149,7 @@ struct AskDJMomentsCatalogue: View {
     var body: some View {
         ScrollView {
         VStack(alignment: .leading, spacing: 16) {
-            if let context = inventory.subjectContext,
+            if let context = inventory?.subjectContext,
                context.artist != nil || context.album != nil || context.trackTitle != nil {
                 VStack(alignment: .leading, spacing: 6) {
                     if let artist = context.artist {
@@ -151,34 +172,26 @@ struct AskDJMomentsCatalogue: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("ask-moments-subject-context")
             }
-            if inventory.visibleTypes.isEmpty {
+            if inventory?.visibleTypes.isEmpty == true, openForYou == nil {
                 Text(unavailableLabel).foregroundStyle(.secondary)
                     .accessibilityIdentifier("ask-moments-no-available-types")
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), alignment: .leading)], alignment: .leading, spacing: 10) {
-                ForEach(inventory.visibleTypes) { item in
+                if let openForYou {
+                    Button(action: openForYou) {
+                        optionLabel(DJConnectLocalization.localized(key: "ui.for_you.title", language: language),
+                            symbol: "wand.and.stars")
+                    }
+                    .djConnectButtonStyle(DJConnectButtonStyle(shape: .segmented, expands: true))
+                    .accessibilityIdentifier("ask-moments-type-for-you")
+                }
+                ForEach(inventory?.visibleTypes ?? []) { item in
                     Button {
                         DJConnectHaptics.selection()
                         select(item)
                     } label: {
-                        HStack(alignment: .center, spacing: 12) {
-                            Image(systemName: symbol(for: item.typeID))
-                                .font(.title2.weight(.medium))
-                                .foregroundStyle(iconGradient)
-                                .frame(width: 32, height: 32)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.title(language: language)).font(.headline)
-                                if !item.available {
-                                    Text(item.unavailableReason(language: language) ?? unavailableLabel)
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }.frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
-                            .padding(.vertical, 4)
+                        optionLabel(item.title(language: language), symbol: symbol(for: item.typeID),
+                            detail: item.available ? nil : item.unavailableReason(language: language) ?? unavailableLabel)
                     }
                     .djConnectButtonStyle(DJConnectButtonStyle(shape: .segmented, expands: true))
                     .disabled(!item.available)
@@ -187,6 +200,24 @@ struct AskDJMomentsCatalogue: View {
             }
         }
         }.frame(maxHeight: 480)
+    }
+    private func optionLabel(_ title: String, symbol: String, detail: String? = nil) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.title2.weight(.medium))
+                .foregroundStyle(iconGradient)
+                .frame(width: 32, height: 32)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        .padding(.vertical, 4)
     }
     private func symbol(for type: String) -> String {
         switch type {

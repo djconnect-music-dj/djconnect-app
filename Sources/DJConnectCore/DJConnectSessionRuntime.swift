@@ -3,10 +3,17 @@ import Foundation
 public struct DJConnectSessionStartRequest: Codable, Equatable, Sendable {
     public var mood: String
     public var language: String
+    public var forYouManual: Bool?
 
-    public init(mood: String, language: String) {
+    public init(mood: String, language: String, forYouManual: Bool? = nil) {
         self.mood = mood
         self.language = language
+        self.forYouManual = forYouManual
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mood, language
+        case forYouManual = "for_you_manual"
     }
 }
 
@@ -499,6 +506,10 @@ public struct DJConnectActiveMoodCapabilities: Decodable, Sendable {
     public var forYouAvailable: Bool {
         capabilities?["session_start_actions"] == true && contractVersions?["session_start_actions"] == 2 &&
         capabilities?["session_first_play_surprise_mix"] == true && contractVersions?["session_first_play_surprise_mix"] == 3
+    }
+    public var forYouManualOpenAvailable: Bool {
+        capabilities?["session_for_you_manual_open"] == true &&
+        contractVersions?["session_for_you_manual_open"] == 1
     }
     public var settingsConfirmationAvailable: Bool { capabilities?["settings_confirmation_moment"] == true && contractVersions?["settings_confirmation_moment"] == 1 }
     public var sharedSettingsAvailable: Bool { capabilities?["profile_session_settings"] == true && contractVersions?["profile_session_settings"] == 3 }

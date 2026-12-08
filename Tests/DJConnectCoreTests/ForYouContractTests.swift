@@ -9,6 +9,22 @@ private func forYouWire() throws -> [String: Any] {
 }
 private func forYouData(_ wire: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: wire) }
 
+@Test func forYouAvatarRequestsManualSessionAndExplicitOpen() throws {
+    let start = DJConnectSessionStartRequest(mood: "groove", language: "nl", forYouManual: true)
+    let startBody = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(start)) as? [String: Any])
+    #expect(startBody["for_you_manual"] as? Bool == true)
+    let identity = DJConnectIdentity(deviceID: "test-device", deviceName: "Test", clientType: .macos,
+                                     firmware: "test", platform: .macos)
+    var open = DJConnectAskDJRequest(identity: identity, text: "", clientMessageID: "manual-open",
+                                     audioResponse: .never)
+    open.conversationContext = .init(sessionID: "session-a")
+    open.forYouAction = "open"
+    let body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(open)) as? [String: Any])
+    #expect(body["for_you_action"] as? String == "open")
+    #expect((body["conversation_context"] as? [String: Any])?["session_id"] as? String == "session-a")
+    #expect(body["text"] as? String == "" && body["choice_action"] == nil)
+}
+
 @Test func forYouContractPreservesOriginalChoicesAndThread() throws {
     let wire = try forYouWire()
     let offer = try JSONDecoder().decode(DJConnectForYou.self, from: forYouData(wire))

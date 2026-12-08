@@ -1720,8 +1720,9 @@
 "watch.game.controls.pacman" = "Corona: girar · Toca: dirección";
 "watch.game.restart" = "Reiniciar";
 
+"ui.for_you.title" = "Para ti";
 "ui.for_you.pending" = "Esperando confirmación. Si hace falta, elige un altavoz en la sesión.";
-"ui.for_you.unavailable" = "Estas opciones no están disponibles o han caducado. Actualiza para solicitar otras.";
+"ui.for_you.unavailable" = "Estas opciones no están disponibles o han caducado.";
 "ui.for_you.refresh" = "Actualizar opciones";
 "ui.for_you.art.local" = "Ilustración de paisaje generada localmente; no es un análisis de audio.";
 "ui.for_you.art.procedural" = "Ilustración de paisaje procedimental; no es un análisis de audio.";
@@ -1739,7 +1740,7 @@
 "watch.widget.track_cover" = "Título y portada";
 "watch.widget.locked_explanation" = "Muestra el título y la portada del álbum en el Grupo Inteligente, incluso cuando tu Watch está bloqueado.";
 "ui.for_you.choose_output" = "Elige dónde reproducir esta mezcla.";
-"ui.for_you.preparing" = "Preparando nuevas mezclas para tu estado de ánimo…";
+"ui.for_you.preparing" = "Preparando nuevas mezclas…";
 
 
 "ui.push.setup.watch_settings" = "Permite las notificaciones de DJConnect en la app Watch de tu iPhone y vuelve a activar esta opción.";
