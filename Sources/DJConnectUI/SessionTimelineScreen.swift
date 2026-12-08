@@ -1614,7 +1614,8 @@ struct SessionTimelineScreen: View {
                       canUseVoiceInput: (model.isDemoMode || model.canUseProfileConversation) && model.canUseVoiceInputRoute,
                       isInputFocused: $inputFocused, sendAction: sendComposerQuestion,
                       floating: true, placeholderKey: "ui.session.chat.placeholder",
-                      surfaceColors: activeSession.map { DJConnectSessionMoodPalette(mood: $0.selectedMood).colors }, helpSurface: .session)
+                      surfaceColors: activeSession.map { DJConnectSessionMoodTheme(sessionMood: $0.selectedMood).swiftUIColors },
+                      helpSurface: .session)
         .sessionIntroductionTarget("chat")
     }
 
