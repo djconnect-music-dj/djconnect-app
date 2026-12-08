@@ -16049,7 +16049,8 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
     var fence = DJConnectPushChannelReadbackFence()
     let oldGeneration = fence.generation
     fence.authenticate(origin: old, pairing: pair, startedIn: oldGeneration)
-    let oldRequest = try #require(fence.begin(origin: old, pairing: pair))
+    let oldAttempt = fence.begin(origin: old, pairing: pair)
+    let oldRequest = try #require(oldAttempt)
     fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
     #expect(fence.status(origin: old, pairing: pair, now: clock) == oldStatus)
 
@@ -16058,9 +16059,11 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
         origin: old, configuredAddress: new, explicitAddress: true,
         lastKnownLocal: old, currentRoutes: [old]))
     #expect(fence.status(origin: old, pairing: pair, now: clock) == nil)
-    #expect(fence.begin(origin: old, pairing: pair) == nil)
+    let unauthenticated = fence.begin(origin: old, pairing: pair)
+    #expect(unauthenticated == nil)
     fence.authenticate(origin: old, pairing: pair, startedIn: oldGeneration)
-    #expect(fence.begin(origin: old, pairing: pair) == nil)
+    let staleAuthentication = fence.begin(origin: old, pairing: pair)
+    #expect(staleAuthentication == nil)
     fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
     #expect(fence.status(origin: old, pairing: pair, now: clock) == nil)
 
@@ -16069,7 +16072,8 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
         origin: new, configuredAddress: new, explicitAddress: true,
         lastKnownLocal: new, currentRoutes: [new]))
     fence.authenticate(origin: new, pairing: pair, startedIn: replacementGeneration)
-    let newRequest = try #require(fence.begin(origin: new, pairing: pair))
+    let newAttempt = fence.begin(origin: new, pairing: pair)
+    let newRequest = try #require(newAttempt)
     fence.accept(freshStatus, attempt: newRequest, origin: new, pairing: pair, now: clock)
     fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
     #expect(fence.status(origin: new, pairing: pair, now: clock) == freshStatus)
@@ -16079,9 +16083,11 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
     // Returning to the original address still needs a newly authenticated status.
     fence.invalidate()
     fence.authenticate(origin: old, pairing: pair, startedIn: oldGeneration)
-    #expect(fence.begin(origin: old, pairing: pair) == nil)
+    let staleReturn = fence.begin(origin: old, pairing: pair)
+    #expect(staleReturn == nil)
     fence.authenticate(origin: old, pairing: pair, startedIn: fence.generation)
-    let returned = try #require(fence.begin(origin: old, pairing: pair))
+    let returnedAttempt = fence.begin(origin: old, pairing: pair)
+    let returned = try #require(returnedAttempt)
     #expect(returned != oldRequest)
     fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
     #expect(fence.status(origin: old, pairing: pair, now: clock) == nil)
