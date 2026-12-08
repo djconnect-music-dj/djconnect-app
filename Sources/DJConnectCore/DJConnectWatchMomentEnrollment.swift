@@ -86,6 +86,23 @@ public enum DJConnectWatchMomentEnrollment {
         }
     }
 
+    struct ConfirmedConsent: Equatable, Sendable {
+        let revision: Int64
+        let operation: String
+
+        init(revision: Int64, operation: String) throws {
+            guard (1...9_007_199_254_740_991).contains(revision),
+                  matches(operation, #"\A[A-Za-z0-9._~-]{1,160}\z"#) else { throw Failure.invalid }
+            self.revision = revision
+            self.operation = operation
+        }
+
+        init(_ receipt: DJConnectWatchMomentPreference.Receipt) throws {
+            guard receipt.isOn, let operation = receipt.operationID else { throw Failure.closed }
+            try self.init(revision:receipt.revision,operation:operation)
+        }
+    }
+
     /// Short-lived Core projection. This is not consent, an Apple key grant,
     /// permission to replay registration, or a displayed-alert receipt.
     struct PreKeyScope: Decodable {
@@ -149,9 +166,10 @@ public enum DJConnectWatchMomentEnrollment {
             }
         }
 
-        static func request(nonce: String) throws -> Data {
+        static func request(nonce: String, consent: ConfirmedConsent) throws -> Data {
             guard webToken(nonce) else { throw Failure.invalid }
-            return try canonical(["version":1,"scope":role,"nonce":nonce])
+            return try canonical(["version":1,"scope":role,"nonce":nonce,
+                "expected_consent_revision":consent.revision,"expected_consent_operation":consent.operation])
         }
 
         static func parse(_ raw: Data, nonce: String, local: NativeBinding, started: Clock, observed: Clock) throws -> Fresh {

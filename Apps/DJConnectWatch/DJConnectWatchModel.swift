@@ -651,6 +651,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         companionPairingRegistrationRetryTask?.cancel()
         companionPairingRegistrationWatchdogTask?.cancel()
         signedWatchMomentTask?.cancel()
+        protectedWatchMomentTask?.cancel()
     }
 
     func requestRemoteNotificationRegistration() {
@@ -675,12 +676,14 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 return
             }
             if signedWatchMomentConsentOn, let momentScope = signedWatchMomentPair?.digest,
-               !hasCurrentSignedWatchMomentNativeToken {
-                // A signed preference can exist before any native token.
-                // Ask WatchKit for its own fresh callback, not a stored
-                // legacy token or a phone registration used as a substitute.
-                guard pendingWatchMomentNativeTokenScope != momentScope else { return }
-                pendingWatchMomentNativeTokenScope = momentScope
+               let receipt = currentSignedWatchMomentReceipt, !hasCurrentSignedWatchMomentNativeToken {
+                // Capture only a fresh callback issued for this exact ON and
+                // foreground/pair epoch, not stored/phone/WidgetKit data.
+                let pending = WatchMomentCallbackBinding(scope:momentScope,receipt:receipt,
+                    epoch:foregroundSessionAuthorizationEpoch)
+                guard !protectedWatchMomentReleaseEligible || isAppForeground,
+                      pendingWatchMomentNativeToken != pending else { return }
+                pendingWatchMomentNativeToken = pending
                 WKApplication.shared().registerForRemoteNotifications()
             } else if currentAPNsPushToken != nil {
                 registerStoredPushTokenIfPossible()
@@ -698,10 +701,26 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             return
         }
         currentAPNsPushToken = token
-        if signedWatchMomentConsentOn, let momentScope = signedWatchMomentPair?.digest,
-           pendingWatchMomentNativeTokenScope == momentScope || signedWatchMomentNativeAPNs?.scope == momentScope {
-            signedWatchMomentNativeAPNs = (momentScope, deviceToken)
-            pendingWatchMomentNativeTokenScope = nil
+        let protectedRelease = protectedWatchMomentReleaseEligible
+        if (1...256).contains(deviceToken.count), signedWatchMomentConsentOn,
+           !protectedRelease || isAppForeground,
+           let momentScope = signedWatchMomentPair?.digest, let receipt = currentSignedWatchMomentReceipt {
+            let binding = WatchMomentCallbackBinding(scope:momentScope,receipt:receipt,
+                epoch:foregroundSessionAuthorizationEpoch)
+            let pending = pendingWatchMomentNativeToken
+            let previous = signedWatchMomentNativeAPNs?.binding
+            // Stock APNs callbacks may arrive in the background. They never
+            // enter the protected presenter and retain ordinary behavior.
+            let stockScopedCallback = !protectedRelease &&
+                ((pending?.scope == momentScope && pending?.receipt == receipt) ||
+                 (previous?.scope == momentScope && previous?.receipt == receipt))
+            if pending == binding || previous == binding || stockScopedCallback {
+                signedWatchMomentNativeAPNs = (binding, deviceToken)
+                pendingWatchMomentNativeToken = nil
+                if protectedRelease {
+                    presentProtectedWatchMomentIfCurrent(binding:binding,nativeToken:deviceToken)
+                }
+            }
         }
         UserDefaults.standard.removeObject(forKey: legacyPushTokenKey)
         logPush("received APNs token bytes=\(deviceToken.count) hex_length=\(token.count) push_token_present=true", level: .info)
@@ -709,7 +728,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     func handleRemoteNotificationRegistrationError(_ error: Error) {
-        pendingWatchMomentNativeTokenScope = nil
+        pendingWatchMomentNativeToken = nil
         recordPushRegistrationFailure("apns_registration_failed")
         logPush("system remote notification registration failed error=\(error.localizedDescription)", level: .warning)
     }
@@ -761,6 +780,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         didObserveAppPhase = true
         isAppForeground = foreground
         foregroundSessionAuthorizationEpoch = UUID()
+        if protectedWatchMomentReleaseEligible { clearSignedWatchMomentNativeTransport() }
         cancelForegroundSessionWake()
         if foreground {
             if let owner = foregroundSessionOwner { foregroundSession.beginResume(owner: owner) }
@@ -789,6 +809,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             startForegroundSessionWake()
             commitPendingWatchAlertPermissionIfForeground()
             if pendingScopedWatchMomentOpen != nil { Task { await refreshSignedWatchMomentPreference() } }
+            if protectedWatchMomentReleaseEligible, signedWatchMomentConsentOn { requestRemoteNotificationRegistration() }
         } else {
             stopAskDJAudio()
             runtimeDiagnosticsTask?.cancel()
@@ -3152,8 +3173,15 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var signedWatchMomentTask: Task<Void, Never>?
     private var signedWatchMomentGeneration = UUID()
     private var pendingScopedWatchMomentOpen: (scope: String, intent: DJConnectWatchMomentOpenIntent)?
-    private var pendingWatchMomentNativeTokenScope: String?
-    private var signedWatchMomentNativeAPNs: (scope: String, token: Data)?
+    private struct WatchMomentCallbackBinding: Equatable, Sendable {
+        let scope: String
+        let receipt: DJConnectWatchMomentPreference.Receipt
+        let epoch: UUID
+    }
+    private var pendingWatchMomentNativeToken: WatchMomentCallbackBinding?
+    private var signedWatchMomentNativeAPNs: (binding: WatchMomentCallbackBinding, token: Data)?
+    private var protectedWatchMomentAttempted = Set<String>()
+    private var protectedWatchMomentTask: Task<Void, Never>?
     private static let signedWatchMomentIntentKey = "DJConnectWatchSignedMomentIntent.v1"
     @Published private(set) var watchAskDJNotificationsEnabled = false
     @Published private(set) var watchNotificationSettingsRequired = false
@@ -3266,14 +3294,53 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     private var hasCurrentSignedWatchMomentNativeToken: Bool {
         guard signedWatchMomentConsentOn, let current = signedWatchMomentPair?.digest,
-              let raw = signedWatchMomentNativeAPNs, raw.scope == current else { return false }
+              let raw = signedWatchMomentNativeAPNs, raw.binding.scope == current,
+              !protectedWatchMomentReleaseEligible || raw.binding.epoch == foregroundSessionAuthorizationEpoch,
+              raw.binding.receipt == currentSignedWatchMomentReceipt else { return false }
         let canonical = raw.token.map { String(format:"%02x",$0) }.joined()
         return !canonical.isEmpty && currentAPNsPushToken == canonical
     }
 
     private func clearSignedWatchMomentNativeTransport() {
-        pendingWatchMomentNativeTokenScope = nil
+        pendingWatchMomentNativeToken = nil
         signedWatchMomentNativeAPNs = nil
+        protectedWatchMomentTask?.cancel()
+    }
+
+    private var protectedWatchMomentReleaseEligible: Bool {
+        DJConnectWatchMomentEnrollment.currentAvailability == .needsProtectedCoreOwner
+    }
+
+    private func presentProtectedWatchMomentIfCurrent(binding: WatchMomentCallbackBinding, nativeToken: Data) {
+        #if !targetEnvironment(simulator) && canImport(DeviceCheck)
+        guard protectedWatchMomentReleaseEligible,
+              protectedWatchMomentTask == nil, protectedWatchMomentAttempted.count < 64,
+              let pair = signedWatchMomentPair, pair.digest == binding.scope,
+              let operation = binding.receipt.operationID, binding.receipt.isOn else { return }
+        let generation = signedWatchMomentGeneration
+        let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && self.isAppForeground && !self.isDemoMode &&
+                self.protectedWatchMomentReleaseEligible && self.signedWatchMomentConsentOn && self.signedWatchMomentGeneration == generation &&
+                self.foregroundSessionAuthorizationEpoch == binding.epoch &&
+                self.signedWatchMomentPair?.digest == binding.scope &&
+                self.currentSignedWatchMomentReceipt == binding.receipt &&
+                self.signedWatchMomentNativeAPNs?.binding == binding &&
+                self.signedWatchMomentNativeAPNs?.token == nativeToken
+        }
+        let tokenDigest = Data(SHA256.hash(data:nativeToken)).map { String(format:"%02x",$0) }.joined()
+        let attempt = "\(binding.scope)|\(binding.receipt.revision)|\(operation)|\(tokenDigest)"
+        guard isCurrent(), protectedWatchMomentAttempted.insert(attempt).inserted else { return }
+        let client = DJConnectClient(baseURL:pair.origin,identity:identity,tokenStore:tokenStore)
+        protectedWatchMomentTask = Task { @MainActor [weak self] in
+            defer { self?.protectedWatchMomentTask = nil }
+            guard isCurrent() else { return }
+            // No replay of an uncertain result in the presenter. On another
+            // process launch the private proof journal retains status-only semantics.
+            try? await DJConnectWatchMomentEnrollment.presentProtectedFirstKey(on:client,
+                currentNativeToken:nativeToken,currentConfirmedConsent:binding.receipt,isCurrent:isCurrent)
+        }
+        #endif
     }
 
     @MainActor private func storeSignedWatchMomentIntent(_ intent: DJConnectWatchMomentPreference.Intent?) {
@@ -3349,11 +3416,13 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         guard signedWatchMomentPair?.digest == scope,
               currentSignedWatchMomentReceipt.map({ $0.revision < receipt.revision || $0 == receipt }) ?? true else { return }
         let wasOn = signedWatchMomentConsentOn
+        let changed = currentSignedWatchMomentReceipt != receipt
+        if changed { clearSignedWatchMomentNativeTransport() }
         signedWatchMomentObservation = (scope,receipt)
         if let intent = currentSignedWatchMomentIntent, receipt.operationID == intent.operationID,
            receipt.enabled == intent.enabled { storeSignedWatchMomentIntent(nil) }
         let isOn = signedWatchMomentConsentOn
-        if wasOn != isOn {
+        if wasOn != isOn || (isOn && changed) {
             if !isOn {
                 clearSignedWatchMomentNativeTransport()
                 clearWatchMomentIntent()

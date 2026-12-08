@@ -82,9 +82,9 @@ Wrong profile, disabled/phone-only paired Watch, wrong digest, already marked
 bundle, actual install target or normal 40587 release remains closed.
 
 The existing protected `.github/workflows/apple-iphone-secure-distribution-relay.yml`
-has a distinct **receipt-only** branch for `4.1.20/40588`. It cannot accept
-`deploy`, or any arbitrary nearby version or manifest. Its canonical Core
-pathname is
+has distinct **receipt-only qualification** and **protected paired install**
+branches for `4.1.20/40588`. The qualification manifest cannot authorize
+`deploy` or any nearby build. Its canonical Core pathname is
 `docs/release/PLATFORM_4_1_APPLE_40588_IPHONE_WATCH_MOMENT_ATTEST_OPERATIONAL_MANIFEST.json`.
 Qualification remains closed until the existing owner/protected process admits
 the independently approved immutable paired candidate and private artifact.
@@ -108,10 +108,16 @@ the independently approved immutable paired candidate and private artifact.
    values must both be scalar `development`. Independent readback verifies
    exact signed role markers, approved executable/profile, existing WidgetKit
    extensions/companion/shared group and the same pinned Apple Development
-   leaf. The only new uploaded artifact is the redacted
-   `ordinary-watch-moment-signed-distribution` receipt. The branch exits before
-   any device install; normal 40587, TestFlight, production and legacy
-   package/signing behavior are unchanged.
+   leaf. Qualification uploads the redacted
+   `ordinary-watch-moment-signed-distribution` receipt and redacted
+   `ordinary-watch-moment-paired-seal`. It retains the exact signed archive
+   only on the protected runner, never as an uploaded workflow artifact, and
+   exits before any device command. The separately approved protected paired
+   install manifest must bind the successful qualification run and exact
+   seal. The installer checks the retained archive and paired scope and
+   claims it once; it never re-signs or falls back to the stock installer.
+   Independent smoke requires the matching installed build on both devices.
+   Normal 40587, TestFlight, production and legacy signing remain unchanged.
 4. An operator must separately qualify Apple's actual native Watch runtime
    proof on the exact signed candidate. Static receipt, Apple profile
    entitlement, existing Smart Stack APNs, or local Info cannot substitute for
@@ -172,10 +178,13 @@ protected Watch lifecycle enrollment, this route stays unavailable, not ON.
 
 ## Short-lived pre-key scope from the paired Core
 
-The internal, uncalled Watch composition adapter uses
+The protected Watch composition adapter uses
 `POST /api/djconnect/v1/push/native/watch-moments/scope`. The closed request
-is `{version:1,scope:"watch_moment_alert",nonce}` (a fresh 32-byte nonce
-encoded as canonical unpadded base64url). The 19-field response
+includes `version:1`, `scope:"watch_moment_alert"`, a fresh canonical
+base64url 32-byte `nonce`, and comparison-only
+`expected_consent_revision` and `expected_consent_operation` from the exact
+confirmed Watch preference. Core independently matches that choice before
+and after protected scope resolution. The 19-field response
 `state=pre_key_scope` is bounded to 4 KiB and at most 30 seconds; it comes
 only from the same authorized Watch HTTPS origin, with no redirects,
 credentials caching, phone transport or legacy retry. Watch matches the
@@ -198,7 +207,7 @@ No ordinary signed Watch artifact stamps the protected role and
 App Attest realm. A receipt-only artifact is static evidence from the exact
 protected role, not an installed app. A qualified signed Watch release catalog,
 Apple's genuine native proof and the mounted Core pre-key issuer/route remain
-prerequisites. This
-adapter is intentionally not called by Watch product UI or background
-handlers; until those release and owner gates are operated, no pairing or
-preference read will invoke App Attest or confer readiness.
+prerequisites. The Watch presenter is guarded by the qualified protected
+release, foreground state and its exact native WatchKit token and confirmed
+Moments choice. An ordinary build cannot call it. Receipt, pairing and
+preference read alone never invoke App Attest or confer readiness.

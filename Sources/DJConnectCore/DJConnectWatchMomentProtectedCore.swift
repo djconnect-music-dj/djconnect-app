@@ -97,11 +97,24 @@ extension DJConnectWatchMomentEnrollment {
 
     @MainActor private static var preKeyExchangeInFlight = false
 
+    /// Product-only Watch entry. The observed preference is comparison, not
+    /// authority: independently read the current authenticated receipt again,
+    /// then require the protected Core owner to compare that exact ON operation.
+    /// No grant, key, proof or registration handle leaves this facade.
+    @MainActor public static func presentProtectedFirstKey(on client: DJConnectClient,
+        currentNativeToken: Data, currentConfirmedConsent: DJConnectWatchMomentPreference.Receipt,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        guard isCurrent(), currentAvailability == .needsProtectedCoreOwner else { throw Failure.closed }
+        let consent = try ConfirmedConsent(currentConfirmedConsent)
+        _ = try await enrollViaPairedCore(on:client,currentNativeToken:currentNativeToken,
+            observedReceipt:currentConfirmedConsent,consent:consent,isCurrent:isCurrent)
+    }
+
     /// Internal protected-only composition point. The product loader must
     /// hold the current confirmed signed consent and its fresh raw WatchKit
     /// token for the whole call. No public caller, opt-in, or fallback.
-    @MainActor static func enrollViaPairedCore(on client: DJConnectClient, currentNativeToken: Data,
-        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Retained {
+    @MainActor private static func enrollViaPairedCore(on client: DJConnectClient, currentNativeToken: Data,
+        observedReceipt: DJConnectWatchMomentPreference.Receipt, consent: ConfirmedConsent, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Retained {
         guard !preKeyExchangeInFlight, currentAvailability == .needsProtectedCoreOwner,
               let release = liveRelease, let digest = nativeTokenDigest(currentNativeToken), isCurrent(),
               WKApplication.shared().applicationState == .active else { throw Failure.closed }
@@ -115,6 +128,9 @@ extension DJConnectWatchMomentEnrollment {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         guard current(), settings.authorizationStatus == .authorized, settings.alertSetting == .enabled
         else { throw Failure.closed }
+        let readback = try await client.readSignedWatchMomentPreference(isCurrent:current)
+        guard current(), readback == observedReceipt, try ConfirmedConsent(readback) == consent
+        else { throw Failure.closed }
         var random = SystemRandomNumberGenerator()
         let nonce = Data((0..<32).map { _ in UInt8.random(in:.min ... .max,using:&random) })
             .base64EncodedString().replacingOccurrences(of:"+",with:"-")
@@ -122,7 +138,7 @@ extension DJConnectWatchMomentEnrollment {
         let local = PreKeyScope.NativeBinding(deviceID:client.identity.deviceID,tokenSHA256:digest,
             release:release,localPairingSHA256:pairing)
         let freshness = try await PreKeyScope.read(nonce:nonce,local:local,clock:{.now()},isCurrent:current) { value in
-            try await client.watchMomentPreKeyScopeExchange(nonce:value,pairing:pairing,isCurrent:current)
+            try await client.watchMomentPreKeyScopeExchange(nonce:value,pairing:pairing,consent:consent,isCurrent:current)
         }
         guard current(), freshness.isCurrent(at:.now()) else { throw Failure.expired }
         // Only initial challenge dispatch consumes the projection lease;

@@ -46,13 +46,37 @@ import Testing
         return result
     }
 
+    private func confirmedConsent(_ revision: Int64 = 9, _ operation: String = "current.ON_~") throws -> E.ConfirmedConsent {
+        try .init(revision:revision,operation:operation)
+    }
+
+    @Test func protectedPresenterConsentCoordinateAcceptsOnlyAnUnsealedConfirmedOn() throws {
+        func wire(_ revision: Int64, operation: String?, enabled: Bool, sealed: Bool = false) throws -> Data {
+            try E.canonical(["version":1,"scope":E.role,"state":"confirmed","revision":revision,
+                "operation_id":operation.map { $0 as Any } ?? NSNull(),"enabled":enabled,"sealed":sealed])
+        }
+        let receipt = try DJConnectWatchMomentPreference.Receipt.parse(wire(9,operation:"current.ON_~",enabled:true))
+        #expect(try E.ConfirmedConsent(receipt) == confirmedConsent())
+        for bytes in [try wire(0,operation:nil,enabled:false),try wire(9,operation:"off",enabled:false),
+                      try wire(9,operation:"sealed",enabled:false,sealed:true)] {
+            let refused = try DJConnectWatchMomentPreference.Receipt.parse(bytes)
+            #expect(throws:E.Failure.closed) { try E.ConfirmedConsent(refused) }
+        }
+        for revision: Int64 in [0,-1,9_007_199_254_740_992] {
+            #expect(throws:E.Failure.invalid) { try confirmedConsent(revision) }
+        }
+        for op in ["","with space","wrong/body",String(repeating:"A",count:161)] {
+            #expect(throws:E.Failure.invalid) { try confirmedConsent(9,op) }
+        }
+    }
+
     @Test func preKeyProjectionIsStrictlyScopedAndCannotUseConsentOrOtherChannels() throws {
         let binding = try scope()
         let shape = preKeyFields(binding)
         let raw = try E.canonical(shape)
         #expect(shape.count == 19)
-        let q = try E.PreKeyScope.request(nonce:probeNonce)
-        #expect(String(decoding:q,as:UTF8.self) == "{\"nonce\":\"\(probeNonce)\",\"scope\":\"watch_moment_alert\",\"version\":1}")
+        let q = try E.PreKeyScope.request(nonce:probeNonce,consent:confirmedConsent())
+        #expect(String(decoding:q,as:UTF8.self) == "{\"expected_consent_operation\":\"current.ON_~\",\"expected_consent_revision\":9,\"nonce\":\"\(probeNonce)\",\"scope\":\"watch_moment_alert\",\"version\":1}")
         let start = E.PreKeyScope.Clock(wall:wall,uptime:100)
         let seen = E.PreKeyScope.Clock(wall:wall+1_000,uptime:101)
         func parse(_ raw: Data, local: E.PreKeyScope.NativeBinding? = nil) throws -> E.PreKeyScope.Fresh {
@@ -84,7 +108,7 @@ import Testing
         #expect(throws:(any Error).self) { _ = try parse(duplicate) }
         #expect(throws:E.Failure.invalid) { _ = try parse(raw,local:.init(deviceID:binding.deviceID,
             tokenSHA256:binding.tokenSHA256,release:binding.release,localPairingSHA256:"cross-pair")) }
-        #expect(throws:E.Failure.invalid) { _ = try E.PreKeyScope.request(nonce:String(repeating:"B",count:43)) }
+        #expect(throws:E.Failure.invalid) { _ = try E.PreKeyScope.request(nonce:String(repeating:"B",count:43),consent:confirmedConsent()) }
     }
 
     @Test func preKeyDiscoveryChecksRealClockAndFencesWhileAwaitingTheOwner() async throws {
@@ -132,7 +156,7 @@ import Testing
                   tokenStore:DJConnectInMemoryTokenStore(token:token))
         }
         let watch = try client("https://watch-synthetic.invalid",.watchos)
-        let request = try watch.watchMomentPreKeyScopeRequest(nonce:probeNonce,token:token)
+        let request = try watch.watchMomentPreKeyScopeRequest(nonce:probeNonce,token:token,consent:confirmedConsent())
         #expect(request.url?.absoluteString == "https://watch-synthetic.invalid/api/djconnect/v1/push/native/watch-moments/scope")
         #expect(request.httpMethod == "POST")
         #expect(request.value(forHTTPHeaderField:"X-DJConnect-Client-Type") == "watchos")
@@ -142,15 +166,15 @@ import Testing
         #expect(request.value(forHTTPHeaderField:"X-DJConnect-Device-Name") == nil)
         #expect(request.value(forHTTPHeaderField:"Cache-Control") == "no-store")
         #expect(!request.httpShouldHandleCookies)
-        #expect(request.httpBody == (try E.PreKeyScope.request(nonce:probeNonce)))
+        #expect(request.httpBody == (try E.PreKeyScope.request(nonce:probeNonce,consent:confirmedConsent())))
         for refused in [try client("http://watch-synthetic.invalid",.watchos),
                         try client("https://phone-synthetic.invalid",.ios)] {
             #expect(throws:E.Failure.closed) {
-                _ = try refused.watchMomentPreKeyScopeRequest(nonce:probeNonce,token:token)
+                _ = try refused.watchMomentPreKeyScopeRequest(nonce:probeNonce,token:token,consent:confirmedConsent())
             }
         }
         #expect(throws:E.Failure.closed) {
-            _ = try watch.watchMomentPreKeyScopeRequest(nonce:probeNonce,token:"other-pair")
+            _ = try watch.watchMomentPreKeyScopeRequest(nonce:probeNonce,token:"other-pair",consent:confirmedConsent())
         }
     }
 
@@ -342,4 +366,32 @@ import Testing
         await #expect(throws:E.Failure.pending) { _ = try await E.run(scope:scope,ports:otherOwner.ports()) }
         #expect(otherOwner.submissions == 1 && otherOwner.statusCalls == 1 && otherOwner.generations == 1)
     }
+}
+
+@Test @MainActor func protectedWatchPresenterIsDormantInStockTargetsAndOnlyEnteredFromNativeCallback() throws {
+    #expect(DJConnectWatchMomentEnrollment.currentAvailability != .needsProtectedCoreOwner)
+    let root = URL(fileURLWithPath:#filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    func source(_ name: String) throws -> String {
+        try String(contentsOf:root.appendingPathComponent(name),encoding:.utf8)
+    }
+    let watch = try source("Apps/DJConnectWatch/DJConnectWatchModel.swift")
+    let core = try source("Sources/DJConnectCore/DJConnectWatchMomentProtectedCore.swift")
+    let plist = try source("Apps/DJConnectWatch/Info.plist")
+    let entitlements = try source("Apps/DJConnectWatch/DJConnectWatch.entitlements")
+    #expect(!plist.contains("DJConnectProtectedWatchMomentsFirstKey"))
+    #expect(!plist.contains("DJConnectProtectedWatchMomentsAppAttestEnvironment"))
+    #expect(!entitlements.contains("appattest-environment"))
+    #expect(watch.components(separatedBy:"presentProtectedWatchMomentIfCurrent(binding:").count == 3)
+    #expect(watch.contains("signedWatchMomentNativeAPNs = (binding, deviceToken)"))
+    #expect(watch.contains("currentConfirmedConsent:binding.receipt"))
+    #expect(watch.contains("self.currentSignedWatchMomentReceipt == binding.receipt"))
+    #expect(watch.contains("protectedWatchMomentAttempted.insert(attempt).inserted"))
+    #expect(watch.contains("self.foregroundSessionAuthorizationEpoch == binding.epoch"))
+    #expect(core.contains("private static func enrollViaPairedCore"))
+    #expect(core.contains("readback == observedReceipt"))
+    let localCheck = try #require(core.range(of:"readback == observedReceipt"))
+    let privateScopeRead = try #require(core.range(of:"PreKeyScope.read"))
+    let firstKey = try #require(core.range(of:"return try await enroll(scope:"))
+    #expect(localCheck.lowerBound < privateScopeRead.lowerBound && privateScopeRead.lowerBound < firstKey.lowerBound)
 }

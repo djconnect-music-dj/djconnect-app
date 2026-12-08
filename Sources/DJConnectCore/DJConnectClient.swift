@@ -983,7 +983,8 @@ public final class DJConnectClient: Sendable {
 
     /// Fixed paired Watch request; kept pure so method, path and minimal
     /// authorization headers can be verified without a real Watch or network.
-    func watchMomentPreKeyScopeRequest(nonce: String, token: String) throws -> URLRequest {
+    func watchMomentPreKeyScopeRequest(nonce: String, token: String,
+                                      consent: DJConnectWatchMomentEnrollment.ConfirmedConsent) throws -> URLRequest {
         guard identity.clientType == .watchos, DJConnectHybridTransport.trustedOrigin(baseURL),
               token == (try? loadedToken()) else { throw DJConnectWatchMomentEnrollment.Failure.closed }
         var request = makeAuthenticatedRequest(
@@ -998,18 +999,19 @@ public final class DJConnectClient: Sendable {
         request.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
         request.setValue("application/json",forHTTPHeaderField:"Content-Type")
         request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
-        request.httpBody = try DJConnectWatchMomentEnrollment.PreKeyScope.request(nonce:nonce)
+        request.httpBody = try DJConnectWatchMomentEnrollment.PreKeyScope.request(nonce:nonce,consent:consent)
         return request
     }
 
     #if os(watchOS) && !targetEnvironment(simulator) && canImport(DeviceCheck)
     @MainActor func watchMomentPreKeyScopeExchange(nonce: String, pairing: String,
+        consent: DJConnectWatchMomentEnrollment.ConfirmedConsent,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
         guard isCurrent(), try watchMomentEnrollmentPairDigest() == pairing else {
             throw DJConnectWatchMomentEnrollment.Failure.closed
         }
         let token = try loadedToken()
-        let request = try watchMomentPreKeyScopeRequest(nonce:nonce,token:token)
+        let request = try watchMomentPreKeyScopeRequest(nonce:nonce,token:token,consent:consent)
         let current: @MainActor @Sendable () -> Bool = {
             isCurrent() && (try? self.loadedToken()) == token &&
                 (try? self.watchMomentEnrollmentPairDigest()) == pairing
