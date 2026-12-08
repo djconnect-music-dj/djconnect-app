@@ -4,6 +4,13 @@ All notable changes to DJConnect App are documented here.
 
 ## Unreleased
 
+- Diagnose Ask DJ replies, Moments, WidgetKit, Live Activities and Watch Smart Stack independently,
+  without treating registration or provider acceptance as delivery.
+- Use the signed APNs environment for each host and extension. Reconcile native alerts against the
+  current Home Assistant installation, not merely its address.
+- Keep optional remote Live Activity updates limited to a neutral freshness indicator on an existing activity.
+
+
 - Restore Apple push evidence from the existing iPhone or iPad pairing after an app update.
 
 - Recover Apple push enrollment automatically when the relay confirms an expired attempt never registered.

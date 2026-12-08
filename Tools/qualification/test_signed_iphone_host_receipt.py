@@ -65,6 +65,72 @@ class SignedHostDistributionTests(unittest.TestCase):
             entitlements or self.entitlements, "4" * 64, "6" * 64,
         )
 
+    def test_neutral_activity_scope_is_only_derived_from_exact_signed_host_metadata(self):
+        key = "DJConnectOrdinaryActivityKitUpdateScope"
+        scope = "neutral_existing_activity_v1"
+        legacy = self.build()
+        self.assertNotIn("activitykit_update_scope", legacy["payload"])
+        scoped = self.build(info={**self.info, key: scope})
+        self.assertEqual(scoped["payload"]["activitykit_update_scope"], scope)
+        self.assertNotEqual(scoped["signed_environment_receipt_sha256"],
+                            legacy["signed_environment_receipt_sha256"])
+        injected = self.build(metadata={**self.metadata, "activitykit_update_scope": scope})
+        self.assertNotIn("activitykit_update_scope", injected["payload"])
+        for invalid in ("neutral_existing_activity", "rich", None, True, [], {"scope": scope}):
+            with self.subTest(invalid=invalid), self.assertRaises((ValueError, RuntimeError)):
+                self.build(info={**self.info, key: invalid})
+
+    def test_mac_alert_receipt_binds_host_rights_artifact_and_protected_run(self):
+        evidence = {
+            "schema_version": 1,
+            "platform": "MacOSX",
+            "apns_environment": "sandbox",
+            "host": {"bundle_id": macos_widget.MAC_APP, "build": "40587", "executable_sha256": "a" * 64},
+            "widget": {"bundle_id": macos_widget.MAC_WIDGET, "build": "40587", "executable_sha256": "b" * 64},
+        }
+        metadata = {
+            **self.metadata, "manifest_id": METADATA["manifest_id"], "unsigned_artifact_id": "4242",
+            "unsigned_artifact_sha256": "d" * 64,
+        }
+        signed = {
+            "com.apple.application-identifier": f"{distribution.TEAM_ID}.{macos_widget.MAC_APP}",
+            "com.apple.developer.team-identifier": distribution.TEAM_ID,
+            "com.apple.developer.aps-environment": "development",
+            macos_widget.APP_ATTEST: "development",
+            macos_widget.MAC_APP_ATTEST_OPT_IN: ["CDhash"],
+        }
+        output = macos_widget.build_alert_receipt(evidence, metadata, "c" * 64, signed)
+        self.assertEqual(set(output), {"source", "payload", "signed_environment_receipt_sha256"})
+        self.assertEqual(output["source"], {
+            "repository": metadata["repository"], "run_id": metadata["run_id"],
+            "run_attempt": metadata["run_attempt"], "relay_source_sha": metadata["relay_source_sha"],
+            "manifest_id": metadata["manifest_id"], "unsigned_artifact_id": "4242",
+            "unsigned_artifact_sha256": "d" * 64,
+        })
+        self.assertEqual(output["payload"], {
+            "kind": "ordinary_mac_alert_signed_distribution_v1", "schema_version": 1,
+            "candidate_sha": metadata["candidate_sha"], "signed_artifact_sha256": "c" * 64,
+            "signed_executable_sha256": "a" * 64, "signed_bundle_id": macos_widget.MAC_APP,
+            "signed_team_id": distribution.TEAM_ID, "signed_bundle_build": "40587",
+            "distribution": "development", "apns_environment": "sandbox",
+            "aps_environment_entitlement": "development", "app_attest_environment_entitlement": "development",
+            "mac_app_attest_opt_in": "CDhash",
+        })
+        self.assertEqual(output["signed_environment_receipt_sha256"],
+                         hashlib.sha256(receipt.canonical(output["payload"])).hexdigest())
+        self.assertIsNone(macos_widget.build_alert_receipt(
+            evidence, metadata, "c" * 64, {key: value for key, value in signed.items() if key != macos_widget.APP_ATTEST}))
+        for invalid in (
+            {macos_widget.APP_ATTEST: "production"},
+            {macos_widget.MAC_APP_ATTEST_OPT_IN: []},
+            {"com.apple.developer.aps-environment": "production"},
+            {"com.apple.application-identifier": "OTHER." + macos_widget.MAC_WIDGET},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises((ValueError, RuntimeError)):
+                macos_widget.build_alert_receipt(evidence, metadata, "c" * 64, {**signed, **invalid})
+        with self.assertRaises((ValueError, RuntimeError)):
+            macos_widget.build_alert_receipt(evidence, {**metadata, "unsigned_artifact_id": "0"}, "c" * 64, signed)
+
     def test_testflight_future_build_has_exact_redacted_evidence(self):
         document = self.build()
         payload = document["payload"]
@@ -209,6 +275,20 @@ class SignedHostDistributionTests(unittest.TestCase):
 
 
 class SignedIPhoneHostReceiptTests(unittest.TestCase):
+    def test_exact_40587_manifest_can_collect_the_approved_ipad_mini_host_receipt(self):
+        metadata = {**METADATA, "manifest_id": "release-apple-internal-4.1.19-40587-push-devices"}
+        info = {**INFO, "CFBundleShortVersionString": "4.1.19", "CFBundleVersion": "40587",
+                "UIDeviceFamily": [1, 2], "NSSupportsLiveActivities": True}
+        pins = ("4" * 64, "5" * 64, "6" * 64)
+        self.assertEqual(receipt.build_receipt(metadata, info, ENTITLEMENTS, *pins,
+                                               target_device="ipad-mini")["payload"]["target_device"], "ipad-mini")
+        for changed in ({**info, "UIDeviceFamily": [1]}, {**info, "CFBundleVersion": "40586"}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                receipt.build_receipt(metadata, changed, ENTITLEMENTS, *pins, target_device="ipad-mini")
+        with self.assertRaises(ValueError):
+            receipt.build_receipt({**metadata, "manifest_id": metadata["manifest_id"] + "-unknown"},
+                                  info, ENTITLEMENTS, *pins, target_device="ipad-mini")
+
     def test_exact_projection_and_stable_canonical_checksum(self):
         first = receipt.build_receipt(
             METADATA, INFO, ENTITLEMENTS, "4" * 64, "5" * 64, "6" * 64

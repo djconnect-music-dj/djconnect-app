@@ -113,11 +113,7 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
         #else
         let raw = DJConnectPushEnvironment.internalSigningEnvironment
         #endif
-        switch raw {
-        case "development": return .sandbox
-        case "production": return .production
-        default: return nil
-        }
+        return DJConnectPushEnvironment(signedAppleEnvironment: raw)
     }
 
     private static var query: [String: Any] {

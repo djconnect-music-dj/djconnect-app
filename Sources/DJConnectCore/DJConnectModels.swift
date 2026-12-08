@@ -3,7 +3,7 @@ import CoreFoundation
 
 public enum DJConnectApplicationVersion {
     /// Public app version declared by the Apple project. The protocol is versioned independently.
-    public static let publicReleaseIdentity = "4.1.18"
+    public static let publicReleaseIdentity = "4.1.19"
 
     public static var releaseVersion: String {
         bundleValue(for: "CFBundleShortVersionString")
@@ -138,6 +138,103 @@ public struct DJConnectWatchProxyVoicePayload: Codable, Sendable {
     }
 }
 
+/// Five product channels, independent of OS delivery topics and token types.
+public enum DJConnectPushChannel: String, Codable, CaseIterable, Identifiable, Sendable {
+    case askDJ = "ask_dj"
+    case moments
+    case widgetKit = "widgetkit"
+    case liveActivity = "live_activity"
+    case watchSmartStack = "watch_smart_stack"
+
+    public var id: String { rawValue }
+    public var labelKey: String { "ui.push.channel." + rawValue }
+
+    public func isSupported(on client: DJConnectClientType) -> Bool {
+        switch (self, client) {
+        case (.askDJ, .ios), (.askDJ, .macos), (.askDJ, .watchos),
+             (.moments, .ios), (.moments, .macos), (.moments, .watchos),
+             (.widgetKit, .ios), (.widgetKit, .macos),
+             (.liveActivity, .ios), (.watchSmartStack, .watchos):
+            return true
+        default: return false
+        }
+    }
+}
+
+/// A device diagnostic, not permission to register or evidence of APNs
+/// acceptance, notification presentation, or a displayed timeline.
+public struct DJConnectPushChannelReadiness: Equatable, Sendable {
+    public enum State: String, Sendable {
+        case unsupported, pairNotCurrent = "pair_not_current", consentOff = "consent_off"
+        case permission, signing, route, placement, session, activity, token
+        case awaitingConfirmation = "awaiting_confirmation"
+        case readyToVerify = "ready_to_verify"
+
+        public var labelKey: String { "ui.push.readiness." + rawValue }
+    }
+
+    public static func evaluate(channel: DJConnectPushChannel, client: DJConnectClientType,
+                                paired: Bool, optedIn: Bool, blockers: [State?],
+                                locallyConfirmed: Bool, core: DJConnectPushChannelStatus? = nil) -> State {
+        guard channel.isSupported(on: client) else { return .unsupported }
+        guard paired else { return .pairNotCurrent }
+        guard optedIn else { return .consentOff }
+        if let first = blockers.compactMap({ $0 }).first { return first }
+        if let remote = core?.channels.first(where: { $0.channel == channel && $0.isRecognized }) {
+            switch remote.state {
+            case .unsupported: return .unsupported
+            case .pairNotCurrent: return .pairNotCurrent
+            case .consentOff: return .consentOff
+            case .routeUnavailable: return .route
+            case .missingRole, .unknown: return .awaitingConfirmation
+            case .eligible: break // Cannot upgrade missing local native evidence.
+            }
+        }
+        return locallyConfirmed ? .readyToVerify : .awaitingConfirmation
+    }
+}
+
+/// Read-only comparison DATA from the currently paired Core. Absence, excess
+/// bytes, schema drift and unknown reason strings cannot start a side effect.
+public struct DJConnectPushChannelStatus: Equatable, Codable, Sendable {
+    public enum State: String, Codable, Sendable {
+        case unsupported, consentOff = "consent_off", pairNotCurrent = "pair_not_current"
+        case missingRole = "missing_role", routeUnavailable = "route_unavailable", unknown, eligible
+    }
+
+    public struct Row: Equatable, Codable, Sendable {
+        public let channel: DJConnectPushChannel
+        public let state: State
+        public let firstMissingEvidence: String?
+        var isRecognized: Bool {
+            if state == .eligible { return firstMissingEvidence == nil }
+            return ["native_platform", "alert_consent_receipt", "widget_consent", "widget_registration",
+                    "live_activity_consent", "live_activity_target", "watch_widget_grant",
+                    "provider_or_device_evidence"].contains(firstMissingEvidence ?? "")
+        }
+        enum CodingKeys: String, CodingKey {
+            case channel, state
+            case firstMissingEvidence = "first_missing_evidence"
+        }
+    }
+
+    public let contractVersion: Int
+    public let channels: [Row]
+    enum CodingKeys: String, CodingKey {
+        case contractVersion = "contract_version"
+        case channels
+    }
+
+    var isValid: Bool {
+        contractVersion == 1 && channels.map(\.channel) == DJConnectPushChannel.allCases &&
+        channels.allSatisfy { row in
+            if row.state == .eligible { return row.firstMissingEvidence == nil }
+            guard let reason = row.firstMissingEvidence, !reason.isEmpty, reason.utf8.count <= 64 else { return false }
+            return reason.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 95 }
+        }
+    }
+}
+
 public enum DJConnectPushEnvironment: String, Codable, Sendable {
     /// Internal distribution records the validated entitlement before sealing the bundle.
     public static var internalSigningEnvironment: String? {
@@ -146,6 +243,24 @@ public enum DJConnectPushEnvironment: String, Codable, Sendable {
 
     case sandbox
     case production
+
+    /// A signed Apple entitlement or its sealed bundle copy has exactly two
+    /// valid spellings. Wire aliases and build configurations are not evidence.
+    public init?(signedAppleEnvironment: String?) {
+        switch signedAppleEnvironment {
+        case "development": self = .sandbox
+        case "production": self = .production
+        default: return nil
+        }
+    }
+
+    /// WidgetKit bindings must match the host and the expected extension.
+    /// Two missing/invalid values do not count as a match.
+    public static func matchingSignedAppleEnvironment(host: String?, extensionValue: String?) -> Self? {
+        guard let host = Self(signedAppleEnvironment: host),
+              Self(signedAppleEnvironment: extensionValue) == host else { return nil }
+        return host
+    }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -171,6 +286,24 @@ public enum DJConnectPushEnvironment: String, Codable, Sendable {
     public func isCompatible(with responseEnvironment: DJConnectPushEnvironment?) -> Bool {
         guard let responseEnvironment else { return true }
         return self == responseEnvironment
+    }
+}
+
+/// The OS callback can precede construction of the SwiftUI model. Retain one
+/// latest result in memory; no notification content or disk state is involved.
+@MainActor
+public struct DJConnectAPNsStartupRegistration {
+    public enum Result { case token(Data), failure(Error) }
+    private var latest: Result?
+    public init() {}
+    public mutating func received(_ token: Data) {
+        guard !token.isEmpty else { return }
+        latest = .token(token)
+    }
+    public mutating func failed(_ error: Error) { latest = .failure(error) }
+    public mutating func take() -> Result? {
+        defer { latest = nil }
+        return latest
     }
 }
 

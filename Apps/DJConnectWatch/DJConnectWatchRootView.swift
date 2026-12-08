@@ -1823,6 +1823,18 @@ private struct DJConnectWatchAboutView: View {
                         }
                     }
 
+                    if !model.isDemoMode {
+                        DJConnectWatchSettingsSection(title: watchLocalizedKey(model.language, "ui.push.notifications")) {
+                            ForEach(DJConnectPushChannel.allCases) { channel in
+                                aboutRow(watchLocalizedKey(model.language, channel.labelKey),
+                                         watchLocalizedKey(model.language, model.pushChannelReadiness(channel).labelKey))
+                                    .accessibilityIdentifier("push-readiness-" + channel.rawValue)
+                            }
+                            Text(watchLocalizedKey(model.language, "ui.push.readiness.not_delivery_proof"))
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+
                     DJConnectWatchSettingsSection(title: watchLocalizedKey(model.language, "ui.notices")) {
                         aboutRow("Copyright", "2026 Peter van Tol")
                         Link(destination: URL(string: "https://github.com/djconnect-music-dj/djconnect")!) {
@@ -1841,6 +1853,7 @@ private struct DJConnectWatchAboutView: View {
             }
         }
         .navigationTitle(watchLocalizedKey(model.language, "watch.about"))
+        .task { await model.refreshPushChannelReadback() }
     }
 
     private var demoConnectionRows: some View {

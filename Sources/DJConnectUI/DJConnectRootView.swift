@@ -18644,6 +18644,16 @@ struct SettingsView: View {
                         nativePushConsentToggle(.widget, title: "ui.surface.push.widget")
                         #if os(iOS)
                         nativePushConsentToggle(.liveActivityUpdate, title: "ui.surface.push.activity")
+                        if DJConnectOrdinaryLiveActivityUpdateScope.declaredByHost,
+                           model.nativePushAllowed(.liveActivityUpdate) {
+                            pushSettingsToggle(title: "ui.surface.push.activity_neutral_update", isOn: Binding(
+                                get: { model.neutralActivityUpdatesEnabled },
+                                set: { model.setNeutralActivityUpdatesEnabled($0) }
+                            ))
+                            .disabled(!model.canChooseNeutralActivityUpdates)
+                            .accessibilityIdentifier("settings-neutral-activity-updates")
+                            .djCompactSettingsListRow()
+                        }
                         #endif
                     }
                     PermissionStatusRow(
@@ -20247,6 +20257,21 @@ private struct PushRegistrationDetailsView: View {
             Text(text("ui.push.notifications")).font(.headline)
             Text(text(model.pushNotificationStatus.titleKey)).font(.subheadline.bold())
             Text(text(model.pushNotificationStatus.explanationKey)).fixedSize(horizontal: false, vertical: true)
+            if !model.isDemoMode {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(DJConnectPushChannel.allCases) { channel in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(text(channel.labelKey)).font(.caption.bold())
+                            Text(text(model.pushChannelReadiness(channel).labelKey))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("push-readiness-" + channel.rawValue)
+                    }
+                    Text(text("ui.push.readiness.not_delivery_proof"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if let error = model.pushNotificationStatus.lastError,
                !error.isEmpty, error.count < 96,
                error.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) {
@@ -20266,6 +20291,7 @@ private struct PushRegistrationDetailsView: View {
         }
         .padding(20).frame(idealWidth: 360, maxWidth: 420)
         .accessibilityIdentifier("push-registration-details")
+        .task { await model.refreshPushChannelReadback() }
     }
 }
 

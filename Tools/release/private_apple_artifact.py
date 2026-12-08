@@ -14,6 +14,7 @@ APPROVED_STATES = {
     "APPROVED_PARTIAL_DEPLOYMENT_OPERATIONAL",
 }
 WATCH_REQUIREMENTS = {"macbook": "disabled", "macmini": "disabled", "iphone": "required", "ipad": None, "ipad-mini": None}
+PUSH_40587_MANIFEST = "release-apple-internal-4.1.19-40587-push-devices"
 
 
 def verify_binding(manifest, *, manifest_id, source_sha, source_repository, device, repository_id, asset_id,
@@ -29,6 +30,15 @@ def verify_binding(manifest, *, manifest_id, source_sha, source_repository, devi
                        and entry.get("source_sha") == source_sha
                        for entry in manifest.get("repositories", []))):
         raise ValueError("Apple source SHA does not match")
+    if manifest_id == PUSH_40587_MANIFEST:
+        apple_sources = [
+            entry for entry in manifest.get("repositories", [])
+            if entry.get("repository") in {"pcvantol/djconnect-app", "djconnect-music-dj/djconnect-app"}
+        ]
+        if (source_repository != "djconnect-music-dj/djconnect-app" or len(apple_sources) != 1
+                or apple_sources[0].get("version") != "4.1.19"
+                or str(apple_sources[0].get("build_number")) != "40587"):
+            raise ValueError("Expected the unique approved 4.1.19/40587 Apple source")
     if type(repository_id) is not int or repository_id <= 0:
         raise ValueError("Expected a configured private repository ID")
 
@@ -40,6 +50,10 @@ def verify_binding(manifest, *, manifest_id, source_sha, source_repository, devi
     constraints = manifest.get("deployment_constraints", {})
     if not isinstance(constraints, dict):
         raise ValueError("Invalid Apple operation scope")
+    if manifest_id == PUSH_40587_MANIFEST and operation == "deploy":
+        dispatch_targets = constraints.get("dispatch_now")
+        if not isinstance(dispatch_targets, list) or device not in dispatch_targets:
+            raise ValueError("Manifest does not approve dispatch for the requested 40587 device")
     if operation == "signed_host_receipt_only":
         if constraints.get("signing_receipt_only") != [device]:
             raise ValueError("Manifest does not approve signing evidence for the requested device")

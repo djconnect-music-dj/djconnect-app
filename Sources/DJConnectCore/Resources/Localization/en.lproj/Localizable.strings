@@ -1159,7 +1159,7 @@
 "ui.push.registration_confirmed_detail" = "This device is registered for push notifications.";
 "ui.push.registration_pending_detail" = "Push registration has not been confirmed for this device.";
 "ui.push.configuration_detail" = "Push cannot be registered because the trusted registration service or bootstrap proof is missing. DJConnect configuration needs repair; pairing again is not a general solution.";
-"ui.push.environment_detail" = "The app and server push environments do not match. The app configuration needs repair.";
+"ui.push.environment_detail" = "The app's push environment could not be verified or does not match the server. Check the app configuration.";
 "ui.push.apns_detail" = "Registration with Apple failed. Check notification settings. If the problem persists, the app configuration needs review.";
 "ui.push.transport_detail" = "The registration service is unreachable. Retry when the connection is restored.";
 "ui.push.permission_detail" = "Notification permission has not been confirmed. Check settings for this app.";
@@ -1991,3 +1991,28 @@
 "ui.ai_costs.channel.music_canvas" = "Music Canvas";
 "ui.ai_costs.channel.dj_session" = "DJ session contributions";
 "ui.ai_costs.channel.other" = "Other AI features";
+
+"ui.push.channel.ask_dj" = "Ask DJ replies";
+"ui.push.channel.moments" = "Moments";
+"ui.push.channel.widgetkit" = "WidgetKit";
+"ui.push.channel.live_activity" = "Live Activities";
+"ui.push.channel.watch_smart_stack" = "Watch Smart Stack";
+"ui.push.readiness.unsupported" = "Not supported on this device";
+"ui.push.readiness.pair_not_current" = "Pair this device with Home Assistant";
+"ui.push.readiness.consent_off" = "Not enabled";
+"ui.push.readiness.permission" = "Check Apple permission";
+"ui.push.readiness.signing" = "Check app signing";
+"ui.push.readiness.route" = "Check the paired Home Assistant route";
+"ui.push.readiness.placement" = "Add the DJConnect widget";
+"ui.push.readiness.session" = "Start a DJ session";
+"ui.push.readiness.activity" = "Start the Live Activity";
+"ui.push.readiness.token" = "Waiting for an Apple token";
+"ui.push.readiness.awaiting_confirmation" = "Waiting for registration confirmation";
+"ui.push.readiness.ready_to_verify" = "Ready for a device test";
+"ui.push.readiness.not_delivery_proof" = "This status does not show whether anything was delivered or displayed.";
+
+"ui.surface.push.activity_neutral_update" = "Status updates for an existing Live Activity";
+
+"ui.surface.push.activity_neutral_update.detail" = "Choose before starting a DJ session. Remote updates show status only and never start an activity. Turn off Live Activities to revoke these updates during a session.";
+
+"ui.surface.push.activity_status_updated" = "Status updated";

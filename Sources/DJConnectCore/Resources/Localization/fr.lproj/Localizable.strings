@@ -1159,7 +1159,7 @@
 "ui.push.registration_confirmed_detail" = "Cet appareil est enregistré pour les notifications push.";
 "ui.push.registration_pending_detail" = "L’enregistrement push de cet appareil n’est pas encore confirmé.";
 "ui.push.configuration_detail" = "Le service d’enregistrement de confiance ou la preuve d’amorçage manque. La configuration DJConnect doit être corrigée ; refaire l’association n’est pas une solution générale.";
-"ui.push.environment_detail" = "Les environnements push de l’app et du serveur ne correspondent pas. La configuration de l’app doit être corrigée.";
+"ui.push.environment_detail" = "L’environnement push de l’app n’a pas pu être vérifié ou ne correspond pas au serveur. Vérifiez la configuration de l’app.";
 "ui.push.apns_detail" = "L’enregistrement auprès d’Apple a échoué. Vérifiez les réglages de notification. Si le problème persiste, la configuration de l’app doit être vérifiée.";
 "ui.push.transport_detail" = "Le service d’enregistrement est inaccessible. Réessayez une fois la connexion rétablie.";
 "ui.push.permission_detail" = "L’autorisation des notifications n’est pas confirmée. Vérifiez les réglages de cette app.";
@@ -1991,3 +1991,28 @@
 "ui.ai_costs.channel.music_canvas" = "Music Canvas";
 "ui.ai_costs.channel.dj_session" = "Contributions à la session DJ";
 "ui.ai_costs.channel.other" = "Autres fonctions d’IA";
+
+"ui.push.channel.ask_dj" = "Réponses Ask DJ";
+"ui.push.channel.moments" = "Moments";
+"ui.push.channel.widgetkit" = "WidgetKit";
+"ui.push.channel.live_activity" = "Activités en direct";
+"ui.push.channel.watch_smart_stack" = "Pile intelligente de l’Apple Watch";
+"ui.push.readiness.unsupported" = "Non pris en charge sur cet appareil";
+"ui.push.readiness.pair_not_current" = "Associez cet appareil à Home Assistant";
+"ui.push.readiness.consent_off" = "Non activé";
+"ui.push.readiness.permission" = "Vérifiez l’autorisation Apple";
+"ui.push.readiness.signing" = "Vérifiez la signature de l’app";
+"ui.push.readiness.route" = "Vérifiez la connexion à Home Assistant";
+"ui.push.readiness.placement" = "Ajoutez le widget DJConnect";
+"ui.push.readiness.session" = "Lancez une session DJ";
+"ui.push.readiness.activity" = "Lancez l’activité en direct";
+"ui.push.readiness.token" = "En attente d’un jeton Apple";
+"ui.push.readiness.awaiting_confirmation" = "En attente de confirmation d’enregistrement";
+"ui.push.readiness.ready_to_verify" = "Prêt pour un test sur l’appareil";
+"ui.push.readiness.not_delivery_proof" = "Cet état n’indique pas si un élément a été reçu ou affiché.";
+
+"ui.surface.push.activity_neutral_update" = "Mises à jour d’une activité en direct existante";
+
+"ui.surface.push.activity_neutral_update.detail" = "Choisissez avant de lancer une session DJ. Les mises à jour affichent uniquement l’état et ne démarrent aucune activité. Désactivez les activités en direct pour les révoquer pendant une session.";
+
+"ui.surface.push.activity_status_updated" = "État mis à jour";

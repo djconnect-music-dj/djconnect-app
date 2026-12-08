@@ -468,6 +468,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var watchWidgetScope: WatchWidgetScope?
     private var watchWidgetGrant: String?
     private var watchWidgetEpoch = UUID()
+    private var watchWidgetPlacement: (pairing: String, placed: Bool)?
+    private var watchAlertPermission: (pairing: String, authorized: Bool)?
+    private var pushChannelCoreObservation: (pairing: String, origin: String,
+        expiresAt: ContinuousClock.Instant, status: DJConnectPushChannelStatus)?
     private var watchWidgetRefreshing = false
     private var watchWidgetEnrollmentTask: Task<Void, Never>?
     private let watchWidgetOnlinePushOwner = DJConnectSurfacePushTaskOwner(role: .widget)
@@ -649,13 +653,18 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             guard !isDemoMode, watchVisiblePushScope == scope,
                   watchNotificationPreferenceRequest == preference,
                   !watchNotificationCategories.isEmpty else { return }
+            guard let environment = Self.pushEnvironment else {
+                recordPushRegistrationFailure("apns_signing_environment_unverified")
+                return
+            }
             let center = UNUserNotificationCenter.current()
-            logPush("init platform=\(identity.platform.rawValue) client_type=\(identity.clientType.rawValue) bundle_id=\(Bundle.main.bundleIdentifier ?? "<missing>") app_version=\(identity.appVersion ?? "<missing>") app_build=\(DJConnectApplicationVersion.buildVersion) protocol_version=\(identity.protocolVersion ?? identity.firmware) env=\(Self.pushEnvironment.rawValue)")
+            logPush("init platform=\(identity.platform.rawValue) client_type=\(identity.clientType.rawValue) bundle_id=\(Bundle.main.bundleIdentifier ?? "<missing>") app_version=\(identity.appVersion ?? "<missing>") app_build=\(DJConnectApplicationVersion.buildVersion) protocol_version=\(identity.protocolVersion ?? identity.firmware) env=\(environment.rawValue)")
             let authorized = await requestRemoteNotificationAuthorizationIfNeeded(
                 center: center, allowSystemPrompt: allowSystemPrompt
             )
             guard !isDemoMode, watchVisiblePushScope == scope,
                   watchNotificationPreferenceRequest == preference, !watchNotificationCategories.isEmpty else { return }
+            watchAlertPermission = (scope, authorized)
             guard authorized else {
                 logPush("remote notification registration not started permission_granted=false", level: .warning)
                 return
@@ -677,11 +686,12 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         }
         currentAPNsPushToken = token
         UserDefaults.standard.removeObject(forKey: legacyPushTokenKey)
-        logPush("received APNs token bytes=\(deviceToken.count) hex_length=\(token.count) token=\(Self.redactedPushToken(token))", level: .info)
+        logPush("received APNs token bytes=\(deviceToken.count) hex_length=\(token.count) push_token_present=true", level: .info)
         registerStoredPushTokenIfPossible()
     }
 
     func handleRemoteNotificationRegistrationError(_ error: Error) {
+        recordPushRegistrationFailure("apns_registration_failed")
         logPush("system remote notification registration failed error=\(error.localizedDescription)", level: .warning)
     }
 
@@ -1239,8 +1249,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         let kinds = Set(["DJConnectComplication", "DJConnectNowPlayingComplication", "DJConnectQueueComplication",
             "DJConnectPlaylistsComplication", "DJConnectTrackInsightComplication", "DJConnectAskDJComplication"])
         let configurations = try await WidgetCenter.shared.currentConfigurations()
-        guard valid() else { return false }
-        guard configurations.contains(where: { kinds.contains($0.kind) && $0.family == .accessoryRectangular }) else {
+        guard valid(), let pairing = companionPairingIntent?.identifier else { return false }
+        let placed = configurations.contains(where: { kinds.contains($0.kind) && $0.family == .accessoryRectangular })
+        watchWidgetPlacement = (pairing, placed)
+        guard placed else {
             let previousGrant = watchWidgetGrant
             clearOwnWatchWidget()
             if let previousGrant {
@@ -1293,24 +1305,22 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         }
     }
 
-    // WidgetCenter can have a token before the extension callback runs. The
-    // framework object stays outside the model actor; only its bytes cross.
-    nonisolated private static func currentOwnWatchWidgetPushToken() async throws -> DJConnectWatchWidgetPushToken? {
+    nonisolated private static func verifiedWatchWidgetPushEnvironment() -> DJConnectPushEnvironment? {
         guard !DJConnectLocalization.isQualificationProcess,
               Bundle.main.bundleIdentifier == "dev.djconnect.ios.watch",
               let plugins = Bundle.main.builtInPlugInsURL,
               let embedded = try? FileManager.default.contentsOfDirectory(at: plugins,
                   includingPropertiesForKeys: nil, options: .skipsHiddenFiles),
               let widget = embedded.lazy.filter({ $0.pathExtension == "appex" }).compactMap({ Bundle(url: $0) })
-                  .first(where: { $0.bundleIdentifier == DJConnectWatchWidgetPushToken.extensionBundleID }),
-              let signedValue = widget.object(forInfoDictionaryKey: "DJConnectInternalAPNSEnvironment") as? String,
-              signedValue == DJConnectPushEnvironment.internalSigningEnvironment else { return nil }
-        let environment: DJConnectPushEnvironment
-        switch signedValue {
-        case "development": environment = .sandbox
-        case "production": environment = .production
-        default: return nil
-        }
+                  .first(where: { $0.bundleIdentifier == DJConnectWatchWidgetPushToken.extensionBundleID }) else { return nil }
+        return DJConnectPushEnvironment.matchingSignedAppleEnvironment(
+            host: DJConnectPushEnvironment.internalSigningEnvironment,
+            extensionValue: widget.object(forInfoDictionaryKey: "DJConnectInternalAPNSEnvironment") as? String)
+    }
+
+    // WidgetCenter can have a token before the extension callback runs. The
+    // framework object stays outside the model actor; only its bytes cross.
+    nonisolated private static func currentOwnWatchWidgetPushToken(environment: DJConnectPushEnvironment) async throws -> DJConnectWatchWidgetPushToken? {
         guard let bytes = await WidgetCenter.shared.currentPushInfo?.token else { return nil }
         let configured = try await WidgetCenter.shared.currentConfigurations()
         guard configured.contains(where: {
@@ -1326,10 +1336,11 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
               let pairing = companionPairingIntent?.identifier,
               nativePushOriginPairing == pairing,
               let baseURL = URL(string: nativePushOrigin),
-              DJConnectHybridTransport.trustedOrigin(baseURL), valid() else { return }
+              DJConnectHybridTransport.trustedOrigin(baseURL), valid(),
+              let environment = Self.verifiedWatchWidgetPushEnvironment() else { return }
         let observed: DJConnectWatchWidgetPushToken?
         if DJConnectWatchWidgetPushToken.load(from: defaults) == nil {
-            observed = try? await Self.currentOwnWatchWidgetPushToken()
+            observed = try? await Self.currentOwnWatchWidgetPushToken(environment: environment)
         } else {
             observed = nil
         }
@@ -1337,10 +1348,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
               valid(), companionPairingIntent?.identifier == pairing,
               nativePushOriginPairing == pairing, nativePushOrigin == baseURL.absoluteString else { return }
         let callback = DJConnectWatchWidgetPushToken.load(from: defaults)
-        // A ready extension callback wins if it arrived while reading
-        // WidgetCenter. The host observation never overwrites its cache.
-        guard let token = callback ?? observed,
-              let environment = token.signedEnvironment else { return }
+        // The callback may arrive while reading WidgetCenter, but it does not
+        // override the signed environment of the actual embedded extension.
+        guard let token = callback ?? observed, token.signedEnvironment == environment else { return }
         let epoch = watchWidgetEpoch
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self, !Task.isCancelled, self.canChooseWatchWidgetDisplay,
@@ -3030,6 +3040,59 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
               pairing.deviceID == identity.deviceID, let bearer = try? tokenStore.loadToken(),
               !bearer.isEmpty else { return nil }
         return Self.pushTokenHash("\(pairing.identifier)|\(bearer)")
+    }
+
+    func refreshPushChannelReadback() async {
+        pushChannelCoreObservation = nil
+        guard isAppForeground, !isDemoMode, let scope = watchVisiblePushScope,
+              let pairing = companionPairingIntent?.identifier, nativePushOriginPairing == pairing,
+              let route = URL(string: nativePushOrigin), DJConnectHybridTransport.trustedOrigin(route) else { return }
+        let origin = nativePushOrigin
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && self.isAppForeground && !self.isDemoMode && self.watchVisiblePushScope == scope &&
+                self.companionPairingIntent?.identifier == pairing && self.nativePushOriginPairing == pairing &&
+                self.nativePushOrigin == origin
+        }
+        let client = DJConnectClient(baseURL: route, identity: identity, tokenStore: tokenStore)
+        guard let status = await client.readPushChannelStatus(isCurrent: current), current() else { return }
+        pushChannelCoreObservation = (scope, origin, ContinuousClock.now.advanced(by: .seconds(30)), status)
+        objectWillChange.send()
+    }
+
+    func pushChannelReadiness(_ channel: DJConnectPushChannel) -> DJConnectPushChannelReadiness.State {
+        let scope = watchVisiblePushScope
+        let pairing = companionPairingIntent?.identifier
+        let remote: DJConnectPushChannelStatus? = {
+            guard let observation = pushChannelCoreObservation, observation.pairing == scope,
+                  observation.origin == nativePushOrigin, ContinuousClock.now < observation.expiresAt
+            else { return nil }
+            return observation.status
+        }()
+        let enabled: Bool
+        let blockers: [DJConnectPushChannelReadiness.State?]
+        let confirmed: Bool
+        switch channel {
+        case .askDJ, .moments:
+            enabled = channel == .askDJ ? watchAskDJNotificationsEnabled : watchMomentNotificationsEnabled
+            let permission = watchAlertPermission?.pairing == scope ? watchAlertPermission?.authorized : nil
+            blockers = [permission == false || watchNotificationSettingsRequired ? .permission : nil,
+                        Self.pushEnvironment != nil ? nil : .signing,
+                        currentAPNsPushToken != nil ? nil : .token]
+            confirmed = permission == true && pushNotificationStatus.state == .registered
+        case .watchSmartStack:
+            enabled = watchWidgetDisplayEnabled
+            blockers = [watchWidgetPlacement?.pairing == pairing && watchWidgetPlacement?.placed == false ? .placement : nil,
+                        Self.verifiedWatchWidgetPushEnvironment() != nil ? nil : .signing,
+                        foregroundSession.current()?.session != nil ? nil : .session,
+                        !nativePushOrigin.isEmpty && nativePushOriginPairing == pairing ? nil : .route]
+            confirmed = watchWidgetGrant != nil && watchWidgetOnlinePushOwner.phase == .registered
+        case .widgetKit, .liveActivity:
+            enabled = false; blockers = []; confirmed = false
+        }
+        return DJConnectPushChannelReadiness.evaluate(channel: channel, client: identity.clientType,
+            paired: scope != nil, optedIn: enabled, blockers: blockers,
+            locallyConfirmed: confirmed, core: remote)
     }
 
     private var watchNotificationCategories: [String] {
@@ -5459,7 +5522,6 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         }
         currentAPNsPushToken = token
         UserDefaults.standard.removeObject(forKey: legacyPushTokenKey)
-        let environment = Self.pushEnvironment
         let tokenHash = Self.pushTokenHash(token)
         let appBundleID = Bundle.main.bundleIdentifier ?? "dev.djconnect.ios.watch"
         let locale = currentRequestLocale
@@ -5471,6 +5533,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         }
         let choice = DJConnectWatchVisiblePushChoice.load(from: .standard, scope: scope)
         guard choice.allowsRegistration else { return }
+        guard let environment = Self.pushEnvironment else {
+            recordPushRegistrationFailure("apns_signing_environment_unverified")
+            return
+        }
         let registrationSignature = pushRegistrationSignature(
             scope: scope,
             pushToken: token,
@@ -5694,35 +5760,19 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         return DJConnectWatchPushNotificationStatus(state: .inactive, environment: environment, lastError: nil)
     }
 
-    private static var pushEnvironment: DJConnectPushEnvironment {
-        pushEnvironment(apsEnvironment: apsEnvironmentEntitlement)
+    private static var pushEnvironment: DJConnectPushEnvironment? {
+        DJConnectPushEnvironment(signedAppleEnvironment: DJConnectPushEnvironment.internalSigningEnvironment)
     }
 
-    static func pushEnvironment(apsEnvironment: String?) -> DJConnectPushEnvironment {
-        switch apsEnvironment?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "development", "sandbox":
-            return .sandbox
-        case "production":
-            return .production
-        default:
-            #if DEBUG
-            return .sandbox
-            #else
-            return .production
-            #endif
-        }
-    }
-
-    private static var apsEnvironmentEntitlement: String? {
-        DJConnectPushEnvironment.internalSigningEnvironment
+    private func recordPushRegistrationFailure(_ reason: String) {
+        UserDefaults.standard.set(false, forKey: pushRegisteredKey)
+        UserDefaults.standard.removeObject(forKey: registeredPushSignatureKey)
+        UserDefaults.standard.set(reason, forKey: lastPushErrorKey)
+        refreshPushNotificationStatus()
     }
 
     private func logPush(_ message: String, level: DJConnectWatchLogLevel = .debug) {
         appendDiagnosticLog("[DJConnectPush] \(message)", level: level)
-    }
-
-    private static func redactedPushToken(_ token: String) -> String {
-        DJConnectLogRedactor.redactSecret(token)
     }
 
     private static func pushTokenHash(_ token: String) -> String {

@@ -3540,10 +3540,40 @@ private final class ProfileConsentServer: @unchecked Sendable {
     #expect(json["bootstrap_proof"] as? String == "short-lived-proof")
 }
 
-@Test(.isolatedClientResources) func pushEnvironmentResolvesDevelopmentEntitlementToSandbox() {
-    #expect(DJConnectAppModel.pushEnvironment(apsEnvironment: "development") == .sandbox)
-    #expect(DJConnectAppModel.pushEnvironment(apsEnvironment: "sandbox") == .sandbox)
-    #expect(DJConnectAppModel.pushEnvironment(apsEnvironment: "production") == .production)
+@Test(.isolatedClientResources) func pushPreflightRequiresExactSignedAppleEnvironment() {
+    #expect(DJConnectPushEnvironment(signedAppleEnvironment: "development") == .sandbox)
+    #expect(DJConnectPushEnvironment(signedAppleEnvironment: "production") == .production)
+    for invalid: String? in [nil, "", "sandbox", "prod", "Development", " development ", "$(APNS)", "DEBUG"] {
+        #expect(DJConnectPushEnvironment(signedAppleEnvironment: invalid) == nil)
+        #expect(DJConnectPushEnvironment.matchingSignedAppleEnvironment(host: invalid, extensionValue: invalid) == nil)
+    }
+    #expect(DJConnectPushEnvironment.matchingSignedAppleEnvironment(host: "production", extensionValue: "development") == nil)
+    #expect(DJConnectPushEnvironment.matchingSignedAppleEnvironment(host: "development", extensionValue: "production") == nil)
+    for (signed, environment) in [("development", DJConnectPushEnvironment.sandbox), ("production", .production)] {
+        #expect(DJConnectPushEnvironment.matchingSignedAppleEnvironment(host: signed, extensionValue: signed) == environment)
+    }
+}
+
+@MainActor @Test(.isolatedClientResources) func pushStartupRegistrationDrainsOnlyTheLatestCallbackOnce() {
+    enum Failure: Error, Equatable { case first }
+    var buffer = DJConnectAPNsStartupRegistration()
+    buffer.received(Data([1]))
+    buffer.failed(Failure.first)
+    buffer.received(Data())
+    if case .failure(let error) = buffer.take() { #expect(error as? Failure == .first) }
+    else { Issue.record("The latest error was lost") }
+    #expect(buffer.take() == nil)
+    buffer.failed(Failure.first)
+    buffer.received(Data([2]))
+    if case .token(let bytes) = buffer.take() { #expect(bytes == Data([2])) }
+    else { Issue.record("The latest token was lost") }
+    #expect(buffer.take() == nil)
+}
+
+@MainActor
+private func receiveSandboxPushToken(_ token: Data, on model: DJConnectAppModel) {
+    model.useVisiblePushSigningEnvironmentForTests(.sandbox)
+    model.handleRemoteNotificationDeviceToken(token)
 }
 
 @Test(.isolatedClientResources) func watchOSPushRegisterRequestUsesCanonicalIdentityAndBootstrapProofWhenProvided() throws {
@@ -3935,7 +3965,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: "push-sandbox.local", session: session)
 
-    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x12]))
+    receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, 0x12]), on: model)
     for _ in 0..<100 where defaults.string(forKey: "DJConnectPushEnvironmentStatus") == nil {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -4004,7 +4034,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
         pairingSessionID: "pairing_session_abc"
     ), fallbackBaseURL: URL(string: "http://push-missing-bootstrap.local:8123")!)
 
-    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x34]))
+    receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, 0x34]), on: model)
     for _ in 0..<100 where defaults.bool(forKey: "DJConnectPushRegistered") == false {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -4097,7 +4127,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
     )
 
     #expect(await model.refreshNowPlaying())
-    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x35]))
+    receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, 0x35]), on: model)
     for _ in 0..<100 where defaults.bool(forKey: "DJConnectPushRegistered") == false {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -4135,7 +4165,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: "push-invalid-bootstrap.local", session: session)
 
-    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x34]))
+    receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, 0x34]), on: model)
     for _ in 0..<100 where defaults.string(forKey: "DJConnectLastPushError") == nil {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -4198,7 +4228,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
         trustedPairingIssuerBaseURL: URL(string: "http://push-invalid-bootstrap-second.local:8123")!
     )
 
-    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x67]))
+    receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, 0x67]), on: model)
     for _ in 0..<100 where recorder.requests.count < 3 {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -4252,7 +4282,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
         trustedPairingIssuerBaseURL: URL(string: "http://push-bootstrap-unavailable.local:8123")!
     )
 
-    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x68]))
+    receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, 0x68]), on: model)
     for _ in 0..<100 where recorder.requests.count < 2 {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -4312,7 +4342,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
             trustedPairingIssuerBaseURL: URL(string: "http://\(host):8123")!
         )
 
-        model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, UInt8(code.count)]))
+        receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, UInt8(code.count)]), on: model)
         for _ in 0..<100 where recorder.requests.count < 2 {
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -4365,7 +4395,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
         trustedPairingIssuerBaseURL: URL(string: "http://push-invalid-issuer-proof.local:8123")!
     )
 
-    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x69]))
+    receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, 0x69]), on: model)
     for _ in 0..<100 where recorder.requests.count < 2 {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -4418,7 +4448,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
         trustedPairingIssuerBaseURL: URL(string: "http://push-expired-issuer-proof.local:8123")!
     )
 
-    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x70]))
+    receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, 0x70]), on: model)
     for _ in 0..<100 where recorder.requests.count < 2 {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -4483,8 +4513,8 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
     )
     let token = Data([0xab, 0xcd, 0xef, 0x78])
 
-    model.handleRemoteNotificationDeviceToken(token)
-    model.handleRemoteNotificationDeviceToken(token)
+    receiveSandboxPushToken(token, on: model)
+    receiveSandboxPushToken(token, on: model)
     for _ in 0..<100 where defaults.bool(forKey: "DJConnectPushRegistered") == false {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -4515,7 +4545,7 @@ func watchPushRegisterPreservesOtherHTTPFailures(status: Int) async throws {
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: "push-production-mismatch.local", session: session)
 
-    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x56]))
+    receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, 0x56]), on: model)
     for _ in 0..<100 where defaults.string(forKey: "DJConnectLastPushError") == nil {
         try await Task.sleep(for: .milliseconds(100))
     }
@@ -13603,9 +13633,12 @@ func gamesKeepRoundSpritesAndMapTouchesIntoCenteredBoard(_ size: CGSize) {
     #expect(deployment.contains("StrictHostKeyChecking=yes"))
     #expect(deployment.contains("bash Tools/release/install_signed_macos_archive.sh"))
     #expect(deployment.contains(#"["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]"#))
-    #expect(deployment.contains(#""installed_hosts": ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook""#))
+    let selected40587 = #"[os.environ["TARGET_DEVICE"]] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.19-40587-push-devices""#
+    let historic40568 = #"else ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook""#
+    #expect(deployment.contains(#""installed_hosts": "# + selected40587 + " " + historic40568))
+    #expect(smoke.contains(#""smoked_hosts": "# + selected40587 + " " + historic40568))
+    #expect(smoke.contains(#".installed_hosts == [$device]"#))
     #expect(smoke.contains(#".installed_hosts == ["macbook"]"#))
-    #expect(smoke.contains(#""smoked_hosts": ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook""#))
     #expect(installer.contains("signed archive checksum mismatch"))
     #expect(installer.contains("unexpected deployment host"))
     #expect(installer.contains("codesign --verify --deep --strict"))
@@ -14154,7 +14187,7 @@ private extension String {
         (try httpResponse(for: request, statusCode: 200), Data(#"{"success":true,"push_supported":true,"push_environment":"sandbox"}"#.utf8))
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: "push-unconfirmed.local", session: session)
-    model.handleRemoteNotificationDeviceToken(Data([1, 2, 3, 4]))
+    receiveSandboxPushToken(Data([1, 2, 3, 4]), on: model)
     for _ in 0..<50 where defaults.string(forKey: "DJConnectLastPushError") == nil {
         try await Task.sleep(for: .milliseconds(20))
     }
@@ -14287,7 +14320,7 @@ private extension String {
                                 data: Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8))
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
-    model.handleRemoteNotificationDeviceToken(Data([1, 2]))
+    receiveSandboxPushToken(Data([1, 2]), on: model)
     try await oldReply.waitForRequest()
     model.setAppLanguageOverride("nl")
     oldReply.release()
@@ -14306,7 +14339,7 @@ private extension String {
                                     data: Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8))
         }
         let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
-        model.handleRemoteNotificationDeviceToken(Data([1, 2]))
+        receiveSandboxPushToken(Data([1, 2]), on: model)
         try await gate.waitForRequest()
         model.homeAssistantURL = "http://different-installation.local:8123"
         gate.release()
@@ -14316,6 +14349,77 @@ private extension String {
     }
 }
 
+@MainActor @Test(.isolatedClientResources) func obsoletePushRegistrationCannotReconfirmAfterInstallationChangesAtSameOrigin() async throws {
+    let defaults = try visiblePushOptInDefaults(), gate = PushReplyGate()
+    defer { gate.release() }
+    let host = "push-rotated-installation.local"
+    let session = mockSession(host: host) { request in
+        throw DeferredPushReply(gate: gate, response: try httpResponse(for: request, statusCode: 200),
+                                data: Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8))
+    }
+    let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
+    receiveSandboxPushToken(Data([1, 2]), on: model)
+    try await gate.waitForRequest()
+    defaults.set("new-installation-at-same-origin", forKey: "DJConnectHAInstallID")
+    gate.release()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(!defaults.bool(forKey: "DJConnectPushRegistered"))
+    #expect(defaults.string(forKey: "DJConnectLastPushError") == nil)
+}
+
+@MainActor @Test(.isolatedClientResources) func visiblePushRegistrationWithMissingSigningEvidenceDoesNotCallCoreOrIssuer() async throws {
+    let defaults = try visiblePushOptInDefaults()
+    let host = "missing-signing-evidence.local"
+    let issuer = try #require(URL(string: "https://\(host)"))
+    let calls = RequestCounter()
+    let session = mockSession(host: host) { request in
+        if ["/api/djconnect/v1/push/register", "/v1/pairing/bootstrap-proof"].contains(request.url?.path) {
+            calls.increment()
+        }
+        return (try httpResponse(for: request, statusCode: 404), Data())
+    }
+    let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session,
+                                       trustedPairingIssuerBaseURL: issuer)
+    model.useVisiblePushSigningEnvironmentForTests(nil)
+    model.handleRemoteNotificationDeviceToken(Data([1, 2]))
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(calls.count == 0)
+    #expect(model.pushNotificationStatus.state == .actionNeeded)
+    #expect(model.pushNotificationStatus.failureKind == .environment)
+    #expect(model.pushNotificationStatus.explanationKey == "ui.push.environment_detail")
+    #expect(model.pushNotificationStatus.lastError == "apns_signing_environment_unverified")
+}
+
+@MainActor @Test(.isolatedClientResources) func visiblePushReconcilesAChangedInstallationWithoutDerivingEnvironmentFromHA() async throws {
+    let defaults = try visiblePushOptInDefaults()
+    let host = "ha-development-label.local"
+    let registrations = RequestJSONRecorder()
+    let session = mockSession(host: host) { request in
+        if request.url?.path == "/api/djconnect/v1/push/register" {
+            try registrations.append(request)
+            return (try httpResponse(for: request, statusCode: 200),
+                    Data(#"{"success":true,"push_registered":true,"push_environment":"production"}"#.utf8))
+        }
+        return (try httpResponse(for: request, statusCode: 404), Data())
+    }
+    let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
+    model.useVisiblePushSigningEnvironmentForTests(.production)
+    let token = Data([1, 2])
+    defaults.set("installation-a", forKey: "DJConnectHAInstallID")
+    model.handleRemoteNotificationDeviceToken(token)
+    for _ in 0..<100 where !defaults.bool(forKey: "DJConnectPushRegistered") {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(registrations.payloads.count == 1)
+    defaults.set("installation-b", forKey: "DJConnectHAInstallID")
+    model.handleRemoteNotificationDeviceToken(token)
+    for _ in 0..<100 where registrations.payloads.count < 2 {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(registrations.payloads.count == 2)
+    #expect(registrations.payloads.map { $0["push_environment"] as? String } == ["production", "production"])
+}
+
 @MainActor @Test(.isolatedClientResources) func obsoletePushRegistrationCannotReconfirmAfterUnpairing() async throws {
     let defaults = try visiblePushOptInDefaults(), gate = PushReplyGate()
     let session = mockSession(host: "push-unpaired.local") { request in
@@ -14323,7 +14427,7 @@ private extension String {
                                 data: Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8))
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: "push-unpaired.local", session: session)
-    model.handleRemoteNotificationDeviceToken(Data([1, 2]))
+    receiveSandboxPushToken(Data([1, 2]), on: model)
     try await gate.waitForRequest()
     model.pairingStatus = .unpaired
     gate.release()
@@ -14368,7 +14472,7 @@ func pairedPushUpgradeRefreshesMissingReceiptWithoutChangingNotificationChoices(
         }
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
-    model.handleRemoteNotificationDeviceToken(Data([0xab, 0xcd, 0xef, 0x13]))
+    receiveSandboxPushToken(Data([0xab, 0xcd, 0xef, 0x13]), on: model)
     for _ in 0..<100 where !defaults.bool(forKey: "DJConnectPushRegistered") {
         try await Task.sleep(for: .milliseconds(20))
     }
@@ -14411,11 +14515,11 @@ func pairedPushUpgradeRefreshesMissingReceiptWithoutChangingNotificationChoices(
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
     let token = Data([4, 5])
-    model.handleRemoteNotificationDeviceToken(token)
+    receiveSandboxPushToken(token, on: model)
     try await first.waitForRequest()
     defer { first.release(); withdrawal.release() }
     model.unregisterPushNotifications(retireHostWake: false)
-    model.handleRemoteNotificationDeviceToken(token)
+    receiveSandboxPushToken(token, on: model)
 
     #expect(!defaults.bool(forKey: "DJConnectPushRegistered"))
     first.release()
@@ -14441,7 +14545,7 @@ func pairedPushUpgradeRefreshesMissingReceiptWithoutChangingNotificationChoices(
         return (response, data)
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: "push-owner-transition.local", session: session)
-    model.handleRemoteNotificationDeviceToken(Data([4, 5]))
+    receiveSandboxPushToken(Data([4, 5]), on: model)
     try await gate.waitForRequest()
     model.sessionHistory.reset()
     gate.release()
@@ -14463,7 +14567,7 @@ func pairedPushUpgradeRefreshesMissingReceiptWithoutChangingNotificationChoices(
                                     data: Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8))
         }
         let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
-        model.handleRemoteNotificationDeviceToken(Data([6, 7]))
+        receiveSandboxPushToken(Data([6, 7]), on: model)
         try await first.waitForRequest()
         if background { model.markInactiveSession() } else { model.sessionHistory.reset() }
         first.release()
@@ -14494,7 +14598,7 @@ func pushFailureCannotWithdrawPairingWithoutIndependentHTTPRefusal(_ failure: In
         return (try httpResponse(for: request, statusCode: 200), Data(#"{"success":true}"#.utf8))
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
-    model.handleRemoteNotificationDeviceToken(Data([1,2,3,4]))
+    receiveSandboxPushToken(Data([1,2,3,4]), on: model)
     for _ in 0..<100 where counter.count < (failure == 401 ? 2 : 1) { try await Task.sleep(for: .milliseconds(10)) }
     // Request capture precedes completion; wait until the registration failure is applied.
     for _ in 0..<100 where defaults.bool(forKey: "DJConnectPushRegistered") { try await Task.sleep(for: .milliseconds(10)) }
@@ -15863,4 +15967,131 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
     #expect(!model.isShowingPermissionExplanation)
     #expect(!model.momentNotificationsEnabled)
     #expect(!defaults.bool(forKey: "DJConnectMomentNotificationsEnabled"))
+}
+
+
+@Test(.isolatedClientResources) func fivePushReadinessSeparatesLocalPrerequisitesFromServerAndDisplay() throws {
+    func json(_ firstReason: String, _ firstState: String) throws -> DJConnectPushChannelStatus {
+        let channels = DJConnectPushChannel.allCases.map { channel -> [String: Any] in
+            ["channel": channel.rawValue,
+             "state": channel == .askDJ ? firstState : "unknown",
+             "first_missing_evidence": channel == .askDJ ? firstReason : "provider_or_device_evidence"]
+        }
+        return try JSONDecoder().decode(DJConnectPushChannelStatus.self,
+            from: JSONSerialization.data(withJSONObject: ["contract_version": 1, "channels": channels]))
+    }
+    let unknown = try json("provider_or_device_evidence", "unknown")
+    let foreign = try json("not_a_proven_reason", "unsupported")
+    #expect(unknown.isValid)
+    #expect(DJConnectPushChannel.allCases.map(\.rawValue) == ["ask_dj", "moments", "widgetkit", "live_activity", "watch_smart_stack"])
+    #expect(DJConnectPushChannel.liveActivity.isSupported(on: .ios))
+    #expect(!DJConnectPushChannel.liveActivity.isSupported(on: .macos))
+    #expect(DJConnectPushChannel.watchSmartStack.isSupported(on: .watchos))
+    #expect(!DJConnectPushChannel.widgetKit.isSupported(on: .watchos))
+    #expect(DJConnectPushChannelReadiness.evaluate(channel: .askDJ, client: .ios, paired: false, optedIn: true,
+        blockers: [], locallyConfirmed: true, core: unknown) == .pairNotCurrent)
+    #expect(DJConnectPushChannelReadiness.evaluate(channel: .askDJ, client: .ios, paired: true, optedIn: true,
+        blockers: [.permission, .signing], locallyConfirmed: true, core: foreign) == .permission)
+    #expect(DJConnectPushChannelReadiness.evaluate(channel: .askDJ, client: .ios, paired: true, optedIn: true,
+        blockers: [], locallyConfirmed: false, core: unknown) == .awaitingConfirmation)
+    #expect(DJConnectPushChannelReadiness.evaluate(channel: .askDJ, client: .ios, paired: true, optedIn: true,
+        blockers: [], locallyConfirmed: true, core: foreign) == .readyToVerify)
+    #expect(DJConnectPushChannelReadiness.evaluate(channel: .widgetKit, client: .watchos, paired: true, optedIn: true,
+        blockers: [], locallyConfirmed: true) == .unsupported)
+}
+
+@Test(.isolatedClientResources) func fivePushStatusUsesOnlyPairedGETCoordinates() throws {
+    let identity = DJConnectIdentity(deviceID: "djconnect-macos-8F3A2C91B45D", deviceName: "Local Mac",
+                                     clientType: .macos, firmware: "4.1.0", platform: .macos)
+    let client = DJConnectClient(baseURL: try #require(URL(string: "https://ha.example")), identity: identity,
+        tokenStore: DJConnectInMemoryTokenStore(token: "paired-test-token"))
+    let request = try client.pushChannelStatusRequest()
+    #expect(request.httpMethod == "GET")
+    #expect(request.url?.path == "/api/djconnect/v1/push/channel-status")
+    #expect(request.url?.query == nil)
+    #expect(request.httpBody == nil)
+    #expect(request.value(forHTTPHeaderField: "X-DJConnect-Device-Name") == nil)
+    #expect(request.value(forHTTPHeaderField: "X-DJConnect-Client-Type") == "macos")
+    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer paired-test-token")
+    #expect(request.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+}
+
+@Test(.isolatedClientResources) func ordinaryNeutralActivityDisplayUsesBoundedFoundationDateAndNoPrivateFrame() throws {
+    let now = Date(timeIntervalSinceReferenceDate: 820_000_010)
+    func snapshot(_ wire: String) throws -> DJConnectSessionSurfaceSnapshot {
+        try JSONDecoder().decode(DJConnectSessionSurfaceSnapshot.self, from: Data(wire.utf8))
+    }
+    let neutral = try snapshot(#"{"observedAt":820000000,"expiresAt":820000090}"#)
+    #expect(neutral.neutralActivityFreshness(at: now, systemStale: false) ==
+        Date(timeIntervalSinceReferenceDate: 820_000_000))
+    #expect(neutral.rich == nil && neutral.playbackObservation == nil)
+    #expect(neutral.neutralActivityFreshness(at: now, systemStale: true) == nil)
+    #expect(neutral.neutralActivityFreshness(at: Date(timeIntervalSinceReferenceDate: 820_000_095), systemStale: false) == nil)
+    let tooLong = try snapshot(#"{"observedAt":820000000,"expiresAt":820000121}"#)
+    #expect(tooLong.neutralActivityFreshness(at: now, systemStale: false) == nil)
+    let terminal = try snapshot(#"{"observedAt":820000000,"expiresAt":820000000}"#)
+    #expect(terminal.neutralActivityFreshness(at: now, systemStale: false) == nil)
+}
+
+
+@Test(.isolatedClientResources) func pushReadbackRejectsCachedAndDelayedCoreStatusAfterHAAddressEdit() throws {
+    let old = try #require(URL(string: "https://previous-ha.example"))
+    let new = try #require(URL(string: "https://current-ha.example"))
+    let pair = "same-opaque-pair"
+    let clock = ContinuousClock.now
+    func fixture(moments: String) throws -> DJConnectPushChannelStatus {
+        let wire = DJConnectPushChannel.allCases.map { channel -> [String: String] in
+            ["channel": channel.rawValue, "state": channel == .moments ? moments : "unknown",
+             "first_missing_evidence": "alert_consent_receipt"]
+        }
+        return try JSONDecoder().decode(DJConnectPushChannelStatus.self,
+            from: JSONSerialization.data(withJSONObject: ["contract_version": 1, "channels": wire]))
+    }
+    let oldStatus = try fixture(moments: "consent_off")
+    let freshStatus = try fixture(moments: "unknown")
+    var fence = DJConnectPushChannelReadbackFence()
+    let oldGeneration = fence.generation
+    fence.authenticate(origin: old, pairing: pair, startedIn: oldGeneration)
+    let oldAttempt = fence.begin(origin: old, pairing: pair)
+    let oldRequest = try #require(oldAttempt)
+    fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
+    #expect(fence.status(origin: old, pairing: pair, now: clock) == oldStatus)
+
+    fence.invalidate()
+    #expect(!DJConnectPushChannelReadbackFence.usesCurrentConfig(
+        origin: old, configuredAddress: new, explicitAddress: true,
+        lastKnownLocal: old, currentRoutes: [old]))
+    #expect(fence.status(origin: old, pairing: pair, now: clock) == nil)
+    let unauthenticated = fence.begin(origin: old, pairing: pair)
+    #expect(unauthenticated == nil)
+    fence.authenticate(origin: old, pairing: pair, startedIn: oldGeneration)
+    let staleAuthentication = fence.begin(origin: old, pairing: pair)
+    #expect(staleAuthentication == nil)
+    fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
+    #expect(fence.status(origin: old, pairing: pair, now: clock) == nil)
+
+    let replacementGeneration = fence.generation
+    #expect(DJConnectPushChannelReadbackFence.usesCurrentConfig(
+        origin: new, configuredAddress: new, explicitAddress: true,
+        lastKnownLocal: new, currentRoutes: [new]))
+    fence.authenticate(origin: new, pairing: pair, startedIn: replacementGeneration)
+    let newAttempt = fence.begin(origin: new, pairing: pair)
+    let newRequest = try #require(newAttempt)
+    fence.accept(freshStatus, attempt: newRequest, origin: new, pairing: pair, now: clock)
+    fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
+    #expect(fence.status(origin: new, pairing: pair, now: clock) == freshStatus)
+    #expect(fence.status(origin: new, pairing: "different-pair", now: clock) == nil)
+    #expect(fence.status(origin: new, pairing: pair, now: clock.advanced(by: .seconds(30))) == nil)
+
+    // Returning to the original address still needs a newly authenticated status.
+    fence.invalidate()
+    fence.authenticate(origin: old, pairing: pair, startedIn: oldGeneration)
+    let staleReturn = fence.begin(origin: old, pairing: pair)
+    #expect(staleReturn == nil)
+    fence.authenticate(origin: old, pairing: pair, startedIn: fence.generation)
+    let returnedAttempt = fence.begin(origin: old, pairing: pair)
+    let returned = try #require(returnedAttempt)
+    #expect(returned != oldRequest)
+    fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
+    #expect(fence.status(origin: old, pairing: pair, now: clock) == nil)
 }

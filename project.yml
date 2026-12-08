@@ -11,8 +11,8 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-    CURRENT_PROJECT_VERSION: "40586"
-    MARKETING_VERSION: "4.1.18"
+    CURRENT_PROJECT_VERSION: "40587"
+    MARKETING_VERSION: "4.1.19"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
     DJCONNECT_APNS_SIGNING_ENVIRONMENT: development
@@ -112,6 +112,7 @@ targets:
     info:
       path: Apps/DJConnectIOS/Info.plist
       properties:
+        DJConnectOrdinaryActivityKitUpdateScope: neutral_existing_activity_v1
         DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         DJConnectTrustedPairingIssuerBaseURL: https://api.djconnect.dev
         CFBundleDisplayName: DJConnect

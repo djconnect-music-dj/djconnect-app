@@ -227,6 +227,15 @@ public struct DJConnectSessionSurfaceSnapshot: Codable, Equatable, Hashable, Sen
         try c.encode(observedAt, forKey: .observedAt); try c.encode(expiresAt, forKey: .expiresAt)
         try c.encodeIfPresent(theme, forKey: .theme); try c.encodeIfPresent(rich, forKey: .rich)
     }
+    /// Content-free freshness cannot authorize artwork, playback commands, or
+    /// reopening an earlier private frame across this ActivityKit replacement.
+    public func neutralActivityFreshness(at now: Date, systemStale: Bool) -> Date? {
+        guard !systemStale, theme == nil, rich == nil, playbackObservation == nil,
+              expiresAt > observedAt, expiresAt.timeIntervalSince(observedAt) <= Self.maximumLifetime,
+              isCurrent(at: now) else { return nil }
+        return observedAt
+    }
+
     public static func privateCacheFallbackSuppressed(in defaults: UserDefaults) -> Bool {
         defaults.bool(forKey: statusPrivacyLatchKey)
     }

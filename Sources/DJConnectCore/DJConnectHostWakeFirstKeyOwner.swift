@@ -297,11 +297,7 @@ import DeviceCheck
         #endif
 
         private static var pairedIOSAPNSEnvironment: String? {
-            switch DJConnectPushEnvironment.internalSigningEnvironment {
-            case "development": "sandbox"
-            case "production": "production"
-            default: nil
-            }
+            DJConnectPushEnvironment(signedAppleEnvironment: DJConnectPushEnvironment.internalSigningEnvironment)?.rawValue
         }
 
         @MainActor static func capture(pairedLiveActivity: Bool = false) throws -> Self {

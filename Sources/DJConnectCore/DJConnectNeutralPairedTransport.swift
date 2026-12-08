@@ -805,11 +805,7 @@ public extension DJConnectClient {
               DCAppAttestService.shared.isSupported else { return nil }
         signed = DJConnectPushEnvironment.internalSigningEnvironment
         #endif
-        switch signed {
-        case "development": return "sandbox"
-        case "production": return "production"
-        default: return nil
-        }
+        return DJConnectPushEnvironment(signedAppleEnvironment: signed)?.rawValue
     }
     #endif
 }
@@ -828,9 +824,25 @@ public struct DJConnectOrdinaryLiveActivityTarget: Sendable {
     }
 }
 
+public enum DJConnectOrdinaryLiveActivityUpdateScope: String, Sendable {
+    case neutralExistingActivity = "neutral_existing_activity_v1"
+
+    public static var declaredByHost: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "DJConnectOrdinaryActivityKitUpdateScope") as? String ==
+            Self.neutralExistingActivity.rawValue
+    }
+}
+
 public struct DJConnectOrdinaryLiveActivityRegistration: Sendable {
     public let operationID: String
     public let expiresAtMilliseconds: Int64
+    public let updateScope: DJConnectOrdinaryLiveActivityUpdateScope?
+
+    init(operationID: String, expiresAtMilliseconds: Int64, updateScope: DJConnectOrdinaryLiveActivityUpdateScope? = nil) {
+        self.operationID = operationID
+        self.expiresAtMilliseconds = expiresAtMilliseconds
+        self.updateScope = updateScope
+    }
 }
 
 /// The app compares every locally known native and consent coordinate before
@@ -864,9 +876,11 @@ struct OrdinaryLiveActivityTargetProof: Sendable {
         let environment: String
         let target: DJConnectOrdinaryLiveActivityTarget
         let previousOperation: String?
+        var updateScope: DJConnectOrdinaryLiveActivityUpdateScope? = nil
 
         fileprivate var comparedOriginal: [String: DirectRichWireJSON] {
-            ["version": .integer(1), "token_role": .string(OrdinaryLiveActivityTargetProof.role),
+            var fields: [String: DirectRichWireJSON] = [
+             "version": .integer(1), "token_role": .string(OrdinaryLiveActivityTargetProof.role),
              "transport_operation_id": .string(transportOperation), "platform": .string(platform),
              "apns_environment": .string(environment), "consent_generation": .string(consentGeneration),
              "original_authorize_request_sha256": .string(authorizationSHA256),
@@ -875,6 +889,8 @@ struct OrdinaryLiveActivityTargetProof: Sendable {
              "attributes_utf8_sha256": .string(OrdinaryLiveActivityTargetProof.hash(target.attributesUTF8)),
              "native_token_sha256": .string(OrdinaryLiveActivityTargetProof.hash(target.observation.token)),
              "expected_registration_operation_id": previousOperation.map(DirectRichWireJSON.string) ?? .null]
+            if let updateScope { fields["update_scope"] = .string(updateScope.rawValue) }
+            return fields
         }
 
         func challengeRequest(now: Int64 = OrdinaryLiveActivityTargetProof.wallMilliseconds) throws -> Data {
@@ -893,7 +909,7 @@ struct OrdinaryLiveActivityTargetProof: Sendable {
                   consentRevision > 0, purposeExpiresAt > now,
                   attributeValues == .object(["presentationID": .string(observation.presentationID)])
             else { throw DJConnectError.invalidResponse }
-            return try DirectRichWireJSON.object([
+            var fields: [String: DirectRichWireJSON] = [
                 "contract_version": .integer(1), "session_id": .string(sessionID), "purpose_id": .string(purposeID),
                 "original_authorize_request_sha256": .string(authorizationSHA256), "consent_revision": .integer(consentRevision),
                 "transport_operation_id": .string(transportOperation), "activity_id": .string(activityID),
@@ -902,7 +918,9 @@ struct OrdinaryLiveActivityTargetProof: Sendable {
                 "attributes_utf8_b64u": .string(OrdinaryLiveActivityTargetProof.base64URL(target.attributesUTF8)),
                 "native_token_sha256": .string(OrdinaryLiveActivityTargetProof.hash(observation.token)),
                 "expected_registration_operation_id": previousOperation.map(DirectRichWireJSON.string) ?? .null,
-            ]).canonicalData()
+            ]
+            if let updateScope { fields["update_scope"] = .string(updateScope.rawValue) }
+            return try DirectRichWireJSON.object(fields).canonicalData()
         }
     }
 
@@ -951,14 +969,16 @@ struct OrdinaryLiveActivityTargetProof: Sendable {
         challengeID = id
         monotonicDeadline = min(started.advanced(by: .seconds(15)), ContinuousClock.now.advanced(by: .milliseconds(end - now)))
         wallDeadline = end
-        expectedReceipt = .object([
+        var receipt: [String: DirectRichWireJSON] = [
             "version": .integer(1), "state": .string("registered"), "token_role": .string(Self.role),
             "activity_id": .string(expected.target.observation.activityID),
             "presentation_id": .string(expected.target.observation.presentationID),
             "presentation_generation": .string(expected.target.presentationGeneration),
             "registration_operation_id": .string(operation), "consent_generation": .string(expected.consentGeneration),
             "apns_environment": .string(expected.environment), "expires_at_ms": .integer(activityEnd),
-        ])
+        ]
+        if let scope = expected.updateScope { receipt["update_scope"] = .string(scope.rawValue) }
+        expectedReceipt = .object(receipt)
     }
 
     func registration(from response: Data) throws -> DJConnectOrdinaryLiveActivityRegistration {
@@ -966,7 +986,8 @@ struct OrdinaryLiveActivityTargetProof: Sendable {
         guard received == expectedReceipt, let fields = received.object,
               let id = fields["registration_operation_id"]?.string,
               let expires = fields["expires_at_ms"]?.integer else { throw DJConnectError.invalidResponse }
-        return .init(operationID: id, expiresAtMilliseconds: expires)
+        return .init(operationID: id, expiresAtMilliseconds: expires,
+            updateScope: fields["update_scope"]?.string.flatMap(DJConnectOrdinaryLiveActivityUpdateScope.init(rawValue:)))
     }
 
     static var wallMilliseconds: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
@@ -1043,7 +1064,8 @@ extension DJConnectClient {
 
     @MainActor func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
         session: String, purpose: String, authorizationSHA256: String, purposeExpiresAt: Int64,
-        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: String, previousOperation: String?,
+        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: String,
+        previousOperation: String?, updateScope: DJConnectOrdinaryLiveActivityUpdateScope? = nil,
         claimBeforeSigning: @escaping @MainActor @Sendable () throws -> Void,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryLiveActivityRegistration {
         #if os(iOS) && !targetEnvironment(simulator)
@@ -1059,6 +1081,7 @@ extension DJConnectClient {
         guard let pairedKey = try keyStore.load(), let publicSPKI = pairedKey.publicSPKI,
               readiness.installation == installation, readiness.session == session, readiness.revision == consentRevision,
               readiness.transportOperation == pairedKey.operation, readiness.environment == environment,
+              updateScope == nil || DJConnectOrdinaryLiveActivityUpdateScope.declaredByHost,
               ContinuousClock.now < readiness.expiresAt else { throw DJConnectError.invalidResponse }
         let transport = Self.ordinaryActivitySession()
         defer { transport.invalidateAndCancel() }
@@ -1066,7 +1089,7 @@ extension DJConnectClient {
             authorizationSHA256: authorizationSHA256, purposeExpiresAt: purposeExpiresAt,
             consentRevision: consentRevision, consentGeneration: consentGeneration,
             transportOperation: pairedKey.operation, platform: platform, environment: environment,
-            target: target, previousOperation: previousOperation)
+            target: target, previousOperation: previousOperation, updateScope: updateScope)
         let current: @MainActor @Sendable () -> Bool = {
             guard isCurrent(), ContinuousClock.now < readiness.expiresAt,
                   Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment,
@@ -1098,13 +1121,14 @@ extension DJConnectClient {
         #endif
     }
 
-    /// Reconcile visible app-alert choices on the original verified mobile pairing.
+    /// Reconcile visible app-alert choices on the original verified Apple pairing.
     @MainActor public func reconcileOrdinaryAlertConsent(askDJ: Bool, moments: Bool, nativeToken: Data?,
         registrationID: String?, installation: String,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
-        #if os(iOS) && !targetEnvironment(simulator)
+        #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
         guard !DJConnectLocalization.isQualificationProcess, let origin = Self.neutralPairedHTTPSOrigin(baseURL),
               let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
+              identity.clientType != .macos || environment == "sandbox",
               let token = try tokenStore.loadToken(), !token.isEmpty, isCurrent()
         else { throw DJConnectError.invalidResponse }
         let neutralScope = neutralPairedKeyScope(installation: installation, environment: environment, token: token)

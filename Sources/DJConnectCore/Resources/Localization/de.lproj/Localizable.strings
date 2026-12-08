@@ -1159,7 +1159,7 @@
 "ui.push.registration_confirmed_detail" = "Dieses Gerät ist für Push-Mitteilungen registriert.";
 "ui.push.registration_pending_detail" = "Die Push-Registrierung für dieses Gerät wurde noch nicht bestätigt.";
 "ui.push.configuration_detail" = "Der vertrauenswürdige Registrierungsdienst oder der Bootstrap-Nachweis fehlt. Die DJConnect-Konfiguration muss korrigiert werden; erneutes Koppeln ist keine allgemeine Lösung.";
-"ui.push.environment_detail" = "Die Push-Umgebungen von App und Server stimmen nicht überein. Die App-Konfiguration muss korrigiert werden.";
+"ui.push.environment_detail" = "Die Push-Umgebung der App konnte nicht bestätigt werden oder stimmt nicht mit dem Server überein. Prüfe die App-Konfiguration.";
 "ui.push.apns_detail" = "Die Registrierung bei Apple ist fehlgeschlagen. Prüfe die Mitteilungseinstellungen. Bei anhaltendem Fehler muss die App-Konfiguration geprüft werden.";
 "ui.push.transport_detail" = "Der Registrierungsdienst ist nicht erreichbar. Versuche es erneut, sobald die Verbindung wiederhergestellt ist.";
 "ui.push.permission_detail" = "Die Berechtigung für Mitteilungen ist nicht bestätigt. Prüfe die Einstellungen dieser App.";
@@ -1991,3 +1991,28 @@
 "ui.ai_costs.channel.music_canvas" = "Music Canvas";
 "ui.ai_costs.channel.dj_session" = "Beiträge zur DJ-Session";
 "ui.ai_costs.channel.other" = "Weitere KI-Funktionen";
+
+"ui.push.channel.ask_dj" = "Ask-DJ-Antworten";
+"ui.push.channel.moments" = "Moments";
+"ui.push.channel.widgetkit" = "WidgetKit";
+"ui.push.channel.live_activity" = "Live-Aktivitäten";
+"ui.push.channel.watch_smart_stack" = "Watch Smart Stack";
+"ui.push.readiness.unsupported" = "Auf diesem Gerät nicht unterstützt";
+"ui.push.readiness.pair_not_current" = "Dieses Gerät mit Home Assistant koppeln";
+"ui.push.readiness.consent_off" = "Nicht aktiviert";
+"ui.push.readiness.permission" = "Apple-Berechtigung prüfen";
+"ui.push.readiness.signing" = "App-Signatur prüfen";
+"ui.push.readiness.route" = "Verbindung zum gekoppelten Home Assistant prüfen";
+"ui.push.readiness.placement" = "DJConnect-Widget hinzufügen";
+"ui.push.readiness.session" = "DJ-Sitzung starten";
+"ui.push.readiness.activity" = "Live-Aktivität starten";
+"ui.push.readiness.token" = "Warte auf ein Apple-Token";
+"ui.push.readiness.awaiting_confirmation" = "Warte auf Registrierungsbestätigung";
+"ui.push.readiness.ready_to_verify" = "Bereit für einen Gerätetest";
+"ui.push.readiness.not_delivery_proof" = "Dieser Status zeigt nicht, ob etwas zugestellt oder angezeigt wurde.";
+
+"ui.surface.push.activity_neutral_update" = "Statusupdates für eine bestehende Live-Aktivität";
+
+"ui.surface.push.activity_neutral_update.detail" = "Wähle dies vor Beginn einer DJ-Sitzung. Fernupdates zeigen nur den Status und starten keine Aktivität. Deaktiviere Live-Aktivitäten, um diese Updates während einer Sitzung zu widerrufen.";
+
+"ui.surface.push.activity_status_updated" = "Status aktualisiert";

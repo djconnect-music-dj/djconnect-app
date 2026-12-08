@@ -57,6 +57,11 @@ final class DJConnectWatchApplicationDelegate: NSObject, WKApplicationDelegate, 
     weak var model: DJConnectWatchModel? {
         didSet {
             guard let model else { return }
+            switch pendingRegistration.take() {
+            case .token(let token): model.handleRemoteNotificationDeviceToken(token)
+            case .failure(let error): model.handleRemoteNotificationRegistrationError(error)
+            case nil: break
+            }
             if let pendingOpen { model.openWatchMoment(pendingOpen); self.pendingOpen = nil }
             if let pendingAskDJOpen { model.openAskDJFromPush(pendingAskDJOpen); self.pendingAskDJOpen = nil }
             if let pendingPrivateAskDJOpen {
@@ -65,6 +70,7 @@ final class DJConnectWatchApplicationDelegate: NSObject, WKApplicationDelegate, 
             }
         }
     }
+    private var pendingRegistration = DJConnectAPNsStartupRegistration()
     private var pendingOpen: DJConnectWatchMomentOpenIntent?
     private var pendingAskDJOpen: DJConnectWatchAskDJNotice?
     private var pendingPrivateAskDJOpen: DJConnectPrivateAskDJNotice?
@@ -117,11 +123,13 @@ final class DJConnectWatchApplicationDelegate: NSObject, WKApplicationDelegate, 
     }
 
     func didRegisterForRemoteNotifications(withDeviceToken deviceToken: Data) {
-        model?.handleRemoteNotificationDeviceToken(deviceToken)
+        if let model { model.handleRemoteNotificationDeviceToken(deviceToken) }
+        else { pendingRegistration.received(deviceToken) }
     }
 
     func didFailToRegisterForRemoteNotificationsWithError(_ error: Error) {
-        model?.handleRemoteNotificationRegistrationError(error)
+        if let model { model.handleRemoteNotificationRegistrationError(error) }
+        else { pendingRegistration.failed(error) }
     }
 
     func didReceiveRemoteNotification(

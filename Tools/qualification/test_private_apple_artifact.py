@@ -2,6 +2,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import subprocess
 import tempfile
 import sys
 import unittest
@@ -47,6 +49,101 @@ class PrivateAppleArtifactTests(unittest.TestCase):
             "asset": {"id": 456, "state": "uploaded", "digest": f"sha256:{digest}"},
             "archive": io.BytesIO(archive),
         }
+
+    def push_40587_fixture(self, device):
+        fixture = self.fixture(device)
+        repo = "djconnect-music-dj/djconnect-app"
+        identity = "release-apple-internal-4.1.19-40587-push-devices"
+        fixture["source_repository"] = repo
+        fixture["manifest_id"] = identity
+        fixture["manifest"].update(
+            manifest_id=identity,
+            repositories=[{"repository": repo, "source_sha": fixture["source_sha"],
+                           "version": "4.1.19", "build_number": "40587"}],
+            deployment_constraints={"dispatch_now": [device]},
+        )
+        return fixture
+
+    def test_40587_requires_approved_source_and_separately_bound_device_artifact(self):
+        for device in ("macmini", "macbook", "iphone", "ipad", "ipad-mini"):
+            with self.subTest(device=device):
+                self.assertEqual(verified_asset(**self.push_40587_fixture(device)), 456)
+
+        for field, value in (("device", "macmini"), ("source_sha", "b" * 40), ("asset_id", 457),
+                             ("checksum", "0" * 64), ("archive", io.BytesIO(b"wrong bytes"))):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                verified_asset(**(self.push_40587_fixture("macbook") | {field: value}))
+
+        for key, wrong in (("version", "4.1.18"), ("build_number", "40586")):
+            fixture = self.push_40587_fixture("macbook")
+            fixture["manifest"]["repositories"][0][key] = wrong
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "4.1.19/40587"):
+                verified_asset(**fixture)
+
+        fixture = self.push_40587_fixture("macbook")
+        fixture["manifest"]["repositories"].append(dict(fixture["manifest"]["repositories"][0]))
+        with self.assertRaisesRegex(ValueError, "unique approved"):
+            verified_asset(**fixture)
+
+    def test_40587_fails_closed_for_wrong_operation_and_paired_watch_role(self):
+        fixture = self.push_40587_fixture("iphone")
+        fixture["manifest"]["deployment_constraints"]["dispatch_now"] = ["macmini"]
+        with self.assertRaisesRegex(ValueError, "does not approve dispatch"):
+            verified_asset(**fixture)
+        with self.assertRaisesRegex(ValueError, "does not approve signing evidence"):
+            verified_asset(**(fixture | {"operation": "signed_host_receipt_only"}))
+        fixture["manifest"]["deployment_constraints"]["signing_receipt_only"] = ["iphone"]
+        self.assertEqual(verified_asset(**(fixture | {"operation": "signed_host_receipt_only"})), 456)
+
+        fixture = self.push_40587_fixture("iphone")
+        fixture["manifest"]["artifact_bindings"][0]["paired_watch_validation"] = "disabled"
+        with self.assertRaisesRegex(ValueError, "Watch validation"):
+            verified_asset(**fixture)
+
+    def test_40587_protected_relay_and_smoke_recognize_only_exact_main_manifest(self):
+        manifest_id = "release-apple-internal-4.1.19-40587-push-devices"
+        filename = "PLATFORM_4_1_APPLE_40587_PUSH_DEVICES_OPERATIONAL_MANIFEST.json"
+        workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+        targets = {
+            "apple-secure-distribution-relay.yml": ("macmini", "macbook"),
+            "apple-post-deployment-smoke.yml": ("macmini", "macbook"),
+            "apple-iphone-secure-distribution-relay.yml": ("iphone",),
+            "apple-iphone-post-deployment-smoke.yml": ("iphone",),
+            "apple-ipad-secure-distribution-relay.yml": ("ipad", "ipad-mini"),
+            "apple-ipad-post-deployment-smoke.yml": ("ipad", "ipad-mini"),
+        }
+        for workflow, devices in targets.items():
+            body = (workflows / workflow).read_text()
+            selector = re.search(r'^          case "\$MANIFEST_ID" in\n.*?^          esac$', body, re.M | re.S)
+            self.assertIsNotNone(selector)
+            script = "set -eu\n" + selector.group() + '\nprintf "%s\n" "$manifest_file" "$manifest_version"'
+            env = dict(os.environ, GITHUB_REF="refs/heads/main", MANIFEST_ID=manifest_id,
+                       watch_validation="required", OPERATION="deploy")
+            for device in devices:
+                with self.subTest(workflow=workflow, device=device):
+                    match = subprocess.run(["bash", "-c", script], env=env | {"TARGET_DEVICE": device},
+                                           capture_output=True, text=True, check=True)
+                    self.assertEqual(match.stdout.splitlines(), [filename, "4.1.19"])
+            for edit in ({"GITHUB_REF": "refs/heads/unapproved"}, {"MANIFEST_ID": manifest_id + "-unknown"}):
+                result = subprocess.run(["bash", "-c", script], env=env | {"TARGET_DEVICE": devices[0]} | edit,
+                                        capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+            if workflow == "apple-iphone-post-deployment-smoke.yml":
+                result = subprocess.run(["bash", "-c", script], env=env | {"watch_validation": "disabled"},
+                                        capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+            elif not workflow.startswith("apple-iphone"):
+                result = subprocess.run(["bash", "-c", script], env=env | {"TARGET_DEVICE": "iphone"},
+                                        capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+            if workflow in ("apple-secure-distribution-relay.yml", "apple-post-deployment-smoke.yml"):
+                guard = next(line.strip() for line in body.splitlines() if
+                             '{ [ "$MANIFEST_ID" != ' + manifest_id in line)
+                scope = guard + ' printf mini; fi'
+                for device, expected in (("macmini", "mini"), ("macbook", "")):
+                    result = subprocess.run(["bash", "-c", scope], env=env | {"TARGET_DEVICE": device},
+                                            capture_output=True, check=True, text=True)
+                    self.assertEqual(result.stdout, expected)
 
     def test_routes_accept_only_verified_bytes(self):
         for device in ("macbook", "iphone", "ipad", "ipad-mini"):
