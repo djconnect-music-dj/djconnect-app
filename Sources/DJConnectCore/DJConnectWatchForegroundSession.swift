@@ -164,7 +164,64 @@ public struct DJConnectWatchSettingsReceipt: Codable, Sendable {
     private var receivedDate: Date?
     private var expiration: Task<Void, Never>?
     private var lastAttemptUptime: TimeInterval?
+
+    /// Display only: no Profile, command, passive surface, or history authority.
+    public struct ResumePresentation: Equatable, Sendable {
+        public let mood: String
+    }
+    private struct RetainedPresentation {
+        let owner: String
+        let date: Date
+        let uptime: TimeInterval
+        let value: ResumePresentation
+    }
+    @Published public private(set) var isResuming = false
+    @Published private var retainedPresentation: RetainedPresentation?
+    private var retainedExpiry: Task<Void, Never>?
+    private static let freshness: TimeInterval = 30
+
     public init() {}
+
+    public func resumePresentation(owner: String?, at date: Date = Date(),
+                                   uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ResumePresentation? {
+        guard let retainedPresentation, owner == retainedPresentation.owner,
+              !active || isResuming, date >= retainedPresentation.date, uptime >= retainedPresentation.uptime,
+              uptime - retainedPresentation.uptime < Self.freshness else { return nil }
+        return retainedPresentation.value
+    }
+
+    /// Retain the running Main presentation only within its original freshness
+    /// window; suspend all action-capable state.
+    public func suspendForResume(owner value: String?) {
+        guard active, let value, owner == value, !isResuming, !isChanging, !outcomeUnknown,
+              let session = current()?.session, session.runtimeState == "active",
+              let receivedDate, let receivedUptime else {
+            bind(owner: value, active: false)
+            return
+        }
+        let retained = RetainedPresentation(owner: value, date: receivedDate, uptime: receivedUptime,
+                                        value: .init(mood: session.selectedMood))
+        reset(owner: value, active: false)
+        retainedPresentation = retained
+        let remaining = Self.freshness - (ProcessInfo.processInfo.systemUptime - retained.uptime)
+        retainedExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, remaining))) } catch { return }
+            self?.retainedPresentation = nil
+        }
+    }
+
+    /// Mark pending before WatchConnectivity availability can change.
+    public func beginResume(owner value: String) {
+        if owner != value { clearResume() }
+        reset(owner: value, active: true)
+        isResuming = true
+    }
+
+    private func clearResume() {
+        retainedExpiry?.cancel(); retainedExpiry = nil
+        retainedPresentation = nil
+        isResuming = false
+    }
 
     public var displayDeadlines: [Date] {
         let admissions = snapshot?.session?.broadcast.nativeDelivery?.admissions ?? []
@@ -172,7 +229,12 @@ public struct DJConnectWatchSettingsReceipt: Codable, Sendable {
     }
 
     public func bind(owner value: String?, active enabled: Bool) {
-        guard value != owner || active != enabled else { return }
+        guard value != owner || active != (enabled && value != nil) else { return }
+        clearResume()
+        reset(owner: value, active: enabled)
+    }
+
+    private func reset(owner value: String?, active enabled: Bool) {
         if isChanging { outcomeUnknown = true }
         if owner != value { expectedActive = nil; outcomeUnknown = false }
         owner = value; active = enabled && value != nil; generation = UUID()
@@ -184,7 +246,7 @@ public struct DJConnectWatchSettingsReceipt: Codable, Sendable {
 
     public func current(at date: Date = Date(), uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> DJConnectWatchSessionSnapshot? {
         guard active, let start = receivedUptime, let receivedDate,
-              date >= receivedDate, uptime >= start, uptime - start < 30 else { return nil }
+              date >= receivedDate, uptime >= start, uptime - start < Self.freshness else { return nil }
         return snapshot
     }
 
@@ -199,10 +261,15 @@ public struct DJConnectWatchSettingsReceipt: Codable, Sendable {
         guard force || lastAttemptUptime.map({ now - $0 >= 15 }) != false else { return }
         lastAttemptUptime = now; isRefreshing = true
         let epoch = generation
-        defer { if generation == epoch { isRefreshing = false } }
+        defer {
+            if generation == epoch {
+                isRefreshing = false
+                clearResume()
+            }
+        }
         do {
             let incoming = try await read()
-            guard epoch == generation, active else { return }
+            guard epoch == generation, active, !Task.isCancelled else { return }
             guard incoming.isValid else { throw DJConnectError.invalidResponse }
             snapshot = incoming; unavailable = false; failureKey = nil
             if let expectedActive, (incoming.session != nil) == expectedActive {
@@ -211,7 +278,7 @@ public struct DJConnectWatchSettingsReceipt: Codable, Sendable {
             receivedDate = Date(); receivedUptime = ProcessInfo.processInfo.systemUptime
             expiration?.cancel()
             expiration = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: .seconds(Self.freshness))
                 guard !Task.isCancelled, let self, self.generation == epoch else { return }
                 self.snapshot = nil; self.receivedDate = nil; self.receivedUptime = nil
                 self.unavailable = true; self.failureKey = "watch.session.expired"

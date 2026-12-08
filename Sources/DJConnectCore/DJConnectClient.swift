@@ -969,6 +969,192 @@ public final class DJConnectClient: Sendable {
         return try JSONSerialization.data(withJSONObject: payload)
     }
 
+    /// Device-local fence for the separate Watch alert proof journal. Only
+    /// the authenticated Watch role on this exact HTTPS origin can derive it.
+    /// The pairing bearer never enters the journal or the private API wire.
+    func watchMomentEnrollmentPairDigest() throws -> String {
+        guard identity.clientType == .watchos, DJConnectHybridTransport.trustedOrigin(baseURL) else {
+            throw DJConnectError.invalidResponse
+        }
+        let components = ["DJC-WATCH-MOMENTS-PAIR-V1",baseURL.absoluteString,identity.deviceID,try loadedToken()]
+        let framed = components.map { "\($0.utf8.count):\($0)" }.joined()
+        return DJConnectWatchMomentEnrollment.sha256(Data(framed.utf8))
+    }
+
+    /// Fixed paired Watch request; kept pure so method, path and minimal
+    /// authorization headers can be verified without a real Watch or network.
+    func watchMomentPreKeyScopeRequest(nonce: String, token: String) throws -> URLRequest {
+        guard identity.clientType == .watchos, DJConnectHybridTransport.trustedOrigin(baseURL),
+              token == (try? loadedToken()) else { throw DJConnectWatchMomentEnrollment.Failure.closed }
+        var request = makeAuthenticatedRequest(
+            url:endpoint(path:Self.apiV1Path(DJConnectWatchMomentEnrollment.PreKeyScope.route)),token:token)
+        request.timeoutInterval = 6
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        request.setValue(nil,forHTTPHeaderField:"X-DJConnect-Client-ID")
+        request.setValue(nil,forHTTPHeaderField:"X-DJConnect-Device-Name")
+        request.setValue("application/json",forHTTPHeaderField:"Accept")
+        request.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
+        request.httpBody = try DJConnectWatchMomentEnrollment.PreKeyScope.request(nonce:nonce)
+        return request
+    }
+
+    #if os(watchOS) && !targetEnvironment(simulator) && canImport(DeviceCheck)
+    @MainActor func watchMomentPreKeyScopeExchange(nonce: String, pairing: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
+        guard isCurrent(), try watchMomentEnrollmentPairDigest() == pairing else {
+            throw DJConnectWatchMomentEnrollment.Failure.closed
+        }
+        let token = try loadedToken()
+        let request = try watchMomentPreKeyScopeRequest(nonce:nonce,token:token)
+        let current: @MainActor @Sendable () -> Bool = {
+            isCurrent() && (try? self.loadedToken()) == token &&
+                (try? self.watchMomentEnrollmentPairDigest()) == pairing
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpAdditionalHeaders = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForResource = 6
+        let transport = URLSession(configuration:config)
+        defer { transport.invalidateAndCancel() }
+        let response = try await DJConnectBoundedHTTPTransport.send(
+            request,using:transport,maximumBytes:DJConnectWatchMomentEnrollment.PreKeyScope.maximumResponseBytes,
+            beforeDispatch:{ guard current() else { throw CancellationError() } },
+            validateResponse:{ http in
+                guard http.statusCode == 200, http.mimeType?.lowercased() == "application/json",
+                      http.value(forHTTPHeaderField:"Cache-Control")?.lowercased().split(separator:",")
+                        .contains(where:{ $0.trimmingCharacters(in:.whitespaces) == "no-store" }) == true
+                else { throw DJConnectWatchMomentEnrollment.Failure.closed }
+                return "application/json"
+            })
+        guard current() else { throw CancellationError() }
+        return response.data
+    }
+    #endif
+
+    #if os(watchOS) && !targetEnvironment(simulator) && canImport(DeviceCheck)
+    /// This client sends only to its exact authenticated HTTPS HA pair with
+    /// the Watch bearer. The preparation transport rejects all redirects,
+    /// cookies and disk cache. No WCSession/ordinary registration fallback.
+    func watchMomentProofExchange(_ action: DJConnectWatchMomentEnrollment.CoreAction,
+        scope: DJConnectWatchMomentEnrollment.Scope, body: Data,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> Data {
+        guard (1...16_384).contains(body.count), identity.deviceID == scope.deviceID,
+              try watchMomentEnrollmentPairDigest() == scope.localPairingSHA256 else { throw DJConnectError.invalidResponse }
+        let originalToken = try loadedToken()
+        let current: @MainActor @Sendable () -> Bool = {
+            isCurrent() && (try? self.loadedToken()) == originalToken &&
+                (try? self.watchMomentEnrollmentPairDigest()) == scope.localPairingSHA256
+        }
+        try Task.checkCancellation()
+        guard await current() else { throw CancellationError() }
+        var request = makeAuthenticatedRequest(url:endpoint(path:Self.apiV1Path(action.route)),token:originalToken)
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
+        request.httpBody = body
+        let data = try await sessionArtworkTransport.prepare(request,isCurrent:current)
+        try Task.checkCancellation()
+        guard await current(), (1...(action == .challenge ? 4_096 : 1_024)).contains(data.count)
+        else { throw DJConnectError.invalidResponse }
+        return data
+    }
+    #endif
+
+    #if os(watchOS) && !targetEnvironment(simulator)
+    /// Explicit paired Watch preference, never a token registration or an
+    /// operation sent by the companion phone. Normal unmounted Core refuses it.
+    @MainActor public func readSignedWatchMomentPreference(
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> DJConnectWatchMomentPreference.Receipt {
+        try await watchMomentPreferenceExchange(nil,isCurrent:isCurrent)
+    }
+
+    @MainActor public func updateSignedWatchMomentPreference(_ intent: DJConnectWatchMomentPreference.Intent,
+        offFenceRevision: Int64? = nil, isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> DJConnectWatchMomentPreference.Receipt {
+        try await DJConnectWatchMomentPreference.change(intent,offFenceRevision:offFenceRevision,isCurrent:isCurrent,
+            read:{ try await self.watchMomentPreferenceExchange(nil,isCurrent:isCurrent) },
+            post:{ try await self.watchMomentPreferenceExchange($0,isCurrent:isCurrent) })
+    }
+
+    @MainActor private func watchMomentPreferenceExchange(_ write: DJConnectWatchMomentPreference.Write?,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> DJConnectWatchMomentPreference.Receipt {
+        guard Bundle.main.bundleIdentifier == DJConnectWatchMomentEnrollment.watchBundle,
+              !DJConnectLocalization.isQualificationProcess, isCurrent() else {
+            throw DJConnectWatchMomentPreference.Failure.notCurrent
+        }
+        let token = try loadedToken()
+        let pair = try watchMomentEnrollmentPairDigest()
+        let request = try watchMomentPreferenceRequest(write,token:token)
+        let current: @MainActor @Sendable () -> Bool = {
+            isCurrent() && (try? self.loadedToken()) == token &&
+                (try? self.watchMomentEnrollmentPairDigest()) == pair
+        }
+        let config = session.configuration
+        config.urlCache = nil
+        config.httpAdditionalHeaders = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForResource = 6
+        let transport = URLSession(configuration:config)
+        defer { transport.invalidateAndCancel() }
+        let response = try await DJConnectBoundedHTTPTransport.send(
+            request,using:transport,maximumBytes:1_024,
+            beforeDispatch:{ guard current() else { throw CancellationError() } },
+            validateResponse:{ http in
+                switch http.statusCode {
+                case 200: break
+                case 401: throw DJConnectWatchMomentPreference.Failure.notCurrent
+                case 409: throw DJConnectWatchMomentPreference.Failure.conflict
+                case 503: throw DJConnectWatchMomentPreference.Failure.outcomeUnknown
+                default: throw DJConnectWatchMomentPreference.Failure.unavailable
+                }
+                guard http.mimeType?.lowercased() == "application/json",
+                      http.value(forHTTPHeaderField:"Cache-Control")?.lowercased().split(separator:",")
+                        .contains(where:{ $0.trimmingCharacters(in:.whitespaces) == "no-store" }) == true
+                else { throw DJConnectWatchMomentPreference.Failure.invalid }
+                return "application/json"
+            })
+        guard current() else { throw CancellationError() }
+        return try DJConnectWatchMomentPreference.Receipt.parse(response.data)
+    }
+    #endif
+
+    /// Testable fixed request shape; actual dispatch above is native Watch-only.
+    func watchMomentPreferenceRequest(_ write: DJConnectWatchMomentPreference.Write?,
+                                      token: String) throws -> URLRequest {
+        guard identity.clientType == .watchos, DJConnectHybridTransport.trustedOrigin(baseURL),
+              token == (try? loadedToken()) else { throw DJConnectWatchMomentPreference.Failure.notCurrent }
+        var request = makeAuthenticatedRequest(url:endpoint(path:DJConnectWatchMomentPreference.path),token:token)
+        request.timeoutInterval = 6
+        request.httpMethod = write == nil ? "GET" : "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        request.setValue(nil,forHTTPHeaderField:"X-DJConnect-Client-ID")
+        request.setValue(nil,forHTTPHeaderField:"X-DJConnect-Device-Name")
+        request.setValue("application/json",forHTTPHeaderField:"Accept")
+        request.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
+        request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
+        if let write {
+            request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            request.httpBody = try write.encode()
+        }
+        return request
+    }
+
     private func widgetPairingBinding(token: String) -> Data {
         let fields = [baseURL.absoluteString, identity.deviceID, identity.clientType.rawValue, token]
         let framed = fields.map { "\($0.utf8.count):\($0)" }.joined()

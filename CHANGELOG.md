@@ -120,6 +120,12 @@ All notable changes to DJConnect App are documented here.
   in Dutch, English, German, French and Spanish; adapt compact banners to retain
   the complete text and localize the system launch screen without baked-in copy.
 
+## 4.1.20
+
+- Improve compact Apple Watch playback, discovery, settings, and widget gallery previews.
+- Separate signed Watch Moments qualification from ordinary Watch app deployment and from Smart Stack.
+- Keep Live Activity status updates under the single Live Activity preference.
+
 ## 4.0.0-rc.1 - 2026-08-06
 
 ### Changed

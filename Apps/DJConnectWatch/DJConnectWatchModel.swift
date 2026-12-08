@@ -224,7 +224,7 @@ extension DJConnectWatchModel: WCSessionDelegate {
                 scheduleDiagnosticTransfer()
                 readReceivedCompanionPairingResult()
                 sendCompanionPairingRegistration()
-                if isAppForeground, paired {
+                if isAppForeground, paired, foregroundSessionWakeID == nil {
                     Task { await refreshStatus() }
                     Task { await refreshForegroundSession(force: true) }
                 }
@@ -459,6 +459,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     @Published private(set) var voiceActivationStatus: VoiceActivationStatus = .paused
     @Published private(set) var settingsOperationConfirmation: String?
     @Published private(set) var isAppForeground = true
+    private var didObserveAppPhase = false
+    private var foregroundSessionWakeID: UUID?
+    private var foregroundSessionWakeTask: Task<Void, Never>?
+    private var foregroundSessionAuthorizationEpoch = UUID()
     private struct WatchWidgetScope: Equatable {
         let owner: String
         let binding: String
@@ -537,8 +541,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var volumeCommandTask: Task<Void, Never>?
     private var playbackBeatSignature: String?
     private var lastMainScreenRefreshAt: Date?
-    private var hasRequestedAskDJNotificationPermission = false
     private var pendingAskDJNotificationAuthorizationContinuation: CheckedContinuation<Bool, Never>?
+    private var watchAlertPermissionRequestInProgress = false
+    private var watchAlertExplanationContinued = false
+    private var pendingWatchAlertPermissionCommit: (scope: String, request: UUID, askDJ: Bool, signedMomentsOn: Bool)?
     private var currentAPNsPushToken: String?
     private var shouldBypassMicrophonePermissionExplanationOnce = false
     private var shouldBypassVoiceActivationPermissionExplanationOnce = false
@@ -644,32 +650,39 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         runtimeDiagnosticsTask?.cancel()
         companionPairingRegistrationRetryTask?.cancel()
         companionPairingRegistrationWatchdogTask?.cancel()
+        signedWatchMomentTask?.cancel()
     }
 
-    func requestRemoteNotificationRegistration(allowSystemPrompt: Bool = false) {
+    func requestRemoteNotificationRegistration() {
         guard let scope = watchVisiblePushScope else { return }
         let preference = watchNotificationPreferenceRequest
         Task { @MainActor in
             guard !isDemoMode, watchVisiblePushScope == scope,
                   watchNotificationPreferenceRequest == preference,
-                  !watchNotificationCategories.isEmpty else { return }
+                  (!watchNotificationCategories.isEmpty || signedWatchMomentConsentOn) else { return }
             guard let environment = Self.pushEnvironment else {
                 recordPushRegistrationFailure("apns_signing_environment_unverified")
                 return
             }
             let center = UNUserNotificationCenter.current()
             logPush("init platform=\(identity.platform.rawValue) client_type=\(identity.clientType.rawValue) bundle_id=\(Bundle.main.bundleIdentifier ?? "<missing>") app_version=\(identity.appVersion ?? "<missing>") app_build=\(DJConnectApplicationVersion.buildVersion) protocol_version=\(identity.protocolVersion ?? identity.firmware) env=\(environment.rawValue)")
-            let authorized = await requestRemoteNotificationAuthorizationIfNeeded(
-                center: center, allowSystemPrompt: allowSystemPrompt
-            )
+            let authorized = await watchOSAllowsAlerts(center: center)
             guard !isDemoMode, watchVisiblePushScope == scope,
-                  watchNotificationPreferenceRequest == preference, !watchNotificationCategories.isEmpty else { return }
+                  watchNotificationPreferenceRequest == preference, (!watchNotificationCategories.isEmpty || signedWatchMomentConsentOn) else { return }
             watchAlertPermission = (scope, authorized)
             guard authorized else {
                 logPush("remote notification registration not started permission_granted=false", level: .warning)
                 return
             }
-            if currentAPNsPushToken != nil {
+            if signedWatchMomentConsentOn, let momentScope = signedWatchMomentPair?.digest,
+               !hasCurrentSignedWatchMomentNativeToken {
+                // A signed preference can exist before any native token.
+                // Ask WatchKit for its own fresh callback, not a stored
+                // legacy token or a phone registration used as a substitute.
+                guard pendingWatchMomentNativeTokenScope != momentScope else { return }
+                pendingWatchMomentNativeTokenScope = momentScope
+                WKApplication.shared().registerForRemoteNotifications()
+            } else if currentAPNsPushToken != nil {
                 registerStoredPushTokenIfPossible()
             } else {
                 logPush("starting system remote notification registration")
@@ -685,12 +698,18 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             return
         }
         currentAPNsPushToken = token
+        if signedWatchMomentConsentOn, let momentScope = signedWatchMomentPair?.digest,
+           pendingWatchMomentNativeTokenScope == momentScope || signedWatchMomentNativeAPNs?.scope == momentScope {
+            signedWatchMomentNativeAPNs = (momentScope, deviceToken)
+            pendingWatchMomentNativeTokenScope = nil
+        }
         UserDefaults.standard.removeObject(forKey: legacyPushTokenKey)
         logPush("received APNs token bytes=\(deviceToken.count) hex_length=\(token.count) push_token_present=true", level: .info)
-        registerStoredPushTokenIfPossible()
+        if !watchNotificationCategories.isEmpty { registerStoredPushTokenIfPossible() }
     }
 
     func handleRemoteNotificationRegistrationError(_ error: Error) {
+        pendingWatchMomentNativeTokenScope = nil
         recordPushRegistrationFailure("apns_registration_failed")
         logPush("system remote notification registration failed error=\(error.localizedDescription)", level: .warning)
     }
@@ -738,19 +757,22 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     func handleAppForegroundChange(_ foreground: Bool) {
-        guard isAppForeground != foreground else {
-            if foreground {
-                Task { await refreshStatus() }
-            }
-            return
-        }
+        guard !didObserveAppPhase || isAppForeground != foreground else { return }
+        didObserveAppPhase = true
         isAppForeground = foreground
+        foregroundSessionAuthorizationEpoch = UUID()
+        cancelForegroundSessionWake()
+        if foreground {
+            if let owner = foregroundSessionOwner { foregroundSession.beginResume(owner: owner) }
+            else { foregroundSession.bind(owner: nil, active: false) }
+        } else {
+            foregroundSession.suspendForResume(owner: foregroundSessionOwner)
+        }
         if !foreground {
             settingsOperationConfirmation = nil
             privateAskDJPushOpen = nil
             liveAnswerActions = []
         }
-        foregroundSession.bind(owner: canUseBackend && !isDemoMode ? stableInstallID : nil, active: foreground)
         profileDJSettings.bind(owner: profileDJSettings.response?.binding, active: foreground && canUseBackend)
         if !foreground { watchWidgetEpoch = UUID(); companionRequests.cancelAll() }
         if foreground {
@@ -764,8 +786,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             requestCompanionDemoSession()
             sendCompanionPairingRegistration()
             updateVoiceActivationListening()
-            Task { await refreshStatus() }
-            Task { await refreshForegroundSession(force: true) }
+            startForegroundSessionWake()
+            commitPendingWatchAlertPermissionIfForeground()
+            if pendingScopedWatchMomentOpen != nil { Task { await refreshSignedWatchMomentPreference() } }
         } else {
             stopAskDJAudio()
             runtimeDiagnosticsTask?.cancel()
@@ -1013,16 +1036,83 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         watchHomeOpenSequence &+= 1
     }
 
+    /// Pair/credential generation, independent of temporary WC reachability.
+    private var foregroundSessionOwner: String? {
+        guard paired, connectionState == .paired, !isDemoMode, !needsCompanionPairingRepair,
+              let token = try? tokenStore.loadToken(), !token.isEmpty else { return nil }
+        let bytes = Data([identity.deviceID, companionPairingIntent?.identifier ?? "", token]
+            .joined(separator: "\u{0}").utf8)
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    var foregroundResumePresentation: DJConnectWatchForegroundSession.ResumePresentation? {
+        foregroundSession.resumePresentation(owner: foregroundSessionOwner)
+    }
+
+    private func cancelForegroundSessionWake() {
+        foregroundSessionWakeID = nil
+        foregroundSessionWakeTask?.cancel()
+        foregroundSessionWakeTask = nil
+        foregroundSessionTransport = nil
+    }
+
+    private func startForegroundSessionWake() {
+        guard let owner = foregroundSessionOwner, foregroundSessionWakeTask == nil else {
+            Task { await refreshStatus() }
+            return
+        }
+        let wake = UUID()
+        foregroundSessionWakeID = wake
+        foregroundSessionWakeTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.foregroundSessionWakeID == wake {
+                    self.foregroundSessionWakeID = nil
+                    self.foregroundSessionWakeTask = nil
+                }
+            }
+            let end = ContinuousClock.now.advanced(by: .seconds(3))
+            while !self.canUseBackend && ContinuousClock.now < end {
+                guard self.foregroundSessionWakeID == wake, self.foregroundSessionOwner == owner else {
+                    if self.foregroundSessionWakeID == wake { self.foregroundSession.bind(owner: nil, active: false) }
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+            guard !Task.isCancelled, self.foregroundSessionWakeID == wake, self.isAppForeground else { return }
+            guard self.foregroundSessionOwner == owner else {
+                self.foregroundSession.bind(owner: nil, active: false)
+                return
+            }
+            await self.readForegroundSession(force: true, wake: wake)
+            guard !Task.isCancelled, self.foregroundSessionWakeID == wake,
+                  self.foregroundSessionOwner == owner, self.isAppForeground else { return }
+            await self.refreshStatus()
+        }
+    }
+
     func refreshForegroundSession(force: Bool = false) async {
-        guard force || !isUpdatingSessionSettings else { return }
-        guard bindForegroundSessionForRefresh() else { return }
+        await readForegroundSession(force: force, wake: nil)
+    }
+
+    private func readForegroundSession(force: Bool, wake: UUID?) async {
+        guard foregroundSessionWakeID == wake, force || !isUpdatingSessionSettings else { return }
+        guard let owner = bindForegroundSessionForRefresh() else { return }
+        let epoch = foregroundSessionAuthorizationEpoch
         await foregroundSession.refresh(force: force) { [unowned self] in
-            do { return try await sendCompanionHARequest(.foregroundSession) }
+            do {
+                let snapshot: DJConnectWatchSessionSnapshot = try await sendCompanionHARequest(.foregroundSession)
+                guard !Task.isCancelled, isAppForeground, foregroundSessionAuthorizationEpoch == epoch,
+                      foregroundSessionOwner == owner else { throw CancellationError() }
+                return snapshot
+            }
             catch {
                 appendDiagnosticLog("Watch Session read failed: \(String(describing: error))", level: .warning)
                 throw error
             }
         }
+        guard !Task.isCancelled, isAppForeground, foregroundSessionAuthorizationEpoch == epoch,
+              foregroundSessionOwner == owner, foregroundSessionWakeID == wake else { return }
         if !foregroundSession.isRefreshing {
             needsCompanionPairingRepair = foregroundSession.failureKey == "watch.session.pair_again"
         }
@@ -1031,19 +1121,20 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         await refreshForegroundProfileSettings()
     }
 
-    private func bindForegroundSessionForRefresh() -> Bool {
-        let active = isAppForeground && canUseBackend && !isDemoMode
+    private func bindForegroundSessionForRefresh() -> String? {
+        let owner = foregroundSessionOwner
+        let active = isAppForeground && owner != nil
         if !active {
             settingsOperationConfirmation = nil
             foregroundSessionTransport = nil
         }
         if !canUseBackend || isDemoMode { pendingEndNavigation = nil }
-        foregroundSession.bind(owner: active ? stableInstallID : nil, active: active)
+        foregroundSession.bind(owner: owner, active: active)
         guard active else {
             if isAppForeground { publishStackEntry(nil) }
-            return false
+            return nil
         }
-        return true
+        return owner
     }
 
     private func refreshForegroundProfileSettings() async {
@@ -2051,6 +2142,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         case "watch_proxy_pair_result":
             applyCompanionPairingResult(message)
         case "watch_proxy_pair_request":
+            foregroundSessionAuthorizationEpoch = UUID()
+            cancelForegroundSessionWake()
+            foregroundSession.bind(owner: nil, active: false)
             companionPairingStatus = "iPhone koppelt Watch met Home Assistant..."
             statusMessage = companionPairingStatus
             connectionState = .pairing
@@ -2120,6 +2214,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     private func applyCompanionPairingResult(_ message: [String: Any]) {
         guard let intent = companionPairingIntent else { return }
+        let previousWatchVisiblePushScope = watchVisiblePushScope
         do {
             guard try intent.receive(deviceID: message["device_id"] as? String,
                 identifier: message["pairing_intent_id"] as? String, pairCode: message["pair_code"] as? String,
@@ -2170,8 +2265,12 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         if !wasPaired { isShowingPairingSuccess = true }
         statusMessage = "Succesvol gekoppeld via iPhone"
         companionPairingStatus = "Gekoppeld via iPhone"
+        if watchVisiblePushScope != previousWatchVisiblePushScope {
+            invalidateWatchAlertPreferenceRequest()
+            applyWatchAlertDisplayPermission(.notDetermined)
+        }
         restoreWatchVisiblePushChoice()
-        requestRemoteNotificationRegistration(allowSystemPrompt: !wasPaired)
+        requestRemoteNotificationRegistration()
         Task { await refreshStatus() }
     }
 
@@ -2190,6 +2289,18 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         guard WCSession.default.activationState == .activated, WCSession.default.isReachable else {
             throw DJConnectError.invalidConfiguration("Open DJConnect op je iPhone.")
         }
+        if foregroundSession.isResuming {
+            switch operation {
+            case .command, .voice, .askDJMessage, .clearAskDJHistory, .askDJIdleSuggestion,
+                 .startSession, .endSession, .updateSessionOnlyMood, .updateProfileDJSettings,
+                 .musicDNASettings, .clearMusicDNA, .musicDiscoveryPlay:
+                throw DJConnectError.invalidConfiguration("Session refresh in progress")
+            default:
+                break
+            }
+        }
+        let sessionOwner = operation == .foregroundSession ? foregroundSessionOwner : nil
+        let sessionEpoch = foregroundSessionAuthorizationEpoch
         let payloadData: Data?
         if let payload {
             payloadData = try JSONEncoder().encode(AnyEncodable(payload))
@@ -2219,6 +2330,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             }
         }
         if operation == .foregroundSession {
+            guard !Task.isCancelled, isAppForeground, sessionOwner != nil,
+                  sessionOwner == foregroundSessionOwner, sessionEpoch == foregroundSessionAuthorizationEpoch else {
+                throw CancellationError()
+            }
             foregroundSessionTransport = response.success ? response.sessionTransport : nil
         }
         return try decodeCompanionHAResponse(response, responseType: responseType)
@@ -2305,6 +2420,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     func startDemoMode() {
         guard !isDemoMode else { return }
+        foregroundSessionAuthorizationEpoch = UUID()
+        cancelForegroundSessionWake()
         cancelWatchQuestionRecording()
         stopAskDJAudio()
         askDJMessages = []
@@ -2402,6 +2519,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 .status,
                 payload: statusPayload(screenState: "now_playing")
             )
+            guard !Task.isCancelled, isAppForeground, canUseBackend, pairing == companionPairingIntent,
+                  token != nil, (try? tokenStore.loadToken()) == token else { return }
             if let pairing, pairing == companionPairingIntent, pairing.deviceID == identity.deviceID,
                let token, (try? tokenStore.loadToken()) == token, !Task.isCancelled,
                isAppForeground, canUseBackend, !isDemoMode, response.success, response.clientType == .watchos,
@@ -3028,15 +3147,24 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     // Only an explicit notification tap is retained. This is opaque navigation
     // intent, not text, bearer, admission or permission to speak/start playback.
-    @Published private(set) var watchMomentNotificationsEnabled = false
+    @Published private var signedWatchMomentObservation: (scope: String, receipt: DJConnectWatchMomentPreference.Receipt)?
+    @Published private var storedSignedWatchMomentIntent: DJConnectWatchMomentPreference.Intent?
+    private var signedWatchMomentTask: Task<Void, Never>?
+    private var signedWatchMomentGeneration = UUID()
+    private var pendingScopedWatchMomentOpen: (scope: String, intent: DJConnectWatchMomentOpenIntent)?
+    private var pendingWatchMomentNativeTokenScope: String?
+    private var signedWatchMomentNativeAPNs: (scope: String, token: Data)?
+    private static let signedWatchMomentIntentKey = "DJConnectWatchSignedMomentIntent.v1"
     @Published private(set) var watchAskDJNotificationsEnabled = false
     @Published private(set) var watchNotificationSettingsRequired = false
+    @Published private(set) var watchAlertDisplayPermissionGranted = false
     private var pushRegistrationTask: Task<Void, Never>?
     private var pendingWatchPushRegistration: (id: UUID, signature: String)?
     private var watchNotificationPreferenceRequest = UUID()
+    private var watchAlertPermissionAttemptID = UUID()
 
     private var watchVisiblePushScope: String? {
-        guard paired, let pairing = companionPairingIntent,
+        guard paired, !needsCompanionPairingRepair, let pairing = companionPairingIntent,
               pairing.deviceID == identity.deviceID, let bearer = try? tokenStore.loadToken(),
               !bearer.isEmpty else { return nil }
         return Self.pushTokenHash("\(pairing.identifier)|\(bearer)")
@@ -3078,8 +3206,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             let permission = watchAlertPermission?.pairing == scope ? watchAlertPermission?.authorized : nil
             blockers = [permission == false || watchNotificationSettingsRequired ? .permission : nil,
                         Self.pushEnvironment != nil ? nil : .signing,
-                        currentAPNsPushToken != nil ? nil : .token]
-            confirmed = permission == true && pushNotificationStatus.state == .registered
+                        (channel == .moments ? hasCurrentSignedWatchMomentNativeToken : currentAPNsPushToken != nil) ? nil : .token]
+            // The ordinary Watch registration may confirm Ask DJ only. It
+            // never substitutes for the separate signed Watch Moments choice.
+            confirmed = channel == .askDJ && permission == true && pushNotificationStatus.state == .registered
         case .watchSmartStack:
             enabled = watchWidgetDisplayEnabled
             blockers = [watchWidgetPlacement?.pairing == pairing && watchWidgetPlacement?.placed == false ? .placement : nil,
@@ -3090,20 +3220,168 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         case .widgetKit, .liveActivity:
             enabled = false; blockers = []; confirmed = false
         }
+        let channelRemote = DJConnectWatchPushReadbackAuthority.observation(remote, for: channel, client: identity.clientType)
         return DJConnectPushChannelReadiness.evaluate(channel: channel, client: identity.clientType,
             paired: scope != nil, optedIn: enabled, blockers: blockers,
-            locallyConfirmed: confirmed, core: remote)
+            locallyConfirmed: confirmed, core: channelRemote)
+    }
+
+    private var signedWatchMomentPair: (digest: String, origin: URL)? {
+        guard let scope = watchVisiblePushScope, let pairing = companionPairingIntent?.identifier,
+              nativePushOriginPairing == pairing, let origin = URL(string:nativePushOrigin),
+              DJConnectHybridTransport.trustedOrigin(origin) else { return nil }
+        return (Self.pushTokenHash("watch-signed-moments-v1|\(scope)|\(origin.absoluteString)"),origin)
+    }
+
+    private var currentSignedWatchMomentIntent: DJConnectWatchMomentPreference.Intent? {
+        guard let scope = signedWatchMomentPair?.digest,
+              let stored = storedSignedWatchMomentIntent, stored.matches(pairScope:scope) else { return nil }
+        return stored
+    }
+
+    private var currentSignedWatchMomentReceipt: DJConnectWatchMomentPreference.Receipt? {
+        guard let scope = signedWatchMomentPair?.digest, let observation = signedWatchMomentObservation,
+              observation.scope == scope else { return nil }
+        return observation.receipt
+    }
+
+    var watchMomentNotificationsEnabled: Bool {
+        currentSignedWatchMomentIntent?.enabled ?? (currentSignedWatchMomentReceipt?.isOn == true)
+    }
+
+    var watchMomentPreferenceAwaitingConfirmation: Bool {
+        guard let intent = currentSignedWatchMomentIntent else { return false }
+        let receipt = currentSignedWatchMomentReceipt
+        return receipt?.operationID != intent.operationID || receipt?.enabled != intent.enabled
+    }
+
+    private var signedWatchMomentConsentOn: Bool {
+        // A pending/offline unsubscribe never gets undone by an older ON reply.
+        if let intent = currentSignedWatchMomentIntent {
+            guard currentSignedWatchMomentReceipt?.operationID == intent.operationID else { return false }
+            return intent.allowsConfirmedOn(currentSignedWatchMomentReceipt,currentPairScope:intent.pairScope)
+        }
+        return currentSignedWatchMomentReceipt?.isOn == true
+    }
+
+    private var hasCurrentSignedWatchMomentNativeToken: Bool {
+        guard signedWatchMomentConsentOn, let current = signedWatchMomentPair?.digest,
+              let raw = signedWatchMomentNativeAPNs, raw.scope == current else { return false }
+        let canonical = raw.token.map { String(format:"%02x",$0) }.joined()
+        return !canonical.isEmpty && currentAPNsPushToken == canonical
+    }
+
+    private func clearSignedWatchMomentNativeTransport() {
+        pendingWatchMomentNativeTokenScope = nil
+        signedWatchMomentNativeAPNs = nil
+    }
+
+    @MainActor private func storeSignedWatchMomentIntent(_ intent: DJConnectWatchMomentPreference.Intent?) {
+        storedSignedWatchMomentIntent = intent
+        let key = Self.signedWatchMomentIntentKey
+        if let intent, let bytes = try? JSONEncoder().encode(intent) {
+            UserDefaults.standard.set(bytes,forKey:key)
+        } else { UserDefaults.standard.removeObject(forKey:key) }
+    }
+
+    func refreshSignedWatchMomentPreference() async {
+        #if !targetEnvironment(simulator)
+        guard isAppForeground, !isDemoMode, signedWatchMomentTask == nil, let pair = signedWatchMomentPair else { return }
+        let generation = signedWatchMomentGeneration
+        let scope = pair.digest
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && self.isAppForeground && !self.isDemoMode &&
+                self.signedWatchMomentPair?.digest == scope && self.signedWatchMomentGeneration == generation
+        }
+        let client = DJConnectClient(baseURL:pair.origin,identity:identity,tokenStore:tokenStore)
+        do {
+            let receipt = try await client.readSignedWatchMomentPreference(isCurrent:current)
+            if current() { applySignedWatchMomentReceipt(receipt,scope:scope) }
+        } catch {
+            if current() {
+                if (error as? DJConnectWatchMomentPreference.Failure) == .notCurrent {
+                    signedWatchMomentObservation = nil
+                    clearSignedWatchMomentNativeTransport()
+                    clearWatchMomentIntent()
+                }
+            }
+        }
+        #endif
+    }
+
+    private func submitSignedWatchMomentPreference(_ enabled: Bool) {
+        guard isAppForeground, !isDemoMode, let pair = signedWatchMomentPair else { return }
+        let scope = pair.digest
+        let generation = UUID()
+        let intent = DJConnectWatchMomentPreference.Intent(pairScope:scope,
+            operationID:UUID().uuidString.lowercased(),enabled:enabled)
+        let offFenceRevision = enabled ? nil : currentSignedWatchMomentReceipt?.revision
+        signedWatchMomentGeneration = generation
+        storeSignedWatchMomentIntent(intent) // OFF blocks before any await.
+        signedWatchMomentObservation = nil
+        if !enabled {
+            clearSignedWatchMomentNativeTransport()
+            clearWatchMomentIntent()
+            reconcileWatchRemoteNotificationCategories()
+        }
+        #if !targetEnvironment(simulator)
+        let previous = signedWatchMomentTask
+        let client = DJConnectClient(baseURL:pair.origin,identity:identity,tokenStore:tokenStore)
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && self.signedWatchMomentPair?.digest == scope &&
+                self.signedWatchMomentGeneration == generation && !self.isDemoMode && (!enabled || self.isAppForeground)
+        }
+        signedWatchMomentTask = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            defer { if self.signedWatchMomentGeneration == generation { self.signedWatchMomentTask = nil } }
+            guard current(), self.isAppForeground else { return }
+            if let receipt = try? await client.updateSignedWatchMomentPreference(intent,offFenceRevision:offFenceRevision,isCurrent:current), current() {
+                self.applySignedWatchMomentReceipt(receipt,scope:scope)
+            }
+        }
+        #endif
+    }
+
+    private func applySignedWatchMomentReceipt(_ receipt: DJConnectWatchMomentPreference.Receipt, scope: String) {
+        guard signedWatchMomentPair?.digest == scope,
+              currentSignedWatchMomentReceipt.map({ $0.revision < receipt.revision || $0 == receipt }) ?? true else { return }
+        let wasOn = signedWatchMomentConsentOn
+        signedWatchMomentObservation = (scope,receipt)
+        if let intent = currentSignedWatchMomentIntent, receipt.operationID == intent.operationID,
+           receipt.enabled == intent.enabled { storeSignedWatchMomentIntent(nil) }
+        let isOn = signedWatchMomentConsentOn
+        if wasOn != isOn {
+            if !isOn {
+                clearSignedWatchMomentNativeTransport()
+                clearWatchMomentIntent()
+            }
+            reconcileWatchRemoteNotificationCategories()
+        }
+        if isOn, let pending = pendingScopedWatchMomentOpen, pending.scope == scope {
+            pendingScopedWatchMomentOpen = nil
+            openWatchMoment(pending.intent)
+        } else if !isOn {
+            pendingScopedWatchMomentOpen = nil
+        }
     }
 
     private var watchNotificationCategories: [String] {
         (watchAskDJNotificationsEnabled ? DJConnectPushRegistrationRequest.defaultNotificationCategories : [])
-            + (watchMomentNotificationsEnabled ? ["dj_moments_v1"] : [])
+            + (hasCurrentSignedWatchMomentNativeToken ? ["dj_moments_v1"] : [])
     }
 
     private func restoreWatchVisiblePushChoice() {
         let choice = watchVisiblePushScope.map { DJConnectWatchVisiblePushChoice.load(from: .standard, scope: $0) }
         applyWatchVisiblePushChoice(choice)
-        if watchMomentNotificationsEnabled,
+        if let data = UserDefaults.standard.data(forKey:Self.signedWatchMomentIntentKey), data.count <= 512,
+           let intent = try? JSONDecoder().decode(DJConnectWatchMomentPreference.Intent.self,from:data),
+           let scope = signedWatchMomentPair?.digest, intent.matches(pairScope:scope) {
+            storedSignedWatchMomentIntent = intent // Comparison only, never replays.
+        }
+        if signedWatchMomentConsentOn,
            let data = UserDefaults.standard.data(forKey: "watch.moment.open.intent.v1"),
            let intent = try? JSONDecoder().decode(DJConnectWatchMomentOpenIntent.self, from: data),
            intent.isPending() {
@@ -3121,57 +3399,145 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private func applyWatchVisiblePushChoice(_ choice: DJConnectWatchVisiblePushChoice?) {
         watchAskDJNotificationsEnabled = choice?.askDJ == true
         if !watchAskDJNotificationsEnabled { dismissAskDJFromPush() }
-        watchMomentNotificationsEnabled = choice?.moments == true
-        if !watchMomentNotificationsEnabled { clearWatchMomentIntent() }
-    }
-
-    func requestWatchNotificationPermission() {
-        guard let scope = watchVisiblePushScope, !isDemoMode,
-              UserDefaults.standard.bool(forKey: "DJConnectWatchFirstSessionPushSetupCompleted") else { return }
-        Task { @MainActor in
-            guard watchVisiblePushScope == scope, !isDemoMode,
-                  await requestAskDJNotificationAuthorization(center: .current()),
-                  watchVisiblePushScope == scope, !isDemoMode else { return }
-            registerStoredPushTokenIfPossible()
-        }
+        // Old local Moments flags are not imported as a signed preference.
     }
 
     func setWatchMomentNotificationsAllowed(_ enabled: Bool) {
-        setWatchVisiblePushChoices(askDJ: watchAskDJNotificationsEnabled, moments: enabled)
+        if enabled {
+            setWatchVisiblePushChoices(askDJ:watchAskDJNotificationsEnabled,signedMomentsOn:true,recheckStoredChoice:true)
+        } else {
+            invalidateWatchAlertPreferenceRequest()
+            submitSignedWatchMomentPreference(false)
+        }
     }
 
     func setWatchAskDJNotificationsAllowed(_ enabled: Bool) {
-        setWatchVisiblePushChoices(askDJ: enabled, moments: watchMomentNotificationsEnabled)
+        setWatchVisiblePushChoices(askDJ:enabled,signedMomentsOn:false,recheckStoredChoice:enabled)
     }
 
-    func setWatchVisiblePushChoices(askDJ: Bool, moments: Bool) {
-        guard let scope = watchVisiblePushScope, !isDemoMode,
-              UserDefaults.standard.bool(forKey: "DJConnectWatchFirstSessionPushSetupCompleted") else { return }
+    func setWatchVisiblePushChoices(askDJ: Bool, signedMomentsOn: Bool, recheckStoredChoice: Bool = false) {
+        guard let scope = watchVisiblePushScope, !isDemoMode else { return }
+        if !askDJ && watchAskDJNotificationsEnabled {
+            invalidateWatchAlertPreferenceRequest()
+            saveWatchAskDJChoice(scope:scope,askDJ:false)
+        }
+        guard isAppForeground, !watchAlertPermissionRequestInProgress, pendingWatchAlertPermissionCommit == nil,
+              recheckStoredChoice || signedMomentsOn || askDJ != watchAskDJNotificationsEnabled else { return }
         let request = UUID()
-        watchNotificationPreferenceRequest = request
-        let retainAskDJ = askDJ && watchAskDJNotificationsEnabled
-        let retainMoments = moments && watchMomentNotificationsEnabled
-        if retainAskDJ != watchAskDJNotificationsEnabled || retainMoments != watchMomentNotificationsEnabled {
-            saveWatchVisiblePushChoices(scope: scope, askDJ: retainAskDJ, moments: retainMoments)
-        }
-        guard askDJ != watchAskDJNotificationsEnabled || moments != watchMomentNotificationsEnabled else { return }
+        watchAlertPermissionAttemptID = request
+        watchAlertPermissionRequestInProgress = true
         Task { @MainActor in
-            guard !Task.isCancelled, !isDemoMode, watchVisiblePushScope == scope,
-                  await requestAskDJNotificationAuthorizationIfNeeded(center: .current(), explicitChoice: true),
-                  watchNotificationPreferenceRequest == request, !isDemoMode,
-                  watchVisiblePushScope == scope else { return }
-            saveWatchVisiblePushChoices(scope: scope, askDJ: askDJ, moments: moments)
+            defer { watchAlertPermissionRequestInProgress = false }
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            guard isAppForeground, watchAlertPreferenceIsCurrent(scope: scope, request: request) else { return }
+            applyWatchAlertDisplayPermission(settings.authorizationStatus, attempted: true)
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                break
+            case .denied:
+                return
+            case .notDetermined:
+                let proceed = await withCheckedContinuation { continuation in
+                    pendingAskDJNotificationAuthorizationContinuation = continuation
+                    isShowingAskDJNotificationPermissionExplanation = true
+                }
+                guard proceed, isAppForeground, watchAlertPreferenceIsCurrent(scope: scope, request: request) else { return }
+                // A user could have changed the OS setting while the explanation was open.
+                let current = await center.notificationSettings().authorizationStatus
+                guard isAppForeground, watchAlertPreferenceIsCurrent(scope: scope, request: request) else { return }
+                let granted: Bool
+                switch current {
+                case .authorized, .provisional, .ephemeral: granted = true
+                case .denied: granted = false
+                case .notDetermined:
+                    do {
+                        granted = try await center.requestAuthorization(options: [.alert, .sound])
+                    } catch {
+                        appendDiagnosticLog("Notificatie toestemming mislukt: \(error.localizedDescription)", level: .warning)
+                        return
+                    }
+                @unknown default: return
+                }
+                guard watchAlertPreferenceIsCurrent(scope: scope, request: request) else { return }
+                applyWatchAlertDisplayPermission(granted ? .authorized : .denied, attempted: true)
+                guard granted else { return }
+            @unknown default:
+                return
+            }
+            // The Apple sheet can briefly make the app inactive. Keep only the user's exact
+            // pending choices in memory; apply only when the original scope is active again.
+            pendingWatchAlertPermissionCommit = (scope, request, askDJ, signedMomentsOn)
+            commitPendingWatchAlertPermissionIfForeground()
         }
     }
 
-    private func saveWatchVisiblePushChoices(scope: String, askDJ: Bool, moments: Bool) {
+    func refreshWatchAlertDisplayPermission() async {
+        guard isAppForeground, let scope = watchVisiblePushScope, !isDemoMode,
+              !watchAlertPermissionRequestInProgress, pendingWatchAlertPermissionCommit == nil else { return }
+        let request = watchAlertPermissionAttemptID
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        guard isAppForeground, watchAlertPreferenceIsCurrent(scope: scope, request: request),
+              !watchAlertPermissionRequestInProgress, pendingWatchAlertPermissionCommit == nil else { return }
+        applyWatchAlertDisplayPermission(settings.authorizationStatus)
+    }
+
+    private func applyWatchAlertDisplayPermission(_ status: UNAuthorizationStatus, attempted: Bool = false) {
+        switch status {
+        case .authorized, .provisional, .ephemeral:
+            watchAlertDisplayPermissionGranted = true
+            watchNotificationSettingsRequired = false
+        case .denied:
+            watchAlertDisplayPermissionGranted = false
+            watchNotificationSettingsRequired = attempted || watchNotificationSettingsRequired
+                || watchAskDJNotificationsEnabled || watchMomentNotificationsEnabled
+        case .notDetermined:
+            watchAlertDisplayPermissionGranted = false
+            watchNotificationSettingsRequired = false
+        @unknown default:
+            watchAlertDisplayPermissionGranted = false
+            watchNotificationSettingsRequired = false
+        }
+    }
+
+    private func watchAlertPreferenceIsCurrent(scope: String, request: UUID) -> Bool {
+        !Task.isCancelled && !isDemoMode && watchVisiblePushScope == scope && watchAlertPermissionAttemptID == request
+    }
+
+    private func commitPendingWatchAlertPermissionIfForeground() {
+        guard isAppForeground, let pending = pendingWatchAlertPermissionCommit else { return }
+        pendingWatchAlertPermissionCommit = nil
+        guard watchAlertPreferenceIsCurrent(scope: pending.scope, request: pending.request) else { return }
+        if pending.askDJ != watchAskDJNotificationsEnabled {
+            saveWatchAskDJChoice(scope:pending.scope,askDJ:pending.askDJ)
+        }
+        if pending.signedMomentsOn { submitSignedWatchMomentPreference(true) }
+    }
+
+    private func invalidateWatchAlertPreferenceRequest() {
+        watchAlertPermissionAttemptID = UUID()
+        watchNotificationPreferenceRequest = UUID()
+        pendingWatchAlertPermissionCommit = nil
+        if pendingAskDJNotificationAuthorizationContinuation != nil {
+            watchAlertExplanationContinued = false
+            isShowingAskDJNotificationPermissionExplanation = false
+            didDismissWatchAlertPermissionExplanation()
+        }
+    }
+
+    private func saveWatchAskDJChoice(scope: String, askDJ: Bool) {
         guard watchVisiblePushScope == scope else { return }
-        var choice = DJConnectWatchVisiblePushChoice.load(from: .standard, scope: scope)
-        choice.choose(askDJ: askDJ, moments: moments)
-        choice.save(in: .standard)
+        var choice = DJConnectWatchVisiblePushChoice.load(from:.standard,scope:scope)
+        choice.choose(askDJ:askDJ,moments:false)
+        choice.save(in:.standard)
         applyWatchVisiblePushChoice(choice)
-        UserDefaults.standard.removeObject(forKey: registeredPushSignatureKey)
-        if watchNotificationCategories.isEmpty {
+        reconcileWatchRemoteNotificationCategories()
+    }
+
+    private func reconcileWatchRemoteNotificationCategories() {
+        watchNotificationPreferenceRequest = UUID()
+        UserDefaults.standard.removeObject(forKey:registeredPushSignatureKey)
+        if watchNotificationCategories.isEmpty && !signedWatchMomentConsentOn {
             pushRegistrationTask?.cancel()
             unregisterPushNotifications()
         } else {
@@ -3184,7 +3550,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         if let id = response.pushRevokedRegistrationID, let categories = response.pushRevokedCategories,
            choice.observeRevocation(id: id, categories: categories) {
             choice.save(in: .standard)
-            watchNotificationPreferenceRequest = UUID()
+            invalidateWatchAlertPreferenceRequest()
             pushRegistrationTask?.cancel()
             pendingWatchPushRegistration = nil
             applyWatchVisiblePushChoice(choice)
@@ -3201,7 +3567,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     func shouldRefreshForForegroundWatchMoment(_ intent: DJConnectWatchMomentOpenIntent) -> Bool {
-        watchMomentNotificationsEnabled && isAppForeground && canUseBackend && !isDemoMode &&
+        signedWatchMomentConsentOn && isAppForeground && canUseBackend && !isDemoMode &&
             intent.isPending() && foregroundSession.current()?.session?.id == intent.sessionID
     }
 
@@ -3215,11 +3581,20 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
     @Published private(set) var watchMomentOpenIntent: DJConnectWatchMomentOpenIntent?
     func openWatchMoment(_ intent: DJConnectWatchMomentOpenIntent) {
-        guard watchMomentNotificationsEnabled, intent.isPending() else { return }
+        guard intent.isPending(), let scope = signedWatchMomentPair?.digest,
+              currentSignedWatchMomentIntent?.enabled != false else { return }
+        guard signedWatchMomentConsentOn else {
+            // A cold notification tap may precede the current preference GET.
+            // Retain only the bounded locator for this exact pair, not content.
+            pendingScopedWatchMomentOpen = (scope,intent)
+            if isAppForeground { Task { await refreshSignedWatchMomentPreference() } }
+            return
+        }
         watchMomentOpenIntent = intent
         UserDefaults.standard.set(try? JSONEncoder().encode(intent), forKey: "watch.moment.open.intent.v1")
     }
     func clearWatchMomentIntent() {
+        pendingScopedWatchMomentOpen = nil
         watchMomentOpenIntent = nil
         UserDefaults.standard.removeObject(forKey: "watch.moment.open.intent.v1")
     }
@@ -3483,11 +3858,19 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     func resetPairing() {
+        foregroundSessionAuthorizationEpoch = UUID()
+        cancelForegroundSessionWake()
         needsCompanionPairingRepair = false
         watchWidgetPushChoice = nil
         watchWidgetPushWithdrawal = nil
         nativePushOrigin = ""
         nativePushOriginPairing = ""
+        signedWatchMomentGeneration = UUID()
+        signedWatchMomentTask?.cancel()
+        signedWatchMomentTask = nil
+        signedWatchMomentObservation = nil
+        clearSignedWatchMomentNativeTransport()
+        storeSignedWatchMomentIntent(nil)
         UserDefaults.standard.removeObject(forKey: DJConnectWatchWidgetConsent.storageKey)
         watchWidgetDisplayEnabled = false
         publishStackEntry(nil)
@@ -3498,7 +3881,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         appendDiagnosticLog("Koppeling resetten")
         stopVoiceActivationListening(status: .paused)
         unregisterPushNotifications()
-        watchNotificationPreferenceRequest = UUID()
+        invalidateWatchAlertPreferenceRequest()
+        watchNotificationSettingsRequired = false
+        watchAlertDisplayPermissionGranted = false
         pushRegistrationTask?.cancel()
         pendingWatchPushRegistration = nil
         DJConnectWatchVisiblePushChoice.clear(in: .standard)
@@ -5410,7 +5795,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         let preview = Self.notificationPreview(from: text)
         Task {
             let center = UNUserNotificationCenter.current()
-            guard await requestAskDJNotificationAuthorizationIfNeeded(center: center) else {
+            guard await watchOSAllowsAlerts(center: center) else {
                 appendDiagnosticLog("Ask DJ notificatie overgeslagen: geen toestemming", level: .debug)
                 return
             }
@@ -5436,79 +5821,31 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         }
     }
 
-    private func requestAskDJNotificationAuthorizationIfNeeded(center: UNUserNotificationCenter, explicitChoice: Bool = false) async -> Bool {
-        guard paired, !isDemoMode, UserDefaults.standard.bool(forKey: "DJConnectWatchFirstSessionPushSetupCompleted") else { return false }
-        let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
-        case .authorized, .provisional, .ephemeral:
-            watchNotificationSettingsRequired = false
-            return true
-        case .notDetermined:
-            guard explicitChoice || !hasRequestedAskDJNotificationPermission else {
-                return false
-            }
-            let shouldRequestSystemPermission = await withCheckedContinuation { continuation in
-                pendingAskDJNotificationAuthorizationContinuation?.resume(returning: false)
-                pendingAskDJNotificationAuthorizationContinuation = continuation
-                isShowingAskDJNotificationPermissionExplanation = true
-            }
-            guard shouldRequestSystemPermission else {
-                return false
-            }
-            return await requestAskDJNotificationAuthorization(center: center)
-        case .denied:
-            watchNotificationSettingsRequired = true
-            return false
-        @unknown default:
-            return false
-        }
-    }
-
     func continueAfterAskDJNotificationPermissionExplanation() {
+        watchAlertExplanationContinued = true
         isShowingAskDJNotificationPermissionExplanation = false
-        hasRequestedAskDJNotificationPermission = true
-        pendingAskDJNotificationAuthorizationContinuation?.resume(returning: true)
-        pendingAskDJNotificationAuthorizationContinuation = nil
     }
 
     func cancelAskDJNotificationPermissionExplanation() {
+        watchAlertExplanationContinued = false
         isShowingAskDJNotificationPermissionExplanation = false
-        appendDiagnosticLog("Ask DJ notificatie uitleg geannuleerd", level: .debug)
-        pendingAskDJNotificationAuthorizationContinuation?.resume(returning: false)
+    }
+
+    func didDismissWatchAlertPermissionExplanation() {
+        let continuation = pendingAskDJNotificationAuthorizationContinuation
         pendingAskDJNotificationAuthorizationContinuation = nil
+        let proceed = watchAlertExplanationContinued
+        watchAlertExplanationContinued = false
+        continuation?.resume(returning: proceed)
     }
 
-    private func requestAskDJNotificationAuthorization(
-        center: UNUserNotificationCenter, registerWithSystem: Bool = true
-    ) async -> Bool {
-        do {
-            let granted = try await center.requestAuthorization(options: [.alert, .sound])
-            watchNotificationSettingsRequired = !granted
-            if granted, registerWithSystem {
-                WKApplication.shared().registerForRemoteNotifications()
-            }
-            return granted
-        } catch {
-            appendDiagnosticLog("Notificatie toestemming mislukt: \(error.localizedDescription)", level: .warning)
-            return false
-        }
-    }
-
-    private func requestRemoteNotificationAuthorizationIfNeeded(
-        center: UNUserNotificationCenter, allowSystemPrompt: Bool
-    ) async -> Bool {
+    private func watchOSAllowsAlerts(center: UNUserNotificationCenter) async -> Bool {
         let settings = await center.notificationSettings()
         logPush("notification permission status=\(Self.notificationAuthorizationStatusName(settings.authorizationStatus))")
         switch settings.authorizationStatus {
-        case .authorized, .provisional, .ephemeral:
-            return true
-        case .notDetermined:
-            guard allowSystemPrompt else { return false }
-            return await requestAskDJNotificationAuthorization(center: center, registerWithSystem: false)
-        case .denied:
-            return false
-        @unknown default:
-            return false
+        case .authorized, .provisional, .ephemeral: return true
+        case .notDetermined, .denied: return false
+        @unknown default: return false
         }
     }
 
@@ -6418,5 +6755,20 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             }
         }
         return error.localizedDescription
+    }
+}
+
+
+// The generic Core observation may describe the ordinary portable route,
+// which does not own the Watch's separate paired Ask DJ registration.
+private enum DJConnectWatchPushReadbackAuthority {
+    static func observation(_ remote: DJConnectPushChannelStatus?, for channel: DJConnectPushChannel,
+                            client: DJConnectClientType) -> DJConnectPushChannelStatus? {
+        guard client == .watchos, channel == .askDJ, channel.isSupported(on: client),
+              remote?.channels.first(where: { $0.channel == channel })?.state == .unsupported
+        else { return remote }
+        // Keep the honest local pairing, permission and registration status.
+        // This is applicability only, never provider or display evidence.
+        return nil
     }
 }

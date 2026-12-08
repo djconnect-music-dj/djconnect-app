@@ -105,9 +105,26 @@ jobs:
               export DJC_APPLE_RELAY_OPERATION="$OPERATION"
               manifest_file=PLATFORM_4_1_APPLE_40587_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.19 ;;
+            release-apple-internal-4.1.20-40588-iphone-watch-moment-attest)
+              test "$GITHUB_REF" = refs/heads/main && test "$CANDIDATE_SHA" = "$GITHUB_SHA"
+              test "$OPERATION" = signed_host_receipt_only
+              export DJC_APPLE_RELAY_OPERATION="$OPERATION"
+              manifest_file=PLATFORM_4_1_APPLE_40588_IPHONE_WATCH_MOMENT_ATTEST_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.20 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
-          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/main/docs/release/$manifest_file" --output "$manifest"
+          core_manifest_ref=main
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest ]]; then
+            core_manifest_ref="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
+            printf '%s' "$core_manifest_ref" | grep -Eq '^[0-9a-f]{40}$'
+          fi
+          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$core_manifest_ref/docs/release/$manifest_file" --output "$manifest"
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest ]]; then
+            jq -e '.deployment_constraints.dispatch_now == [] and .deployment_constraints.signing_receipt_only == ["iphone"] and
+              .deployment_constraints.watch_moment_first_key_v1.operation == "signed_host_receipt_only"' "$manifest" >/dev/null
+            echo "watch_core_manifest_ref=$core_manifest_ref" >> "$GITHUB_OUTPUT"
+            echo "watch_core_manifest_sha256=$(shasum -a 256 "$manifest" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          fi
           manifest_status="$(jq -r '.status' "$manifest")"
           case "$manifest_status" in
             APPROVED_DEPLOYMENT_DISPATCH_PENDING|APPROVED_PARTIAL_DEPLOYMENT_OPERATIONAL) ;;
@@ -157,6 +174,8 @@ jobs:
           ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
           MANIFEST_ID: ${{ inputs.manifest_id }}
           OPERATION: ${{ inputs.operation }}
+          WATCH_CORE_MANIFEST_REF: ${{ steps.validate.outputs.watch_core_manifest_ref }}
+          WATCH_CORE_MANIFEST_SHA256: ${{ steps.validate.outputs.watch_core_manifest_sha256 }}
         run: |
           set -euo pipefail
           test "$(shasum -a 256 artifact.zip | awk '{print $1}')" = "$ARTIFACT_SHA256"
@@ -179,6 +198,26 @@ jobs:
             fi
           }
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_bundle/Info.plist")" = dev.djconnect.ios
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest ]]; then
+            test "$OPERATION" = signed_host_receipt_only
+            printf '%s' "$WATCH_CORE_MANIFEST_REF" | grep -Eq '^[0-9a-f]{40}$'
+            printf '%s' "$WATCH_CORE_MANIFEST_SHA256" | grep -Eq '^[0-9a-f]{64}$'
+            manifest="$staging/approved-watch-manifest.json"
+            curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$WATCH_CORE_MANIFEST_REF/docs/release/PLATFORM_4_1_APPLE_40588_IPHONE_WATCH_MOMENT_ATTEST_OPERATIONAL_MANIFEST.json" --output "$manifest"
+            test "$(shasum -a 256 "$manifest" | awk '{print $1}')" = "$WATCH_CORE_MANIFEST_SHA256"
+            test -n "$WATCH_UDID"
+            umask 077
+            plan="$staging/watch-signing-inputs"
+            args=(--approved-manifest "$manifest" --approved-manifest-sha256 "$WATCH_CORE_MANIFEST_SHA256"
+                  --verified-archive artifact.zip --phone-app "$app_bundle")
+            /usr/bin/python3 Tools/release/protected_watch_moment_relay.py prepare "${args[@]}" --output "$plan"
+            Tools/release/resign_internal_ios_bundle.sh "$app_bundle" "$SIGNING_IDENTITY" "$IPHONE_UDID" "$WATCH_UDID" "$plan"
+            record_signed_iphone_host
+            watch_receipt="ordinary-watch-moment-signed-distribution-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+            /usr/bin/python3 Tools/release/protected_watch_moment_relay.py receipt "${args[@]}" --output "$watch_receipt"
+            echo "watch_moment_receipt=$watch_receipt" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads || "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40559-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40560-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40566-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.2-40570-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.4-40572-iphone-only ]]; then
             expected_build=40546
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads ]; then expected_build=40555; fi
@@ -267,4 +306,11 @@ jobs:
         with:
           name: native-widget-signed-distribution
           path: native-widget-signed-distribution-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
+      - name: Retain redacted receipt-only Watch Moment signed distribution
+        if: inputs.operation == 'signed_host_receipt_only' && steps.install.outputs.watch_moment_receipt != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ordinary-watch-moment-signed-distribution
+          path: ${{ steps.install.outputs.watch_moment_receipt }}
           if-no-files-found: error

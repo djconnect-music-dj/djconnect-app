@@ -1751,7 +1751,7 @@
 "ui.surface.push.widget" = "Widget";
 "ui.surface.push.widget.detail" = "Houd je sessie actueel zodra je de DJConnect-widget plaatst.";
 "ui.surface.push.activity" = "Live Activity";
-"ui.surface.push.activity.detail" = "Toon je huidige sessie op het toegangsscherm en, waar beschikbaar, in het Dynamic Island.";
+"ui.surface.push.activity.detail" = "Toon je sessie op het toegangsscherm en in het Dynamic Island. Houdt een bestaande Live Activity waar ondersteund bij met statusupdates.";
 
 "ui.vibecast.destinations.choose_screen" = "Kies je scherm";
 "ui.vibecast.destinations.description" = "Met VibeCast toon je je DJ-sessie op een tv of ander scherm.";
@@ -2011,8 +2011,6 @@
 "ui.push.readiness.ready_to_verify" = "Klaar voor een apparaattest";
 "ui.push.readiness.not_delivery_proof" = "Deze status laat niet zien of iets is bezorgd of weergegeven.";
 
-"ui.surface.push.activity_neutral_update" = "Statusupdates voor een bestaande live activiteit";
 
-"ui.surface.push.activity_neutral_update.detail" = "Kies dit voordat je een DJ-sessie start. Updates tonen alleen status en starten nooit een activiteit. Zet Live activiteiten uit om deze updates tijdens een sessie in te trekken.";
 
 "ui.surface.push.activity_status_updated" = "Status bijgewerkt";

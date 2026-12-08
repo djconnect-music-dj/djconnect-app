@@ -18644,16 +18644,6 @@ struct SettingsView: View {
                         nativePushConsentToggle(.widget, title: "ui.surface.push.widget")
                         #if os(iOS)
                         nativePushConsentToggle(.liveActivityUpdate, title: "ui.surface.push.activity")
-                        if DJConnectOrdinaryLiveActivityUpdateScope.declaredByHost,
-                           model.nativePushAllowed(.liveActivityUpdate) {
-                            pushSettingsToggle(title: "ui.surface.push.activity_neutral_update", isOn: Binding(
-                                get: { model.neutralActivityUpdatesEnabled },
-                                set: { model.setNeutralActivityUpdatesEnabled($0) }
-                            ))
-                            .disabled(!model.canChooseNeutralActivityUpdates)
-                            .accessibilityIdentifier("settings-neutral-activity-updates")
-                            .djCompactSettingsListRow()
-                        }
                         #endif
                     }
                     PermissionStatusRow(

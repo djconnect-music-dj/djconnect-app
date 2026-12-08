@@ -151,7 +151,7 @@ import Testing
     @Test func normalChoicesUseConfirmedVisibleRecipientAndWithdrawIndependently() async throws {
         let journal = Journal()
         var recorded: [(String, String)] = []
-        func reconcile(_ wanted: Set<Alert.Channel>, token: Data?, registration: String?) async throws {
+        func reconcile(_ wanted: Set<Alert.Channel>, token: Data?, registration: String?) async throws -> Set<DJConnectPushChannel> {
             try await Alert.reconcile(wanted: wanted, nativeToken: token, registrationID: registration,
                 scope: "app-lifecycle", transport: "current-transport", pairingGeneration: pairing,
                 environment: "production", storage: journal.storage, isCurrent: { true }) { path, bytes in
@@ -166,14 +166,32 @@ import Testing
                 }
         }
 
-        try await reconcile([.askDJ, .moments], token: first, registration: nil)
+        #expect(try await reconcile([.askDJ, .moments], token: first, registration: nil) == [])
         #expect(recorded.isEmpty)
-        try await reconcile([.askDJ, .moments], token: first, registration: "recipient-a")
-        try await reconcile([.askDJ, .moments], token: first, registration: "recipient-a")
-        try await reconcile([.moments], token: nil, registration: nil)
+        #expect(try await reconcile([.askDJ, .moments], token: first, registration: "recipient-a") == [.askDJ, .moments])
+        #expect(try await reconcile([.askDJ, .moments], token: first, registration: "recipient-a") == [.askDJ, .moments])
+        #expect(try await reconcile([.moments], token: nil, registration: nil) == [])
         #expect(recorded.map { $0.0 + "/" + $0.1 } == ["register/ask_dj", "register/dj_moments_v1", "withdraw/ask_dj"])
         #expect(journal.state.choices["ask_dj"]?.enabled == false)
         #expect(journal.state.choices["dj_moments_v1"]?.enabled == true)
+    }
+
+    @Test func recipientWithoutExactResolvedChoiceNeverConfirmsAChannel() {
+        let journal = Journal()
+        let currentID = "recipient-current"
+        journal.state.recipient = .init(registrationID: currentID, generation: 2)
+        #expect(journal.state.confirmedChannels(wanted: [.askDJ, .moments], registrationID: currentID) == [])
+        journal.state.choices[Alert.Channel.askDJ.rawValue] = .init(
+            enabled: true, registrationID: "previous-before-confirmed-rotation", consentGeneration: askConsent)
+        #expect(journal.state.confirmedChannels(wanted: [.askDJ, .moments], registrationID: currentID) == [.askDJ])
+        #expect(journal.state.confirmedChannels(wanted: [.askDJ], registrationID: "stale-recipient") == [])
+        #expect(journal.state.confirmedChannels(wanted: [.moments], registrationID: currentID) == [])
+        for lane in ["ask_dj", "recipient"] {
+            journal.state.pending[lane] = .init(operationID: UUID().uuidString.lowercased(),
+                action: lane == "recipient" ? .rotate : .withdraw, transportOperationID: "transport")
+            #expect(journal.state.confirmedChannels(wanted: [.askDJ], registrationID: currentID) == [])
+            journal.state.pending = [:]
+        }
     }
 
     @Test func readbackUsesThePendingActionAndCurrentPairedTransportWithoutSendingTokenAgain() async throws {

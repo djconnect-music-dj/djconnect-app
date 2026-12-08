@@ -1751,7 +1751,7 @@
 "ui.surface.push.widget" = "Widget";
 "ui.surface.push.widget.detail" = "Keep your session up to date when you add the DJConnect widget.";
 "ui.surface.push.activity" = "Live Activity";
-"ui.surface.push.activity.detail" = "Show your current session on the Lock Screen and in the Dynamic Island where available.";
+"ui.surface.push.activity.detail" = "Show your session on the Lock Screen and in the Dynamic Island. Keeps an existing Live Activity current where supported.";
 
 "ui.vibecast.destinations.choose_screen" = "Choose your screen";
 "ui.vibecast.destinations.description" = "VibeCast shows your DJ session on a TV or other display.";
@@ -2011,8 +2011,6 @@
 "ui.push.readiness.ready_to_verify" = "Ready for a device test";
 "ui.push.readiness.not_delivery_proof" = "This status does not show whether anything was delivered or displayed.";
 
-"ui.surface.push.activity_neutral_update" = "Status updates for an existing Live Activity";
 
-"ui.surface.push.activity_neutral_update.detail" = "Choose before starting a DJ session. Remote updates show status only and never start an activity. Turn off Live Activities to revoke these updates during a session.";
 
 "ui.surface.push.activity_status_updated" = "Status updated";

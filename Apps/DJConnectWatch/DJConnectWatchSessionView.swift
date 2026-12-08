@@ -37,11 +37,6 @@ struct DJConnectWatchSessionView: View {
                     }
                 } else if let snapshot = state.current(at: now) {
                     if let session = snapshot.session {
-                        if let started = DJConnectHistoryEntry.date(session.startedAt) {
-                            Text(text("ui.session.started_at") + " " + started.formatted(.dateTime.day().month().hour().minute().locale(Locale(identifier: model.language))))
-                                .font(.caption2).foregroundStyle(.secondary)
-                                .listRowBackground(Color.clear)
-                        }
                         sessionSettingsRows(id: session.id, binding: snapshot.settings.binding, mood: session.selectedMood,
                                             presence: session.selectedPresence, persona: session.selectedPersona)
                         let current = session.broadcast.nativeCurrentMoment(at: now, spotifyAttributionAvailable: true)
@@ -87,6 +82,11 @@ struct DJConnectWatchSessionView: View {
                         .buttonStyle(.plain)
                         .disabled(state.isChanging || state.isRefreshing || state.outcomeUnknown || settings.hasUncertainOperation)
                         .accessibilityIdentifier("watch-session-end")
+                    }
+                    if let session = snapshot.session, let started = DJConnectHistoryEntry.date(session.startedAt) {
+                        Text(text("ui.session.started_at") + " " + started.formatted(.dateTime.day().month().hour().minute().locale(Locale(identifier: model.language))))
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .listRowBackground(Color.clear)
                     }
                 } else {
                     Text(text(model.canUseBackend ? (state.failureKey ?? (state.unavailable ? "watch.session.retry" : "watch.session.loading")) : "watch.session.connect_phone"))
@@ -323,21 +323,32 @@ private struct DJConnectWatchSharedDJSettingsView: View {
                    }), change: change)
     }
 
-    private func choiceLink(title: String, values: [(String, String)], selected: String,
+    @ViewBuilder private func choiceLink(title: String, values: [(String, String)], selected: String,
                             unavailableTitle: String, field: String? = nil, icons: [String: String] = [:], disabledValues: Set<String> = [],
                             change: @escaping (String) -> Void) -> some View {
-        NavigationLink {
+        let selectedTitle = values.first { $0.0 == selected }?.1 ?? unavailableTitle
+        let stacksValue = field == "output" || field == "voice"
+        let link = NavigationLink {
             DJConnectWatchSettingsChoices(title: title, values: values, selected: selected,
                 unavailableTitle: unavailableTitle, icons: icons, disabledValues: disabledValues, change: change)
         } label: {
             HStack(spacing: 10) {
-                LabeledContent(title, value: values.first { $0.0 == selected }?.1 ?? unavailableTitle)
+                if stacksValue {
+                    DJConnectWatchStackedPreferenceLabel(title: title, value: selectedTitle)
+                } else {
+                    LabeledContent(title, value: selectedTitle)
+                }
                 if let field, ["mood", "presence", "persona", "output", "voice"].contains(field) {
                     selectedIcon(field: field, value: selected)
                         .frame(width: 22)
                         .accessibilityHidden(true)
                 }
             }
+        }
+        if stacksValue {
+            link.accessibilityLabel(Text(title)).accessibilityValue(Text(selectedTitle))
+        } else {
+            link
         }
     }
 
@@ -367,6 +378,22 @@ private struct DJConnectWatchSharedDJSettingsView: View {
         default:
             EmptyView()
         }
+    }
+}
+
+private struct DJConnectWatchStackedPreferenceLabel: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(value).font(.caption).foregroundStyle(.secondary)
+        }
+        .lineLimit(nil)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
