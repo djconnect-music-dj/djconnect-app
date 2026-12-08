@@ -15965,3 +15965,67 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
     #expect(!model.momentNotificationsEnabled)
     #expect(!defaults.bool(forKey: "DJConnectMomentNotificationsEnabled"))
 }
+
+
+@Test(.isolatedClientResources) func fivePushReadinessSeparatesLocalPrerequisitesFromServerAndDisplay() throws {
+    func json(_ firstReason: String, _ firstState: String) throws -> DJConnectPushChannelStatus {
+        let channels = DJConnectPushChannel.allCases.map { channel -> [String: Any] in
+            ["channel": channel.rawValue,
+             "state": channel == .askDJ ? firstState : "unknown",
+             "first_missing_evidence": channel == .askDJ ? firstReason : "provider_or_device_evidence"]
+        }
+        return try JSONDecoder().decode(DJConnectPushChannelStatus.self,
+            from: JSONSerialization.data(withJSONObject: ["contract_version": 1, "channels": channels]))
+    }
+    let unknown = try json("provider_or_device_evidence", "unknown")
+    let foreign = try json("not_a_proven_reason", "unsupported")
+    #expect(unknown.isValid)
+    #expect(DJConnectPushChannel.allCases.map(\.rawValue) == ["ask_dj", "moments", "widgetkit", "live_activity", "watch_smart_stack"])
+    #expect(DJConnectPushChannel.liveActivity.isSupported(on: .ios))
+    #expect(!DJConnectPushChannel.liveActivity.isSupported(on: .macos))
+    #expect(DJConnectPushChannel.watchSmartStack.isSupported(on: .watchos))
+    #expect(!DJConnectPushChannel.widgetKit.isSupported(on: .watchos))
+    #expect(DJConnectPushChannelReadiness.evaluate(channel: .askDJ, client: .ios, paired: false, optedIn: true,
+        blockers: [], locallyConfirmed: true, core: unknown) == .pairNotCurrent)
+    #expect(DJConnectPushChannelReadiness.evaluate(channel: .askDJ, client: .ios, paired: true, optedIn: true,
+        blockers: [.permission, .signing], locallyConfirmed: true, core: foreign) == .permission)
+    #expect(DJConnectPushChannelReadiness.evaluate(channel: .askDJ, client: .ios, paired: true, optedIn: true,
+        blockers: [], locallyConfirmed: false, core: unknown) == .awaitingConfirmation)
+    #expect(DJConnectPushChannelReadiness.evaluate(channel: .askDJ, client: .ios, paired: true, optedIn: true,
+        blockers: [], locallyConfirmed: true, core: foreign) == .readyToVerify)
+    #expect(DJConnectPushChannelReadiness.evaluate(channel: .widgetKit, client: .watchos, paired: true, optedIn: true,
+        blockers: [], locallyConfirmed: true) == .unsupported)
+}
+
+@Test(.isolatedClientResources) func fivePushStatusUsesOnlyPairedGETCoordinates() throws {
+    let identity = DJConnectIdentity(deviceID: "djconnect-macos-8F3A2C91B45D", deviceName: "Local Mac",
+                                     clientType: .macos, platform: .macos, firmware: "4.1.0")
+    let client = DJConnectClient(baseURL: try #require(URL(string: "https://ha.example")), identity: identity,
+        tokenStore: DJConnectInMemoryTokenStore(token: "paired-test-token"))
+    let request = try client.pushChannelStatusRequest()
+    #expect(request.httpMethod == "GET")
+    #expect(request.url?.path == "/api/djconnect/v1/push/channel-status")
+    #expect(request.url?.query == nil)
+    #expect(request.httpBody == nil)
+    #expect(request.value(forHTTPHeaderField: "X-DJConnect-Device-Name") == nil)
+    #expect(request.value(forHTTPHeaderField: "X-DJConnect-Client-Type") == "macos")
+    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer paired-test-token")
+    #expect(request.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+}
+
+@Test(.isolatedClientResources) func ordinaryNeutralActivityDisplayUsesBoundedFoundationDateAndNoPrivateFrame() throws {
+    let now = Date(timeIntervalSinceReferenceDate: 820_000_010)
+    func snapshot(_ wire: String) throws -> DJConnectSessionSurfaceSnapshot {
+        try JSONDecoder().decode(DJConnectSessionSurfaceSnapshot.self, from: Data(wire.utf8))
+    }
+    let neutral = try snapshot(#"{"observedAt":820000000,"expiresAt":820000090}"#)
+    #expect(neutral.neutralActivityFreshness(at: now, systemStale: false) ==
+        Date(timeIntervalSinceReferenceDate: 820_000_000))
+    #expect(neutral.rich == nil && neutral.playbackObservation == nil)
+    #expect(neutral.neutralActivityFreshness(at: now, systemStale: true) == nil)
+    #expect(neutral.neutralActivityFreshness(at: Date(timeIntervalSinceReferenceDate: 820_000_095), systemStale: false) == nil)
+    let tooLong = try snapshot(#"{"observedAt":820000000,"expiresAt":820000121}"#)
+    #expect(tooLong.neutralActivityFreshness(at: now, systemStale: false) == nil)
+    let terminal = try snapshot(#"{"observedAt":820000000,"expiresAt":820000000}"#)
+    #expect(terminal.neutralActivityFreshness(at: now, systemStale: false) == nil)
+}

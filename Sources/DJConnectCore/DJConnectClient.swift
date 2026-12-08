@@ -3354,6 +3354,42 @@ public final class DJConnectClient: Sendable {
         return request
     }
 
+    /// Optional paired Core diagnostic. Older Core, refusal or schema drift is
+    /// readback unavailable and may not alter the native registration.
+    @MainActor public func readPushChannelStatus(
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async -> DJConnectPushChannelStatus? {
+        guard isCurrent(), let request = try? pushChannelStatusRequest() else { return nil }
+        do {
+            let response = try await DJConnectBoundedHTTPTransport.send(
+                request, using: sessionProjectionSession, maximumBytes: 4096,
+                beforeDispatch: { guard isCurrent() else { throw CancellationError() } },
+                validateResponse: { http in
+                    guard http.statusCode == 200, http.mimeType?.lowercased() == "application/json",
+                          http.value(forHTTPHeaderField: "Cache-Control")?.lowercased()
+                            .split(separator: ",").contains(where: { $0.trimmingCharacters(in: .whitespaces) == "no-store" }) == true
+                    else { throw DJConnectError.invalidResponse }
+                    return "application/json"
+                })
+            guard isCurrent(),
+                  let status = try? decoder.decode(DJConnectPushChannelStatus.self, from: response.data),
+                  status.isValid else { return nil }
+            return status
+        } catch { return nil }
+    }
+
+    func pushChannelStatusRequest() throws -> URLRequest {
+        var request = try authenticatedRequest(path: "/api/djconnect/v1/push/channel-status")
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(nil, forHTTPHeaderField: "X-DJConnect-Device-Name")
+        request.setValue(nil, forHTTPHeaderField: "X-DJConnect-Client-ID")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        return request
+    }
+
     private func authenticatedRequest(path: String) throws -> URLRequest {
         try authenticatedRequest(url: endpoint(path: path))
     }

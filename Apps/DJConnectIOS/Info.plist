@@ -123,6 +123,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>DJConnectOrdinaryActivityKitUpdateScope</key>
+	<string>neutral_existing_activity_v1</string>
 	<key>DJConnectInternalAPNSEnvironment</key>
 	<string>$(DJCONNECT_APNS_SIGNING_ENVIRONMENT)</string>
 </dict>

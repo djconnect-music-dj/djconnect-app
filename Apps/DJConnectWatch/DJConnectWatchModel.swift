@@ -468,6 +468,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var watchWidgetScope: WatchWidgetScope?
     private var watchWidgetGrant: String?
     private var watchWidgetEpoch = UUID()
+    private var watchWidgetPlacement: (pairing: String, placed: Bool)?
+    private var watchAlertPermission: (pairing: String, authorized: Bool)?
+    private var pushChannelCoreObservation: (pairing: String, origin: String,
+        expiresAt: ContinuousClock.Instant, status: DJConnectPushChannelStatus)?
     private var watchWidgetRefreshing = false
     private var watchWidgetEnrollmentTask: Task<Void, Never>?
     private let watchWidgetOnlinePushOwner = DJConnectSurfacePushTaskOwner(role: .widget)
@@ -660,6 +664,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             )
             guard !isDemoMode, watchVisiblePushScope == scope,
                   watchNotificationPreferenceRequest == preference, !watchNotificationCategories.isEmpty else { return }
+            watchAlertPermission = (scope, authorized)
             guard authorized else {
                 logPush("remote notification registration not started permission_granted=false", level: .warning)
                 return
@@ -1244,8 +1249,10 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         let kinds = Set(["DJConnectComplication", "DJConnectNowPlayingComplication", "DJConnectQueueComplication",
             "DJConnectPlaylistsComplication", "DJConnectTrackInsightComplication", "DJConnectAskDJComplication"])
         let configurations = try await WidgetCenter.shared.currentConfigurations()
-        guard valid() else { return false }
-        guard configurations.contains(where: { kinds.contains($0.kind) && $0.family == .accessoryRectangular }) else {
+        guard valid(), let pairing = companionPairingIntent?.identifier else { return false }
+        let placed = configurations.contains(where: { kinds.contains($0.kind) && $0.family == .accessoryRectangular })
+        watchWidgetPlacement = (pairing, placed)
+        guard placed else {
             let previousGrant = watchWidgetGrant
             clearOwnWatchWidget()
             if let previousGrant {
@@ -3033,6 +3040,59 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
               pairing.deviceID == identity.deviceID, let bearer = try? tokenStore.loadToken(),
               !bearer.isEmpty else { return nil }
         return Self.pushTokenHash("\(pairing.identifier)|\(bearer)")
+    }
+
+    func refreshPushChannelReadback() async {
+        pushChannelCoreObservation = nil
+        guard isAppForeground, !isDemoMode, let scope = watchVisiblePushScope,
+              let pairing = companionPairingIntent?.identifier, nativePushOriginPairing == pairing,
+              let route = URL(string: nativePushOrigin), DJConnectHybridTransport.trustedOrigin(route) else { return }
+        let origin = nativePushOrigin
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && self.isAppForeground && !self.isDemoMode && self.watchVisiblePushScope == scope &&
+                self.companionPairingIntent?.identifier == pairing && self.nativePushOriginPairing == pairing &&
+                self.nativePushOrigin == origin
+        }
+        let client = DJConnectClient(baseURL: route, identity: identity, tokenStore: tokenStore)
+        guard let status = await client.readPushChannelStatus(isCurrent: current), current() else { return }
+        pushChannelCoreObservation = (scope, origin, ContinuousClock.now.advanced(by: .seconds(30)), status)
+        objectWillChange.send()
+    }
+
+    func pushChannelReadiness(_ channel: DJConnectPushChannel) -> DJConnectPushChannelReadiness.State {
+        let scope = watchVisiblePushScope
+        let pairing = companionPairingIntent?.identifier
+        let remote: DJConnectPushChannelStatus? = {
+            guard let observation = pushChannelCoreObservation, observation.pairing == scope,
+                  observation.origin == nativePushOrigin, ContinuousClock.now < observation.expiresAt
+            else { return nil }
+            return observation.status
+        }()
+        let enabled: Bool
+        let blockers: [DJConnectPushChannelReadiness.State?]
+        let confirmed: Bool
+        switch channel {
+        case .askDJ, .moments:
+            enabled = channel == .askDJ ? watchAskDJNotificationsEnabled : watchMomentNotificationsEnabled
+            let permission = watchAlertPermission?.pairing == scope ? watchAlertPermission?.authorized : nil
+            blockers = [permission == false || watchNotificationSettingsRequired ? .permission : nil,
+                        Self.pushEnvironment != nil ? nil : .signing,
+                        currentAPNsPushToken != nil ? nil : .token]
+            confirmed = permission == true && pushNotificationStatus.state == .registered
+        case .watchSmartStack:
+            enabled = watchWidgetDisplayEnabled
+            blockers = [watchWidgetPlacement?.pairing == pairing && watchWidgetPlacement?.placed == false ? .placement : nil,
+                        Self.verifiedWatchWidgetPushEnvironment() != nil ? nil : .signing,
+                        foregroundSession.current()?.session != nil ? nil : .session,
+                        !nativePushOrigin.isEmpty && nativePushOriginPairing == pairing ? nil : .route]
+            confirmed = watchWidgetGrant != nil && watchWidgetOnlinePushOwner.phase == .registered
+        case .widgetKit, .liveActivity:
+            enabled = false; blockers = []; confirmed = false
+        }
+        return DJConnectPushChannelReadiness.evaluate(channel: channel, client: identity.clientType,
+            paired: scope != nil, optedIn: enabled, blockers: blockers,
+            locallyConfirmed: confirmed, core: remote)
     }
 
     private var watchNotificationCategories: [String] {

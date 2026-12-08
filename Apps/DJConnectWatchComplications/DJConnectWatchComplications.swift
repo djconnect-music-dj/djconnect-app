@@ -187,11 +187,8 @@ struct DJConnectWatchWidgetPushHandler: WidgetPushHandler {
         guard !DJConnectLocalization.isQualificationProcess,
               let bundle = Bundle.main.bundleIdentifier,
               let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) else { return }
-        let signedEnvironment: DJConnectPushEnvironment? = switch DJConnectPushEnvironment.internalSigningEnvironment {
-        case "development": .sandbox
-        case "production": .production
-        default: nil
-        }
+        let signedEnvironment = DJConnectPushEnvironment(
+            signedAppleEnvironment: DJConnectPushEnvironment.internalSigningEnvironment)
         let candidate = signedEnvironment.flatMap { environment in
             DJConnectWatchWidgetPushToken(token: pushInfo.token, extensionBundleID: bundle,
                 widgetKinds: widgets.map(\.kind), signedEnvironment: environment)

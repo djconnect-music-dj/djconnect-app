@@ -132,11 +132,7 @@ import Security
 
     private static func signingEnvironment(bundleID: String) -> DJConnectPushEnvironment? {
         guard !DJConnectLocalization.isQualificationProcess, Bundle.main.bundleIdentifier == bundleID else { return nil }
-        switch DJConnectPushEnvironment.internalSigningEnvironment {
-        case "development": return .sandbox
-        case "production": return .production
-        default: return nil
-        }
+        return DJConnectPushEnvironment(signedAppleEnvironment: DJConnectPushEnvironment.internalSigningEnvironment)
     }
 
     private static func load() throws -> Data? {

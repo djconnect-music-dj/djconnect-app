@@ -307,6 +307,7 @@ import Foundation
 
     func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
         readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID, previousOperation: String?,
+        updateScope: DJConnectOrdinaryLiveActivityUpdateScope? = nil,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryLiveActivityRegistration {
         guard let parent = originalPurposeContext, parent.isActive,
               parent.surface == DJConnectPassiveSurface.liveActivity.rawValue,
@@ -333,7 +334,7 @@ import Foundation
             session: parent.sessionID, purpose: parent.purposeID, authorizationSHA256: parent.originalAuthorizationSHA256,
             purposeExpiresAt: parent.expiresMS, readiness: readiness, consentRevision: consentRevision,
             consentGeneration: consentGeneration.uuidString.lowercased(), previousOperation: previousOperation,
-            claimBeforeSigning: { [self] in
+            updateScope: updateScope, claimBeforeSigning: { [self] in
                 guard current(), ordinaryActivitySDKClaims.count < 16,
                       ordinaryActivitySDKClaims.insert(key).inserted else { throw CancellationError() }
             }, isCurrent: current)

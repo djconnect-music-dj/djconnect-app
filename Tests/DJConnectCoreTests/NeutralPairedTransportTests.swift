@@ -375,12 +375,13 @@ import Testing
             "nonce_b64url": .string(String(repeating: "A", count: 43)), "deadline_ms": .integer(now + 3_500),
             "original_sha256": .string(try DirectRichWireJSON.object(original).digest()),
         ]
-        func parse(_ original: [String: DirectRichWireJSON], _ challenge: [String: DirectRichWireJSON]) throws
+        func parse(_ original: [String: DirectRichWireJSON], _ challenge: [String: DirectRichWireJSON],
+                   using requested: OrdinaryLiveActivityTargetProof.Expected? = nil) throws
             -> OrdinaryLiveActivityTargetProof {
             let outer = DirectRichWireJSON.object([
                 "contract_version": .integer(1), "original": .object(original), "challenge": .object(challenge),
             ])
-            return try .init(reply: outer.canonicalData(), expected: expected, started: .now, now: now)
+            return try .init(reply: outer.canonicalData(), expected: requested ?? expected, started: .now, now: now)
         }
         let proof = try parse(original, challenge)
         #expect(proof.challengeID == challengeID)
@@ -393,6 +394,28 @@ import Testing
             "apns_environment": .string("sandbox"), "expires_at_ms": .integer(now + 900_000),
         ]
         #expect(try proof.registration(from: DirectRichWireJSON.object(receipt).canonicalData()).operationID == operation)
+        #expect(request["update_scope"] == nil)
+        #expect(try proof.registration(from: DirectRichWireJSON.object(receipt).canonicalData()).updateScope == nil)
+        var scoped = expected
+        scoped.updateScope = .neutralExistingActivity
+        let scope = DirectRichWireJSON.string("neutral_existing_activity_v1")
+        let scopedRequest = try DirectRichWireJSON.parse(scoped.challengeRequest(now: now), maximumBytes: 4096)
+        #expect(scopedRequest.object?["update_scope"] == scope)
+        let scopedOriginal = original.merging(["update_scope": scope]) { _, new in new }
+        let scopedDigest = try DirectRichWireJSON.object(scopedOriginal).digest()
+        let scopedChallenge = challenge.merging(["original_sha256": .string(scopedDigest)]) { _, new in new }
+        let scopedProof = try parse(scopedOriginal, scopedChallenge, using: scoped)
+        #expect(scopedProof.clientDataHash != proof.clientDataHash)
+        #expect(throws: DJConnectError.self) { _ = try parse(scopedOriginal, scopedChallenge) }
+        #expect(throws: DJConnectError.self) { _ = try parse(original, challenge, using: scoped) }
+        let scopedReceipt = receipt.merging(["update_scope": scope]) { _, new in new }
+        #expect(try scopedProof.registration(from: DirectRichWireJSON.object(scopedReceipt).canonicalData()).updateScope == .neutralExistingActivity)
+        #expect(throws: DJConnectError.self) {
+            _ = try scopedProof.registration(from: DirectRichWireJSON.object(receipt).canonicalData())
+        }
+        #expect(throws: DJConnectError.self) {
+            _ = try proof.registration(from: DirectRichWireJSON.object(scopedReceipt).canonicalData())
+        }
         let wrongReceipt = receipt.merging(["registration_operation_id": .string(previous)]) { _, new in new }
         #expect(throws: DJConnectError.self) {
             _ = try proof.registration(from: DirectRichWireJSON.object(wrongReceipt).canonicalData())

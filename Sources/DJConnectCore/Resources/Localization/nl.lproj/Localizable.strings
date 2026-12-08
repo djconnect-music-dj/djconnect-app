@@ -1991,3 +1991,28 @@
 "ui.ai_costs.channel.music_canvas" = "Music Canvas";
 "ui.ai_costs.channel.dj_session" = "DJ-sessiebijdragen";
 "ui.ai_costs.channel.other" = "Overige AI-functies";
+
+"ui.push.channel.ask_dj" = "Ask DJ-antwoorden";
+"ui.push.channel.moments" = "Moments";
+"ui.push.channel.widgetkit" = "WidgetKit";
+"ui.push.channel.live_activity" = "Live activiteiten";
+"ui.push.channel.watch_smart_stack" = "Watch Smart Stack";
+"ui.push.readiness.unsupported" = "Niet ondersteund op dit apparaat";
+"ui.push.readiness.pair_not_current" = "Koppel dit apparaat met Home Assistant";
+"ui.push.readiness.consent_off" = "Niet ingeschakeld";
+"ui.push.readiness.permission" = "Controleer de Apple-toestemming";
+"ui.push.readiness.signing" = "Controleer de app-ondertekening";
+"ui.push.readiness.route" = "Controleer de gekoppelde Home Assistant-verbinding";
+"ui.push.readiness.placement" = "Voeg de DJConnect-widget toe";
+"ui.push.readiness.session" = "Start een DJ-sessie";
+"ui.push.readiness.activity" = "Start de live activiteit";
+"ui.push.readiness.token" = "Wacht op een Apple-token";
+"ui.push.readiness.awaiting_confirmation" = "Wacht op registratiebevestiging";
+"ui.push.readiness.ready_to_verify" = "Klaar voor een apparaattest";
+"ui.push.readiness.not_delivery_proof" = "Deze status laat niet zien of iets is bezorgd of weergegeven.";
+
+"ui.surface.push.activity_neutral_update" = "Statusupdates voor een bestaande live activiteit";
+
+"ui.surface.push.activity_neutral_update.detail" = "Kies dit voordat je een DJ-sessie start. Updates tonen alleen status en starten nooit een activiteit. Zet Live activiteiten uit om deze updates tijdens een sessie in te trekken.";
+
+"ui.surface.push.activity_status_updated" = "Status bijgewerkt";

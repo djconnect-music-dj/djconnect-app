@@ -291,17 +291,9 @@ struct DJConnectSessionWidgetPushHandler: WidgetPushHandler {
         #if os(macOS)
         guard let task = SecTaskCreateFromSelf(nil) else { return nil }
         let entitlement = SecTaskCopyValueForEntitlement(task, "com.apple.developer.aps-environment" as CFString, nil) as? String
-        switch entitlement {
-        case "development": return .sandbox
-        case "production": return .production
-        default: return nil
-        }
+        return DJConnectPushEnvironment(signedAppleEnvironment: entitlement)
         #elseif os(iOS)
-        switch DJConnectPushEnvironment.internalSigningEnvironment {
-        case "development": return .sandbox
-        case "production": return .production
-        default: return nil
-        }
+        return DJConnectPushEnvironment(signedAppleEnvironment: DJConnectPushEnvironment.internalSigningEnvironment)
         #else
         return nil
         #endif
@@ -331,10 +323,15 @@ struct DJConnectSessionActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(alignment: .bottom, spacing: 12) {
-                        PassiveActivityBody(snapshot: context.state, stale: context.isStale,
-                                            showsSpotifyCredit: false, showsHeader: false)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if !privateSurfaceFieldsSuppressed, context.state.playbackObservation == nil,
+                        let updated = context.state.neutralActivityFreshness(at: Date(), systemStale: context.isStale)
+                        if let updated {
+                            NeutralActivityFreshnessView(updated: updated)
+                        } else {
+                            PassiveActivityBody(snapshot: context.state, stale: context.isStale,
+                                                showsSpotifyCredit: false, showsHeader: false)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !privateSurfaceFieldsSuppressed, context.state.playbackObservation == nil, updated == nil,
                            !context.isStale, context.state.isCurrent(at: Date()) {
                             Button(intent: DJConnectSessionNextTrackIntent(presentationID: context.attributes.presentationID)) {
                                 Image(systemName: "forward.end.fill")
@@ -352,7 +349,13 @@ struct DJConnectSessionActivityWidget: Widget {
             } compactLeading: {
                 ActivityArtworkIdentity(snapshot: context.state, stale: context.isStale, side: 22)
             } compactTrailing: {
-                Image(systemName: context.state.playbackObservation?.playbackState.symbolName ?? (context.isStale ? "arrow.up.forward" : "music.note")).foregroundStyle(.white)
+                if context.state.neutralActivityFreshness(at: Date(), systemStale: context.isStale) != nil {
+                    Image(systemName: "clock").foregroundStyle(.white)
+                        .accessibilityLabel(text("ui.surface.push.activity_status_updated"))
+                } else {
+                    Image(systemName: context.state.playbackObservation?.playbackState.symbolName ??
+                          (context.isStale ? "arrow.up.forward" : "music.note")).foregroundStyle(.white)
+                }
             } minimal: {
                 ActivityArtworkIdentity(snapshot: context.state, stale: context.isStale, side: 20)
             }
@@ -413,6 +416,20 @@ private struct ActivityArtworkIdentity: View {
 
 /// The existing Activity chooses its OS-supplied presentation size. This adds
 /// no Activity type, native registration, cache admission or playback command.
+private struct NeutralActivityFreshnessView: View {
+    let updated: Date
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text("ui.surface.push.activity_status_updated")).font(.caption.weight(.semibold))
+                Text(updated, style: .time).font(.caption2).monospacedDigit()
+            }
+        } icon: { Image(systemName: "clock") }
+        .foregroundStyle(.white)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct SessionActivityPresentation: View {
     let snapshot: DJConnectSessionSurfaceSnapshot
     let stale: Bool
@@ -422,7 +439,9 @@ private struct SessionActivityPresentation: View {
         let playback = !privateSurfaceFieldsSuppressed && !stale && snapshot.isCurrent(at: now)
             ? snapshot.rich.flatMap { $0.isCurrent(at: now) ? $0.currentPlayback(at: now) : nil } : nil
         Group {
-            if family == .small {
+            if let updated = snapshot.neutralActivityFreshness(at: now, systemStale: stale) {
+                NeutralActivityFreshnessView(updated: updated)
+            } else if family == .small {
                 if let observation = snapshot.playbackObservation {
                     DJConnectSessionWatchObservationView(observation: observation)
                 } else if let playback {

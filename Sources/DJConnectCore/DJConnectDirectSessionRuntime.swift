@@ -67,10 +67,11 @@ import UIKit
 
     public func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
         readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID, previousOperation: String?,
+        updateScope: DJConnectOrdinaryLiveActivityUpdateScope? = nil,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryLiveActivityRegistration {
         try await custody.registerOrdinaryLiveActivity(target: target, installation: installation,
             readiness: readiness, consentRevision: consentRevision, consentGeneration: consentGeneration, previousOperation: previousOperation,
-            intentIsCurrent: intentIsCurrent)
+            updateScope: updateScope, intentIsCurrent: intentIsCurrent)
     }
 
     /// Reads retain the same original operation, purpose and pre-await C0.

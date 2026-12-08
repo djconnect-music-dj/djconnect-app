@@ -1748,6 +1748,28 @@ public final class DJConnectAppModel: ObservableObject {
         var confirmedRevision: Int64?
     }
     private static let liveActivityConsentIntentKey = "DJConnectLiveActivityConsentIntent.v1"
+    private static let neutralActivityUpdatePairingKey = "DJConnectNeutralActivityUpdatePairing.v1"
+
+    var neutralActivityUpdatesEnabled: Bool {
+        guard let pairing = nativePushConsentPairing, nativePushAllowed(.liveActivityUpdate) else { return false }
+        return defaults.string(forKey: Self.neutralActivityUpdatePairingKey) == pairing
+    }
+
+    var canChooseNeutralActivityUpdates: Bool {
+        #if os(iOS) && canImport(ActivityKit) && !targetEnvironment(simulator)
+        return DJConnectOrdinaryLiveActivityUpdateScope.declaredByHost &&
+            canChooseNativePushConsent && nativePushAllowed(.liveActivityUpdate) &&
+            activeDJSession?.runtimeState != "active" && sessionSurfaceIdentity == nil
+        #else
+        return false
+        #endif
+    }
+
+    func setNeutralActivityUpdatesEnabled(_ enabled: Bool) {
+        guard canChooseNeutralActivityUpdates, let pairing = nativePushConsentPairing else { return }
+        defaults.set(enabled ? pairing : nil, forKey: Self.neutralActivityUpdatePairingKey)
+        objectWillChange.send()
+    }
     private var liveActivityConsentTask: Task<Void, Never>?
     private var neutralPairedTransportTask: Task<Void, Never>?
     private var neutralPairedTransportRetryAfter: ContinuousClock.Instant?
@@ -3082,6 +3104,7 @@ public final class DJConnectAppModel: ObservableObject {
         let revision: Int64
         let activityID: String
         let presentationGeneration: String
+        let updateScope: DJConnectOrdinaryLiveActivityUpdateScope?
     }
 
     @MainActor private final class OrdinaryActivityEnrollment {
@@ -13311,7 +13334,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func reconcileOrdinaryAlertChoices() {
-        #if os(iOS) && !targetEnvironment(simulator)
+        #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
         guard startBackgroundTasks, !monkeyTestingMode, !DJConnectLocalization.isQualificationProcess,
               isAppInForeground, !isDemoMode, !isPresentingLiveGuest, pairingStatus == .paired,
               let installation = defaults.string(forKey: haInstallIDKey),
@@ -13329,7 +13352,8 @@ public final class DJConnectAppModel: ObservableObject {
         let registrationID = ordinaryAlertRecipientID
         let nativeToken = registrationID == nil ? nil : hostWakeOriginalAPNSToken
         let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
-        guard client.supportsNeutralPairedTransport else { return }
+        guard client.supportsNeutralPairedTransport,
+              identity.clientType != .macos || visiblePushSigningEnvironment == .sandbox else { return }
 
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
@@ -13358,6 +13382,94 @@ public final class DJConnectAppModel: ObservableObject {
             }
         }
         #endif
+    }
+
+    private struct PushChannelCoreObservation {
+        let pairing: String
+        let origin: URL
+        let expiresAt: ContinuousClock.Instant
+        let status: DJConnectPushChannelStatus
+    }
+    @Published private var pushChannelCoreObservation: PushChannelCoreObservation?
+
+    func refreshPushChannelReadback() async {
+        pushChannelCoreObservation = nil
+        guard isAppInForeground, !isDemoMode, let pairing = nativePushConsentPairing,
+              let origin = authenticatedStatusOrigin else { return }
+        let epoch = pairingTaskGeneration
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && self.isAppInForeground && !self.isDemoMode &&
+                self.pairingTaskGeneration == epoch && self.nativePushConsentPairing == pairing &&
+                self.authenticatedStatusOrigin == origin
+        }
+        let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
+        guard let status = await client.readPushChannelStatus(isCurrent: current), current() else { return }
+        pushChannelCoreObservation = .init(pairing: pairing, origin: origin,
+            expiresAt: ContinuousClock.now.advanced(by: .seconds(30)), status: status)
+    }
+
+    func pushChannelReadiness(_ channel: DJConnectPushChannel) -> DJConnectPushChannelReadiness.State {
+        let pairing = nativePushConsentPairing
+        let remote: DJConnectPushChannelStatus? = {
+            guard let observation = pushChannelCoreObservation, observation.pairing == pairing,
+                  observation.origin == authenticatedStatusOrigin, ContinuousClock.now < observation.expiresAt
+            else { return nil }
+            return observation.status
+        }()
+        let enabled: Bool
+        let blockers: [DJConnectPushChannelReadiness.State?]
+        let confirmed: Bool
+        switch channel {
+        case .askDJ, .moments:
+            enabled = channel == .askDJ ? askDJNotificationsEnabled : momentNotificationsEnabled
+            blockers = [notificationPermissionStatus == .granted ? nil : .permission,
+                        visiblePushSigningEnvironment != nil ? nil : .signing,
+                        haConnectionMode != .offline ? nil : .route,
+                        currentAPNsPushToken != nil ? nil : .token]
+            confirmed = ordinaryAlertRecipientID != nil
+        case .widgetKit:
+            enabled = updatesPlacedWidgets
+            let placed = observedWidgetPlacement?.pairing == pairing && observedWidgetPlacement?.placed == true
+            let signed: Bool
+            #if canImport(WidgetKit) && os(macOS) && canImport(Security)
+            signed = Self.embeddedMacWidgetPushEnvironment != nil
+            #elseif canImport(WidgetKit) && os(iOS) && !targetEnvironment(simulator)
+            signed = Self.embeddedIOSWidgetPushEnvironment != nil
+            #else
+            signed = false
+            #endif
+            // nil inventory is not proof of an absent WidgetCenter placement.
+            blockers = [observedWidgetPlacement?.pairing == pairing && !placed ? .placement : nil,
+                        signed ? nil : .signing,
+                        activeDJSession?.runtimeState == "active" ? nil : .session,
+                        pairing.flatMap { neutralHTTPSOrigin(pairing: $0) } != nil ? nil : .route]
+            confirmed = placed && confirmedWidgetConsent != nil && nativeWidgetPushOwner.phase == .registered
+        case .liveActivity:
+            enabled = nativePushAllowed(.liveActivityUpdate)
+            #if os(iOS) && canImport(ActivityKit) && !targetEnvironment(simulator)
+            let native = sessionSurfaceIdentity.flatMap {
+                DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: $0)
+            }
+            blockers = [ActivityAuthorizationInfo().areActivitiesEnabled ? nil : .permission,
+                        visiblePushSigningEnvironment != nil ? nil : .signing,
+                        activeDJSession?.runtimeState == "active" ? nil : .session,
+                        native != nil ? nil : .activity,
+                        pairing.flatMap { neutralHTTPSOrigin(pairing: $0) } != nil ? nil : .route,
+                        hostWakeOriginalAPNSToken != nil ? nil : .token]
+            confirmed = liveActivityConsentIntent?.confirmedRevision != nil &&
+                (ordinaryActivityEnrollment?.registration?.receipt.expiresAtMilliseconds ?? 0) >
+                Int64(Date().timeIntervalSince1970 * 1000)
+            #else
+            blockers = [.signing]
+            confirmed = false
+            #endif
+        case .watchSmartStack:
+            enabled = false; blockers = []; confirmed = false
+        }
+        return DJConnectPushChannelReadiness.evaluate(channel: channel, client: identity.clientType,
+            paired: pairing != nil, optedIn: enabled, blockers: blockers,
+            locallyConfirmed: confirmed, core: remote)
     }
 
     private var ordinaryAlertRecipientID: String? {
@@ -13726,6 +13838,7 @@ public final class DJConnectAppModel: ObservableObject {
                   nativePushConsent[role.rawValue]?.pairing != pairing else { return }
             nativePushConsent[role.rawValue] = NativePushChoice(pairing: pairing, generation: UUID())
         } else {
+            if role == .liveActivityUpdate { defaults.removeObject(forKey: Self.neutralActivityUpdatePairingKey) }
             guard nativePushConsent.removeValue(forKey: role.rawValue) != nil else { return }
             let removed = retireRemovedDirectSessionSurfaces(
                 configured: Set(DJConnectPassiveSurface.allCases.filter { $0 != .liveActivity }))
@@ -13760,6 +13873,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func clearNativePushConsent() {
+        defaults.removeObject(forKey: Self.neutralActivityUpdatePairingKey)
         liveActivityConsentTask?.cancel()
         #if os(iOS) && canImport(ActivityKit)
         ordinaryActivityEnrollment?.retire()
@@ -15117,7 +15231,8 @@ public final class DJConnectAppModel: ObservableObject {
               native.activityID == token.activityID, let generation = native.originalPresentationGeneration else { return }
         let scope = OrdinaryActivityScope(origin: origin, installation: installation, pairing: pairing, binding: binding,
             session: session, consent: consent.operationID, revision: revision,
-            activityID: native.activityID, presentationGeneration: generation)
+            activityID: native.activityID, presentationGeneration: generation,
+            updateScope: neutralActivityUpdatesEnabled ? .neutralExistingActivity : nil)
         let enrollment: OrdinaryActivityEnrollment
         if let prior = ordinaryActivityEnrollment, prior.scope == scope {
             enrollment = prior
@@ -15141,7 +15256,8 @@ public final class DJConnectAppModel: ObservableObject {
                   self.activeDJSession?.id == scope.session, self.activeDJSession?.runtimeState == "active",
                   let intent = self.liveActivityConsentIntent, intent.enabled, intent.pairing == scope.pairing,
                   intent.operationID == scope.consent, intent.confirmedRevision == scope.revision,
-                  self.nativePushConsentGeneration(.liveActivityUpdate) == scope.consent else { return false }
+                  self.nativePushConsentGeneration(.liveActivityUpdate) == scope.consent,
+                  self.neutralActivityUpdatesEnabled == (scope.updateScope != nil) else { return false }
             return self.sessionSurfaceIdentity == native.presentationID
                 && DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: native.presentationID) === native
         }
@@ -15177,7 +15293,7 @@ public final class DJConnectAppModel: ObservableObject {
                 let registration = try await runtime.registerOrdinaryLiveActivity(target: target,
                     installation: scope.installation, readiness: readiness, consentRevision: scope.revision,
                     consentGeneration: scope.consent, previousOperation: enrollment.registration?.receipt.operationID,
-                    intentIsCurrent: current)
+                    updateScope: scope.updateScope, intentIsCurrent: current)
                 guard current() else { return }
                 enrollment.registration = (token, registration)
             } catch {

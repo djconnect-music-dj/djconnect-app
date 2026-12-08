@@ -265,10 +265,12 @@ jobs:
             test "$book_uuid" = "$EXPECTED_MACBOOK_UUID"
           fi
       - name: Sign for the approved Mac target
+        id: mac_signing
         env:
           TARGET_DEVICE: ${{ inputs.target_device }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           MANIFEST_ID: ${{ inputs.manifest_id }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
           ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
           MAC_APP_PROFILE: ${{ vars.DJCONNECT_MAC_APP_PROFILE_PATH }}
           MAC_WIDGET_PROFILE: ${{ vars.DJCONNECT_MAC_WIDGET_PROFILE_PATH }}
@@ -341,8 +343,12 @@ jobs:
           ditto -c -k --keepParent "$app_bundle" "$signed_archive"
           signed_sha="$(shasum -a 256 "$signed_archive" | awk '{print $1}')"
           widget_receipt="native-widget-signed-distribution-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          alert_receipt="ordinary-mac-alert-signed-distribution-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
           /usr/bin/python3 Tools/release/signed_macos_widget_distribution.py "$app_bundle" "$widget_receipt" \
-            --archive-sha256 "$signed_sha"
+            --archive-sha256 "$signed_sha" --alert-receipt "$alert_receipt"
+          if [ -f "$alert_receipt" ]; then
+            echo "ordinary_mac_alert_receipt=true" >> "$GITHUB_OUTPUT"
+          fi
           if [[ "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only ]]; then exit 0; fi
           mini_uuid="$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/{print $4; exit}')"
           if [ "$MANIFEST_ID" != release-apple-internal-4.1.0-40568-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.1-40569-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.2-40570-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.4-40572-macbook ]; then
@@ -388,4 +394,11 @@ jobs:
         with:
           name: native-widget-signed-distribution
           path: native-widget-signed-distribution-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
+      - name: Publish protected Mac host alert signing evidence
+        if: steps.mac_signing.outputs.ordinary_mac_alert_receipt == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ordinary-mac-alert-signed-distribution
+          path: ordinary-mac-alert-signed-distribution-${{ github.run_id }}-${{ github.run_attempt }}.json
           if-no-files-found: error

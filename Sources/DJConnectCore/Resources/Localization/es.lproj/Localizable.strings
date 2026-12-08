@@ -1991,3 +1991,28 @@
 "ui.ai_costs.channel.music_canvas" = "Music Canvas";
 "ui.ai_costs.channel.dj_session" = "Contribuciones a la sesión DJ";
 "ui.ai_costs.channel.other" = "Otras funciones de IA";
+
+"ui.push.channel.ask_dj" = "Respuestas de Ask DJ";
+"ui.push.channel.moments" = "Moments";
+"ui.push.channel.widgetkit" = "WidgetKit";
+"ui.push.channel.live_activity" = "Actividades en directo";
+"ui.push.channel.watch_smart_stack" = "Pila inteligente del Apple Watch";
+"ui.push.readiness.unsupported" = "No compatible con este dispositivo";
+"ui.push.readiness.pair_not_current" = "Vincula este dispositivo con Home Assistant";
+"ui.push.readiness.consent_off" = "No activado";
+"ui.push.readiness.permission" = "Revisa el permiso de Apple";
+"ui.push.readiness.signing" = "Revisa la firma de la app";
+"ui.push.readiness.route" = "Revisa la conexión con Home Assistant";
+"ui.push.readiness.placement" = "Añade el widget de DJConnect";
+"ui.push.readiness.session" = "Inicia una sesión DJ";
+"ui.push.readiness.activity" = "Inicia la actividad en directo";
+"ui.push.readiness.token" = "Esperando un token de Apple";
+"ui.push.readiness.awaiting_confirmation" = "Esperando la confirmación del registro";
+"ui.push.readiness.ready_to_verify" = "Listo para una prueba en el dispositivo";
+"ui.push.readiness.not_delivery_proof" = "Este estado no indica si algo se entregó o se mostró.";
+
+"ui.surface.push.activity_neutral_update" = "Actualizaciones de estado de una actividad en directo existente";
+
+"ui.surface.push.activity_neutral_update.detail" = "Elige antes de iniciar una sesión DJ. Las actualizaciones solo muestran el estado y nunca inician una actividad. Desactiva las actividades en directo para revocarlas durante una sesión.";
+
+"ui.surface.push.activity_status_updated" = "Estado actualizado";
