@@ -1159,7 +1159,7 @@
 "ui.push.registration_confirmed_detail" = "Dit apparaat is geregistreerd voor pushnotificaties.";
 "ui.push.registration_pending_detail" = "Er is nog geen bevestigde pushregistratie voor dit apparaat.";
 "ui.push.configuration_detail" = "Push kan nog niet worden geregistreerd omdat de vertrouwde registratiedienst of het bootstrapbewijs ontbreekt. Dit vereist herstel van de DJConnect-configuratie; opnieuw koppelen is geen standaardoplossing.";
-"ui.push.environment_detail" = "De pushomgeving van de app en de server komt niet overeen. De appconfiguratie moet worden hersteld.";
+"ui.push.environment_detail" = "De pushomgeving van de app kon niet worden geverifieerd of komt niet overeen met de server. Controleer de appconfiguratie.";
 "ui.push.apns_detail" = "De registratie bij Apple is mislukt. Controleer de notificatie-instellingen. Blijft dit gebeuren, dan moet de appconfiguratie worden gecontroleerd.";
 "ui.push.transport_detail" = "De registratiedienst is niet bereikbaar. Probeer opnieuw zodra de verbinding is hersteld.";
 "ui.push.permission_detail" = "Toestemming voor meldingen is niet bevestigd. Controleer de instellingen voor deze app.";

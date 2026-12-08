@@ -147,6 +147,24 @@ public enum DJConnectPushEnvironment: String, Codable, Sendable {
     case sandbox
     case production
 
+    /// A signed Apple entitlement or its sealed bundle copy has exactly two
+    /// valid spellings. Wire aliases and build configurations are not evidence.
+    public init?(signedAppleEnvironment: String?) {
+        switch signedAppleEnvironment {
+        case "development": self = .sandbox
+        case "production": self = .production
+        default: return nil
+        }
+    }
+
+    /// WidgetKit bindings must match the host and the expected extension.
+    /// Two missing/invalid values do not count as a match.
+    public static func matchingSignedAppleEnvironment(host: String?, extensionValue: String?) -> Self? {
+        guard let host = Self(signedAppleEnvironment: host),
+              Self(signedAppleEnvironment: extensionValue) == host else { return nil }
+        return host
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let rawValue = try container.decode(String.self).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -171,6 +189,24 @@ public enum DJConnectPushEnvironment: String, Codable, Sendable {
     public func isCompatible(with responseEnvironment: DJConnectPushEnvironment?) -> Bool {
         guard let responseEnvironment else { return true }
         return self == responseEnvironment
+    }
+}
+
+/// The OS callback can precede construction of the SwiftUI model. Retain one
+/// latest result in memory; no notification content or disk state is involved.
+@MainActor
+public struct DJConnectAPNsStartupRegistration {
+    public enum Result { case token(Data), failure(Error) }
+    private var latest: Result?
+    public init() {}
+    public mutating func received(_ token: Data) {
+        guard !token.isEmpty else { return }
+        latest = .token(token)
+    }
+    public mutating func failed(_ error: Error) { latest = .failure(error) }
+    public mutating func take() -> Result? {
+        defer { latest = nil }
+        return latest
     }
 }
 

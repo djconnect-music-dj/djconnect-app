@@ -1159,7 +1159,7 @@
 "ui.push.registration_confirmed_detail" = "Cet appareil est enregistré pour les notifications push.";
 "ui.push.registration_pending_detail" = "L’enregistrement push de cet appareil n’est pas encore confirmé.";
 "ui.push.configuration_detail" = "Le service d’enregistrement de confiance ou la preuve d’amorçage manque. La configuration DJConnect doit être corrigée ; refaire l’association n’est pas une solution générale.";
-"ui.push.environment_detail" = "Les environnements push de l’app et du serveur ne correspondent pas. La configuration de l’app doit être corrigée.";
+"ui.push.environment_detail" = "L’environnement push de l’app n’a pas pu être vérifié ou ne correspond pas au serveur. Vérifiez la configuration de l’app.";
 "ui.push.apns_detail" = "L’enregistrement auprès d’Apple a échoué. Vérifiez les réglages de notification. Si le problème persiste, la configuration de l’app doit être vérifiée.";
 "ui.push.transport_detail" = "Le service d’enregistrement est inaccessible. Réessayez une fois la connexion rétablie.";
 "ui.push.permission_detail" = "L’autorisation des notifications n’est pas confirmée. Vérifiez les réglages de cette app.";

@@ -1159,7 +1159,7 @@
 "ui.push.registration_confirmed_detail" = "This device is registered for push notifications.";
 "ui.push.registration_pending_detail" = "Push registration has not been confirmed for this device.";
 "ui.push.configuration_detail" = "Push cannot be registered because the trusted registration service or bootstrap proof is missing. DJConnect configuration needs repair; pairing again is not a general solution.";
-"ui.push.environment_detail" = "The app and server push environments do not match. The app configuration needs repair.";
+"ui.push.environment_detail" = "The app's push environment could not be verified or does not match the server. Check the app configuration.";
 "ui.push.apns_detail" = "Registration with Apple failed. Check notification settings. If the problem persists, the app configuration needs review.";
 "ui.push.transport_detail" = "The registration service is unreachable. Retry when the connection is restored.";
 "ui.push.permission_detail" = "Notification permission has not been confirmed. Check settings for this app.";

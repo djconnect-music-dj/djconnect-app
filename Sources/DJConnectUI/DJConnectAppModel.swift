@@ -756,15 +756,11 @@ public struct DJConnectPushStartupBuffer {
         public let error: Error?
         public let deliveries: [Delivery]
     }
-    private var token: Data?
-    private var error: Error?
+    private var registration = DJConnectAPNsStartupRegistration()
     private var deliveries: [Delivery] = []
     public init() {}
-    public mutating func received(token: Data) {
-        guard !token.isEmpty else { return }
-        self.token = token; error = nil
-    }
-    public mutating func failed(_ error: Error) { self.error = error; token = nil }
+    public mutating func received(token: Data) { registration.received(token) }
+    public mutating func failed(_ error: Error) { registration.failed(error) }
     @discardableResult
     public mutating func enqueue(_ userInfo: [AnyHashable: Any], openedFromTap: Bool = false) -> Bool {
         let nested = userInfo["data"] as? [String: Any]
@@ -793,9 +789,12 @@ public struct DJConnectPushStartupBuffer {
         return true
     }
     public mutating func drain() -> Batch {
-        let batch = Batch(token: token, error: error, deliveries: deliveries)
-        token = nil; error = nil; deliveries.removeAll()
-        return batch
+        defer { deliveries.removeAll() }
+        switch registration.take() {
+        case .token(let token): return Batch(token: token, error: nil, deliveries: deliveries)
+        case .failure(let error): return Batch(token: nil, error: error, deliveries: deliveries)
+        case nil: return Batch(token: nil, error: nil, deliveries: deliveries)
+        }
     }
 }
 
@@ -13367,10 +13366,11 @@ public final class DJConnectAppModel: ObservableObject {
               let registration = visiblePushRegistration,
               registration.revokedID == nil, defaults.bool(forKey: pushRegisteredKey),
               defaults.string(forKey: registeredPushTokenHashKey) == Self.pushTokenHash(token),
-              defaults.string(forKey: registeredPushEnvironmentKey) == Self.pushEnvironment.rawValue,
+              let environment = visiblePushSigningEnvironment,
+              defaults.string(forKey: registeredPushEnvironmentKey) == environment.rawValue,
               let bundleID = Bundle.main.bundleIdentifier,
               defaults.string(forKey: registeredPushSignatureKey) == pushRegistrationSignature(
-                pushToken: token, pushEnvironment: Self.pushEnvironment, appBundleID: bundleID, locale: currentRequestLocale)
+                pushToken: token, pushEnvironment: environment, appBundleID: bundleID, locale: currentRequestLocale)
         else { return nil }
         return registration.activeID
     }
@@ -14138,6 +14138,18 @@ public final class DJConnectAppModel: ObservableObject {
             log(.debug, "WidgetKit enrollment waiting for WidgetCenter placement")
             return
         }
+        let verifiedEnvironment: DJConnectPushEnvironment?
+        #if canImport(WidgetKit) && os(macOS) && canImport(Security)
+        verifiedEnvironment = Self.embeddedMacWidgetPushEnvironment
+        #elseif canImport(WidgetKit) && os(iOS) && !targetEnvironment(simulator)
+        verifiedEnvironment = Self.embeddedIOSWidgetPushEnvironment
+        #else
+        verifiedEnvironment = nil
+        #endif
+        guard let environment = verifiedEnvironment else {
+            log(.debug, "WidgetKit enrollment waiting for matching host/widget APNs signing")
+            return
+        }
         let originalCurrent = isCurrent, session = active.id
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
@@ -14161,7 +14173,7 @@ public final class DJConnectAppModel: ObservableObject {
             do {
                 try await client.enrollWidgetFirstKey(sourceReference: sourceReference,
                     renewedRegistration: intent.renewsRevokedRegistration == true ? intent.operationID : nil,
-                    apnsEnvironment: Self.apsEnvironmentEntitlement == "production" ? .production : nil,
+                    apnsEnvironment: environment == .production ? .production : nil,
                     installationProof: {
                     guard isCurrent(),
                           let issuer = self.trustedPairingIssuerBaseURL,
@@ -14174,7 +14186,7 @@ public final class DJConnectAppModel: ObservableObject {
                         identity: client.identity,
                         pairingSessionID: pairingSession,
                         appBundleID: Bundle.main.bundleIdentifier ?? "dev.djconnect.\(client.identity.clientType.rawValue)",
-                        pushEnvironment: Self.pushEnvironment
+                        pushEnvironment: environment
                     ))
                     guard isCurrent() else { throw CancellationError() }
                     guard response.success else { throw DJConnectError.invalidResponse }
@@ -14452,23 +14464,17 @@ public final class DJConnectAppModel: ObservableObject {
               let entitlements = widgetSigning[kSecCodeInfoEntitlementsDict as String] as? [String: Any] else {
             return nil
         }
-        switch entitlements["com.apple.developer.aps-environment"] as? String {
-        case "development": return .sandbox
-        case "production": return .production
-        default: return nil
-        }
+        return DJConnectPushEnvironment.matchingSignedAppleEnvironment(
+            host: DJConnectAppModel.apsEnvironmentEntitlement,
+            extensionValue: entitlements["com.apple.developer.aps-environment"] as? String)
     }()
     #elseif os(iOS)
     private static let embeddedIOSWidgetPushEnvironment: DJConnectPushEnvironment? = {
         guard Bundle.main.bundleIdentifier == "dev.djconnect.ios",
-              let widget = embeddedWidgetBundle(identifier: "dev.djconnect.ios.track-insight-widget"),
-              let signedValue = widget.object(forInfoDictionaryKey: "DJConnectInternalAPNSEnvironment") as? String,
-              signedValue == DJConnectPushEnvironment.internalSigningEnvironment else { return nil }
-        switch signedValue {
-        case "development": return .sandbox
-        case "production": return .production
-        default: return nil
-        }
+              let widget = embeddedWidgetBundle(identifier: "dev.djconnect.ios.track-insight-widget") else { return nil }
+        return DJConnectPushEnvironment.matchingSignedAppleEnvironment(
+            host: DJConnectPushEnvironment.internalSigningEnvironment,
+            extensionValue: widget.object(forInfoDictionaryKey: "DJConnectInternalAPNSEnvironment") as? String)
     }()
     #endif
     #endif
@@ -15079,12 +15085,7 @@ public final class DJConnectAppModel: ObservableObject {
               DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: token.presentationID)?
                 .matchesDeliveryTarget(token) == true else { return }
         reconcileLiveActivityEnrollment()
-        let environment: DJConnectPushEnvironment
-        switch Self.apsEnvironmentEntitlement?.lowercased() {
-        case "production": environment = .production
-        case "development", "sandbox": environment = .sandbox
-        default: return
-        }
+        guard let environment = DJConnectPushEnvironment(signedAppleEnvironment: Self.apsEnvironmentEntitlement) else { return }
         observeNativePushToken(token.token, role: .liveActivityUpdate, target: [
             "instance_id": token.presentationID, "app_bundle_id": "dev.djconnect.ios",
             "activity_id": token.activityID, "attributes_type": "DJConnectSessionLiveActivityAttributes"],
@@ -15732,9 +15733,12 @@ public final class DJConnectAppModel: ObservableObject {
             unregisterPushNotifications(retireHostWake: false)
             return
         }
+        guard let environment = visiblePushSigningEnvironment else {
+            recordPushRegistrationFailure("apns_signing_environment_unverified")
+            return // No issuer proof or token upload to a guessed environment.
+        }
         currentAPNsPushToken = token
         defaults.removeObject(forKey: legacyPushTokenKey)
-        let environment = Self.pushEnvironment
         let tokenHash = Self.pushTokenHash(token)
         let appBundleID = Bundle.main.bundleIdentifier ?? "dev.djconnect.\(identity.clientType.rawValue)"
         let locale = currentRequestLocale
@@ -16192,9 +16196,9 @@ public final class DJConnectAppModel: ObservableObject {
         guard !Task.isCancelled, pairingStatus == .paired,
               pushRegistrationInFlightSignature == signature,
               (!requiringCurrentOwnerEpoch || pushRegistrationAttemptEpoch == sessionHistory.responseEpoch),
-              let token = currentAPNsPushToken else { return false }
+              let token = currentAPNsPushToken, let environment = visiblePushSigningEnvironment else { return false }
         return signature == pushRegistrationSignature(
-            pushToken: token, pushEnvironment: Self.pushEnvironment,
+            pushToken: token, pushEnvironment: environment,
             appBundleID: Bundle.main.bundleIdentifier ?? "dev.djconnect.\(identity.clientType.rawValue)",
             locale: currentRequestLocale
         )
@@ -16216,8 +16220,12 @@ public final class DJConnectAppModel: ObservableObject {
             locale,
             visiblePushCategories.joined(separator: ","),
             askDJNotificationsEnabled ? "ask_dj_private_reply_v1" : "",
-            localHomeAssistantURL()
-        ].joined(separator: "|")
+            localHomeAssistantURL(),
+            haRemoteURL,
+            defaults.string(forKey: haInstallIDKey) ?? "",
+            defaults.string(forKey: pairingSessionIDKey) ?? "",
+            nativePushConsentPairing ?? ""
+        ].map { "\($0.utf8.count):\($0)" }.joined()
     }
 
     private static func pushTokenHash(_ token: String) -> String {
@@ -16359,23 +16367,17 @@ public final class DJConnectAppModel: ObservableObject {
         return DJConnectPushNotificationStatus(state: .inactive, environment: environment, lastError: nil)
     }
 
-    static var pushEnvironment: DJConnectPushEnvironment {
-        pushEnvironment(apsEnvironment: apsEnvironmentEntitlement)
+    private var visiblePushSigningEnvironment: DJConnectPushEnvironment? {
+        if let testVisiblePushSigningEnvironment { return testVisiblePushSigningEnvironment() }
+        return DJConnectPushEnvironment(signedAppleEnvironment: Self.apsEnvironmentEntitlement)
     }
 
-    nonisolated static func pushEnvironment(apsEnvironment: String?) -> DJConnectPushEnvironment {
-        switch apsEnvironment?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "development", "sandbox":
-            return .sandbox
-        case "production":
-            return .production
-        default:
-            #if DEBUG
-            return .sandbox
-            #else
-            return .production
-            #endif
-        }
+    private var testVisiblePushSigningEnvironment: (() -> DJConnectPushEnvironment?)?
+    // Explicit injection for unsigned SwiftPM network fixtures; not reachable
+    // through app settings, launch arguments, or a running signed app.
+    func useVisiblePushSigningEnvironmentForTests(_ environment: DJConnectPushEnvironment?) {
+        precondition(Self.isRunningUnderSwiftPMTests && !startBackgroundTasks)
+        testVisiblePushSigningEnvironment = { environment }
     }
 
     private static var apsEnvironmentEntitlement: String? {
@@ -17188,6 +17190,10 @@ public final class DJConnectAppModel: ObservableObject {
     public func requestRemoteNotificationRegistration() {
         #if canImport(UserNotifications)
         guard pairingStatus == .paired, !isDemoMode, !visiblePushCategories.isEmpty else { return }
+        guard let environment = visiblePushSigningEnvironment else {
+            recordPushRegistrationFailure("apns_signing_environment_unverified")
+            return
+        }
         let pairing = pairingTaskGeneration
         guard !remoteNotificationRegistrationInProgress else { return }
         remoteNotificationRegistrationInProgress = true
@@ -17195,7 +17201,7 @@ public final class DJConnectAppModel: ObservableObject {
             defer { remoteNotificationRegistrationInProgress = false }
             guard pairingStatus == .paired, !isDemoMode, pairingTaskGeneration == pairing else { return }
             let center = UNUserNotificationCenter.current()
-            logPush("init platform=\(identity.platform.rawValue) client_type=\(identity.clientType.rawValue) bundle_id=\(Bundle.main.bundleIdentifier ?? "<missing>") app_version=\(appVersion) app_build=\(buildVersion) protocol_version=\(Self.protocolVersion) env=\(Self.pushEnvironment.rawValue)", level: .info)
+            logPush("init platform=\(identity.platform.rawValue) client_type=\(identity.clientType.rawValue) bundle_id=\(Bundle.main.bundleIdentifier ?? "<missing>") app_version=\(appVersion) app_build=\(buildVersion) protocol_version=\(Self.protocolVersion) env=\(environment.rawValue)", level: .info)
             let authorized = await requestRemoteNotificationAuthorizationIfNeeded(
                 center: center
             )
