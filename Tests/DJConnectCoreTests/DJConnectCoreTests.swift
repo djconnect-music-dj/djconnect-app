@@ -13633,9 +13633,12 @@ func gamesKeepRoundSpritesAndMapTouchesIntoCenteredBoard(_ size: CGSize) {
     #expect(deployment.contains("StrictHostKeyChecking=yes"))
     #expect(deployment.contains("bash Tools/release/install_signed_macos_archive.sh"))
     #expect(deployment.contains(#"["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]"#))
-    #expect(deployment.contains(#""installed_hosts": ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook""#))
+    let selected40587 = #"[os.environ["TARGET_DEVICE"]] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.19-40587-push-devices""#
+    let historic40568 = #"else ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook""#
+    #expect(deployment.contains(#""installed_hosts": "# + selected40587 + " " + historic40568))
+    #expect(smoke.contains(#""smoked_hosts": "# + selected40587 + " " + historic40568))
+    #expect(smoke.contains(#".installed_hosts == [$device]"#))
     #expect(smoke.contains(#".installed_hosts == ["macbook"]"#))
-    #expect(smoke.contains(#""smoked_hosts": ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook""#))
     #expect(installer.contains("signed archive checksum mismatch"))
     #expect(installer.contains("unexpected deployment host"))
     #expect(installer.contains("codesign --verify --deep --strict"))
