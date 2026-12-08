@@ -275,6 +275,20 @@ class SignedHostDistributionTests(unittest.TestCase):
 
 
 class SignedIPhoneHostReceiptTests(unittest.TestCase):
+    def test_exact_40587_manifest_can_collect_the_approved_ipad_mini_host_receipt(self):
+        metadata = {**METADATA, "manifest_id": "release-apple-internal-4.1.19-40587-push-devices"}
+        info = {**INFO, "CFBundleShortVersionString": "4.1.19", "CFBundleVersion": "40587",
+                "UIDeviceFamily": [1, 2], "NSSupportsLiveActivities": True}
+        pins = ("4" * 64, "5" * 64, "6" * 64)
+        self.assertEqual(receipt.build_receipt(metadata, info, ENTITLEMENTS, *pins,
+                                               target_device="ipad-mini")["payload"]["target_device"], "ipad-mini")
+        for changed in ({**info, "UIDeviceFamily": [1]}, {**info, "CFBundleVersion": "40586"}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                receipt.build_receipt(metadata, changed, ENTITLEMENTS, *pins, target_device="ipad-mini")
+        with self.assertRaises(ValueError):
+            receipt.build_receipt({**metadata, "manifest_id": metadata["manifest_id"] + "-unknown"},
+                                  info, ENTITLEMENTS, *pins, target_device="ipad-mini")
+
     def test_exact_projection_and_stable_canonical_checksum(self):
         first = receipt.build_receipt(
             METADATA, INFO, ENTITLEMENTS, "4" * 64, "5" * 64, "6" * 64

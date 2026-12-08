@@ -181,6 +181,11 @@ jobs:
               test "$CANDIDATE_SHA" = ac7b58b4e6d362aacf16477756ba394fa805f240
               manifest_file=PLATFORM_4_1_APPLE_40586_IPAD_MINI_RENEWAL_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.18 ;;
+            release-apple-internal-4.1.19-40587-push-devices)
+              test "$GITHUB_REF" = refs/heads/main
+              [[ "$TARGET_DEVICE" = ipad || "$TARGET_DEVICE" = ipad-mini ]]
+              manifest_file=PLATFORM_4_1_APPLE_40587_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.19 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/main/docs/release/$manifest_file" --output "$manifest"
@@ -191,6 +196,13 @@ jobs:
           esac
           test "$(jq -r '.approval.state' "$manifest")" = APPROVED
           test "$(jq -r '.manifest_id' "$manifest")" = "$MANIFEST_ID"
+          if [ "$MANIFEST_ID" = release-apple-internal-4.1.19-40587-push-devices ]; then
+            test "$(jq -r '.release_profile' "$manifest")" = INTERNAL_RELEASE
+            jq -e --arg device "$TARGET_DEVICE" '.deployment_constraints.dispatch_now | type == "array" and index($device) != null' "$manifest" >/dev/null
+            jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              [.repositories[] | select(.repository == $repo and .source_sha == $sha and .version == "4.1.19" and (.build_number | tostring) == "40587")] | length == 1
+            ' "$manifest" >/dev/null
+          fi
           test "$(jq -r '.release_profile' "$manifest")" = INTERNAL_RELEASE
           expected_release="$(jq -er --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg version "$manifest_version" '.repositories[] | select(.repository == $repo and .source_sha == $sha and .version == $version) | [.version, .build_number] | @tsv' "$manifest")"
           [[ "$expected_release" != *$'\n'* ]]
@@ -215,6 +227,7 @@ jobs:
             release-apple-internal-4.1.16-40584-push-devices) test "$expected_build" = 40584 ;;
             release-apple-internal-4.1.17-40585-ipad-mini-moments) test "$expected_build" = 40585 ;;
             release-apple-internal-4.1.18-40586-ipad-mini-renewal) test "$expected_build" = 40586 ;;
+            release-apple-internal-4.1.19-40587-push-devices) test "$expected_build" = 40587 ;;
           esac
           jq -e --arg artifact "$ARTIFACT_ID" --arg checksum "$ARTIFACT_SHA256" --arg target "$TARGET_DEVICE" '.artifact_bindings[] | select(.target == "apple_private_device" and .target_device == $target and .artifact_id == $artifact and .artifact_sha256 == $checksum and .signing == "local_developer_provisioning_required" and (has("paired_watch_validation") | not))' "$manifest" >/dev/null
           xcrun devicectl device info apps --device "$IPAD_UDID" --bundle-id dev.djconnect.ios --json-output ipad-apps.json

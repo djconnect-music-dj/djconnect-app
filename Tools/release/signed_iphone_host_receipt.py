@@ -125,7 +125,8 @@ def build_receipt(
     if target_device == "ipad-mini":
         families = info.get("UIDeviceFamily")
         require(
-            manifest_id.endswith("-ipad-mini") and isinstance(families, list)
+            (manifest_id.endswith("-ipad-mini") or manifest_id == "release-apple-internal-4.1.19-40587-push-devices")
+            and isinstance(families, list)
             and any(type(value) is int and value == 2 for value in families)
             and info.get("NSSupportsLiveActivities") is True
         )

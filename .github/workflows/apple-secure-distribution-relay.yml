@@ -222,6 +222,11 @@ jobs:
               test "$CANDIDATE_SHA" = 467977331240b9002848d53b0dae17621bf5e498
               manifest_file=PLATFORM_4_1_APPLE_40584_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.16 ;;
+            release-apple-internal-4.1.19-40587-push-devices)
+              test "$GITHUB_REF" = refs/heads/main
+              [[ "$TARGET_DEVICE" = macmini || "$TARGET_DEVICE" = macbook ]]
+              manifest_file=PLATFORM_4_1_APPLE_40587_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.19 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           curl --fail --silent --show-error --location \
@@ -335,6 +340,8 @@ jobs:
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40582
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.16-40584-push-devices ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40584
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.19-40587-push-devices ]; then
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40587
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40553
           fi
@@ -351,7 +358,7 @@ jobs:
           fi
           if [[ "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only ]]; then exit 0; fi
           mini_uuid="$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/{print $4; exit}')"
-          if [ "$MANIFEST_ID" != release-apple-internal-4.1.0-40568-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.1-40569-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.2-40570-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.4-40572-macbook ]; then
+          if [ "$MANIFEST_ID" != release-apple-internal-4.1.0-40568-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.1-40569-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.2-40570-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.4-40572-macbook ] && { [ "$MANIFEST_ID" != release-apple-internal-4.1.19-40587-push-devices ] || [ "$TARGET_DEVICE" = macmini ]; }; then
             bash Tools/release/install_signed_macos_archive.sh "$signed_archive" "$signed_sha" "$RELEASE_VERSION" "$mini_uuid" "$GITHUB_RUN_ID"
           fi
           if [ "$TARGET_DEVICE" = macmini ]; then exit 0; fi
@@ -381,7 +388,7 @@ jobs:
           from datetime import UTC, datetime
           import json, os
           with open("apple-macbook-deployment-evidence.json", "w", encoding="utf-8") as file:
-              json.dump({"schema_version": 1, "kind": "apple_private_" + os.environ["TARGET_DEVICE"] + "_deployment", "repository": os.environ["GITHUB_REPOSITORY"], "candidate_sha": os.environ["CANDIDATE_SHA"], "manifest_id": os.environ["MANIFEST_ID"], "artifact_id": os.environ["ARTIFACT_ID"], "artifact_sha256": os.environ["ARTIFACT_SHA256"], "target": os.environ["TARGET"], "target_device": os.environ["TARGET_DEVICE"], "paired_watch_validation": os.environ["PAIRED_WATCH_VALIDATION"], "platform_version": os.environ["PLATFORM_VERSION"], "release_profile": os.environ["RELEASE_PROFILE"], "release_version": os.environ["RELEASE_VERSION"], "installed_bundle_identifier": "dev.djconnect.mac", "installed_hosts": ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.1-40569-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.2-40570-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.4-40572-macbook" else (["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]), "signing_scope": "runner_local_apple_development_identity", "deployment_result": "DEPLOYED_PENDING_SMOKE", "timestamp": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")}, file, sort_keys=True)
+              json.dump({"schema_version": 1, "kind": "apple_private_" + os.environ["TARGET_DEVICE"] + "_deployment", "repository": os.environ["GITHUB_REPOSITORY"], "candidate_sha": os.environ["CANDIDATE_SHA"], "manifest_id": os.environ["MANIFEST_ID"], "artifact_id": os.environ["ARTIFACT_ID"], "artifact_sha256": os.environ["ARTIFACT_SHA256"], "target": os.environ["TARGET"], "target_device": os.environ["TARGET_DEVICE"], "paired_watch_validation": os.environ["PAIRED_WATCH_VALIDATION"], "platform_version": os.environ["PLATFORM_VERSION"], "release_profile": os.environ["RELEASE_PROFILE"], "release_version": os.environ["RELEASE_VERSION"], "installed_bundle_identifier": "dev.djconnect.mac", "installed_hosts": [os.environ["TARGET_DEVICE"]] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.19-40587-push-devices" else ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.1-40569-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.2-40570-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.4-40572-macbook" else (["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]), "signing_scope": "runner_local_apple_development_identity", "deployment_result": "DEPLOYED_PENDING_SMOKE", "timestamp": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")}, file, sort_keys=True)
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.operation == 'deploy'
