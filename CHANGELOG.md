@@ -4,6 +4,8 @@ All notable changes to DJConnect App are documented here.
 
 ## Unreleased
 
+- Recover Apple push enrollment automatically when the relay confirms an expired attempt never registered.
+
 - Open For-you from the DJ avatar Moments menu and refresh choices on each visit.
 
 - Restore protected storage of push enrollment on Macs using FileVault.
