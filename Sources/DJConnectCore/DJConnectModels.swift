@@ -3,7 +3,7 @@ import CoreFoundation
 
 public enum DJConnectApplicationVersion {
     /// Public app version declared by the Apple project. The protocol is versioned independently.
-    public static let publicReleaseIdentity = "4.1.16"
+    public static let publicReleaseIdentity = "4.1.17"
 
     public static var releaseVersion: String {
         bundleValue(for: "CFBundleShortVersionString")
