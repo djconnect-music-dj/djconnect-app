@@ -55,6 +55,15 @@ import Testing
             "transcript_sha256": .string(digest), "evidence_expires_at_ms": .integer(now + 360_000),
         ]
         try received.validateReceipt(DirectRichWireJSON.object(receipt).canonicalData(), now: now)
+        let expiry = now + 420_000
+        let refreshed = try received.refreshedReceipt(DirectRichWireJSON.object(receipt).canonicalData(),
+                                                       expiresAt: expiry, now: now)
+        #expect(try DirectRichWireJSON.parse(refreshed, maximumBytes: 4_096).object ==
+            receipt.merging(["evidence_expires_at_ms": .integer(expiry)], uniquingKeysWith: { _, latest in latest }))
+        #expect(throws: DJConnectError.self) {
+            _ = try received.refreshedReceipt(DirectRichWireJSON.object(receipt).canonicalData(),
+                                              expiresAt: now, now: now)
+        }
         for (field, value) in [("ha_install_id", .string("other-ha")), ("state", .string("pending")),
              ("transcript_sha256", .string(String(repeating: "a", count: 64))), ("opt_in", .bool(true))] as [(String, DirectRichWireJSON)] {
             let modified = receipt.merging([field: value], uniquingKeysWith: { _, new in new })
@@ -120,11 +129,18 @@ import Testing
         let currentReceipt = Data("current receipt".utf8)
         try reopened.retainReceipt(currentReceipt)
         #expect(try first.savedReceipt() == currentReceipt)
+        #expect(try !first.hasRetainedRenewalEvidence())
+        let refreshed = Data("verified newer receipt".utf8)
+        try reopened.retainRefreshedReceipt(refreshed)
+        try reopened.retainRenewalEvidenceConfirmation()
+        #expect(try first.savedReceipt() == refreshed)
+        #expect(try first.hasRetainedRenewalEvidence())
 
         let newPair = try NeutralPairedTransportJournal(name: "new-pair", supportDirectory: support)
         #expect(try !newPair.isOccupied())
         try newPair.claim(original: Data("new challenge".utf8))
         #expect(try newPair.savedReceipt() == nil)
+        #expect(try !newPair.hasRetainedRenewalEvidence())
         #expect(try first.original() == original)
     }
 
