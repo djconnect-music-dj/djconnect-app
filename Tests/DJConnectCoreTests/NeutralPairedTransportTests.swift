@@ -150,18 +150,20 @@ import Testing
     }
     #endif
 
-    @Test func onlyExactUnsubmittedExpiryCanRequestAnotherChallenge() throws {
-        for state in ["absent", "pending", "registered", "expired", "stale", "retired"] {
+    @Test func onlyExactExpiryWithoutRegistrationCanRequestAnotherChallenge() throws {
+        for state in ["absent", "pending", "registered", "expired", "expired_unregistered", "stale", "retired"] {
             let expiry: DirectRichWireJSON = state == "absent" ? .null : .integer(42)
             let status = try NeutralPairedTransportStatus(body: DirectRichWireJSON.object([
                 "version": .integer(1), "state": .string(state), "expires_at_ms": expiry,
             ]).canonicalData())
             #expect(status.permitsNewChallenge(predecessorExpiry: 42, submitted: false,
-                                               hasReceipt: false, hasEstablishedKey: false) == (state == "expired"))
+                                               hasReceipt: false, hasEstablishedKey: false) ==
+                    (state == "expired" || state == "expired_unregistered"))
             #expect(!status.permitsNewChallenge(predecessorExpiry: 43, submitted: false,
                                                 hasReceipt: false, hasEstablishedKey: false))
-            #expect(!status.permitsNewChallenge(predecessorExpiry: 42, submitted: true,
-                                                hasReceipt: false, hasEstablishedKey: false))
+            #expect(status.permitsNewChallenge(predecessorExpiry: 42, submitted: true,
+                                               hasReceipt: false, hasEstablishedKey: false) ==
+                    (state == "expired_unregistered"))
             #expect(!status.permitsNewChallenge(predecessorExpiry: 42, submitted: false,
                                                 hasReceipt: true, hasEstablishedKey: false))
             #expect(!status.permitsNewChallenge(predecessorExpiry: 42, submitted: false,

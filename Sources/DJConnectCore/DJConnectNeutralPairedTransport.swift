@@ -160,7 +160,10 @@ enum NeutralPairedTransportBootstrapReply: Equatable {
 /// Server status is comparison data for this one original. It cannot confer
 /// SDK, assertion or push authority. An unknown response must remain closed.
 struct NeutralPairedTransportStatus {
-    enum State: String { case absent, pending, registered, expired, stale, retired }
+    enum State: String {
+        case absent, pending, registered, expired, stale, retired
+        case expiredUnregistered = "expired_unregistered"
+    }
     let state: State
     let expiry: Int64?
 
@@ -183,9 +186,9 @@ struct NeutralPairedTransportStatus {
 
     func permitsNewChallenge(predecessorExpiry: Int64, submitted: Bool, hasReceipt: Bool,
                              hasEstablishedKey: Bool) -> Bool {
-        // Older producers might label expired registered evidence "expired".
-        // A staged submission may already have registered despite a lost ACK.
-        state == .expired && expiry == predecessorExpiry && !submitted && !hasReceipt && !hasEstablishedKey
+        guard expiry == predecessorExpiry, !hasReceipt, !hasEstablishedKey else { return false }
+        // Only the explicit unregistered state resolves an ambiguous staged submission.
+        return state == .expiredUnregistered || (state == .expired && !submitted)
     }
 }
 
@@ -609,6 +612,9 @@ public extension DJConnectClient {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue(identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
             request.setValue(clientType, forHTTPHeaderField: "X-DJConnect-Client-Type")
+            if action == "status" {
+                request.setValue("2", forHTTPHeaderField: "X-DJConnect-Paired-Transport-Status")
+            }
             let reply = try await DJConnectBoundedHTTPTransport.send(
                 request, using: transport, maximumBytes: 4_096, beforeDispatch: {
                     guard current() else { throw CancellationError() }
