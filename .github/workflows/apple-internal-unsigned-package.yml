@@ -55,12 +55,14 @@ jobs:
           ref: ${{ inputs.candidate_sha }}
           path: candidate
           persist-credentials: false
-      - name: Build exact unsigned iOS and macOS release bundles
+      - name: Build exact unsigned iOS and macOS release bundles and seal private packages
         run: |
           set -euo pipefail
+          exec python3 release-tools/Tools/release/run_internal_apple_package_build.py /bin/bash -euo pipefail <<'PACKAGE_BUILD'
+          umask 077
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-          scratch="$RUNNER_TEMP/apple-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir -m 700 "$scratch"
+          scratch="${DJCONNECT_PACKAGE_SCRATCH:?}"
+          repository="$PWD"
           cd candidate
           for target in ios macos; do
             case "$target" in
@@ -72,11 +74,7 @@ jobs:
               -parallelizeTargets -jobs 4 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build
             rm -rf -- "$scratch/$target/Build/Intermediates.noindex"
           done
-      - name: Seal private runner-local packages and record checksums
-        run: |
-          set -euo pipefail
-          umask 077
-          scratch="$RUNNER_TEMP/apple-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cd "$repository"
           staging="$HOME/Library/Application Support/DJConnect/InternalRelease"
           mkdir -p "$staging"
           test ! -L "$staging"
@@ -85,7 +83,10 @@ jobs:
             "$scratch/ios/Build/Products/Release-iphoneos/DJConnect.app" \
             "$scratch/macos/Build/Products/Release/DJConnect.app" \
             "$staging/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          cp "$staging/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/package-evidence.json" "$scratch/package-evidence.json"
+          evidence="$RUNNER_TEMP/apple-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 "$evidence"
+          cp "$staging/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/package-evidence.json" "$evidence/package-evidence.json"
+          PACKAGE_BUILD
       - name: Upload source and checksum evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
