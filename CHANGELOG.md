@@ -4,6 +4,8 @@ All notable changes to DJConnect App are documented here.
 
 ## Unreleased
 
+- Restore Apple push evidence from the existing iPhone or iPad pairing after an app update.
+
 - Recover Apple push enrollment automatically when the relay confirms an expired attempt never registered.
 
 - Open For-you from the DJ avatar Moments menu and refresh choices on each visit.
