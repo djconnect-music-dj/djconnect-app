@@ -192,6 +192,9 @@ enum DJConnectCardAppearance {
         LinearGradient(colors: [Color.white.opacity(0.92), Color(red: 0.16, green: 0.56, blue: 1.0), djConnectAccent],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
     }
+    static func moodBorderGradient(colors: [Color]) -> LinearGradient {
+        LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
     static let searchMatchBackground = Color(red: 1.0, green: 0.84, blue: 0.30)
     static let searchMatchForeground = Color(red: 0.07, green: 0.04, blue: 0.15)
     static let searchFocusWidth: CGFloat = 3
@@ -9403,18 +9406,20 @@ private struct IdleDJSessionView: View {
                     Task { await model.startDJSession(mood: startMood) }
                 } label: {
                     HStack(spacing: 12) {
-                        Group {
-                            if model.isStartingDJSession {
-                                ProgressView().tint(.white)
-                            } else {
-                                DJPersonaMark()
-                                    .fill(.white)
-                                    .accessibilityHidden(true)
-                            }
+                        if !model.isStartingDJSession {
+                            DJPersonaMark()
+                                .fill(.white)
+                                .frame(width: 28, height: 28)
+                                .accessibilityHidden(true)
                         }
-                        .frame(width: 28, height: 28)
                         Text(localizedKey(model.language, "ui.session.start"))
                             .font(.headline)
+                        if model.isStartingDJSession {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                                .frame(height: 28)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -14402,6 +14407,14 @@ struct AskDJInputBar: View {
         surfaceColors?[safe: 1] ?? surfaceColors?.first ?? DJConnectGlassAppearance.composerTint
     }
 
+    private var composerBorderStyle: AnyShapeStyle {
+        if usesOpaqueSurface { return AnyShapeStyle(Color.white.opacity(0.18)) }
+        if let surfaceColors {
+            return AnyShapeStyle(DJConnectCardAppearance.moodBorderGradient(colors: surfaceColors))
+        }
+        return AnyShapeStyle(DJConnectCardAppearance.searchFocusGradient)
+    }
+
     private var editorDraft: Binding<String> {
         Binding(get: { editorDraftValue }, set: { value in
             #if os(macOS)
@@ -14639,8 +14652,7 @@ struct AskDJInputBar: View {
                     }
                     .overlay {
                         RoundedRectangle(cornerRadius: 26, style: .continuous)
-                            .stroke(usesOpaqueSurface ? AnyShapeStyle(Color.white.opacity(0.18))
-                                : AnyShapeStyle(DJConnectCardAppearance.searchFocusGradient), lineWidth: 0.75)
+                            .stroke(composerBorderStyle, lineWidth: 0.75)
                             .allowsHitTesting(false)
                     }
             } else {

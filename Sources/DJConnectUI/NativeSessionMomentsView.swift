@@ -234,7 +234,7 @@ private struct DJSessionGlassSurface: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let tint = surfaceTint ?? (currentMomentBorder ? artworkTint : nil)
         let moodColors = DJConnectSessionMoodTheme(sessionMood: mood).swiftUIColors
-        let borderGradient = LinearGradient(colors: moodColors, startPoint: .topLeading, endPoint: .bottomTrailing)
+        let borderGradient = DJConnectCardAppearance.moodBorderGradient(colors: moodColors)
         let bordered = content.background {
             if let tint {
                 shape.fill(LinearGradient(
