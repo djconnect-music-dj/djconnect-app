@@ -10144,7 +10144,8 @@ public final class DJConnectAppModel: ObservableObject {
                 try await client.startSession(
                     DJConnectSessionStartRequest(
                         mood: startMood,
-                        language: startLanguage
+                        language: startLanguage,
+                        forYouManual: true
                     )
                 )
             }
@@ -10158,7 +10159,6 @@ public final class DJConnectAppModel: ObservableObject {
             vibeCastHandoffApproved = false
             vibeCastHandoffFailed = false
             activeDJSession = incoming
-            sessionForYou.observe(response.forYou, session: response.resolvedSession)
             if !Task.isCancelled, request == sessionRequestGeneration {
                 acceptSessionSurfaceObservation(sessionID: incoming.id)
                 acceptWidgetTrustSessionObservation(incoming)

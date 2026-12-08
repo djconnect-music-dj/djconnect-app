@@ -692,29 +692,22 @@ remain closed without an exact finite native policy and external admission.
 
 ## Session For you
 
-Core's `SESSION_FOR_YOU_V1` contract (Source PR1463, merge
-`b8c07abd434abb06bed8fbedd1a7a3a10f3c32b5`; Finalization main
-`2bcc36150544b044c6c48fa6690086debd6e9c4c`) replaces the visible Verras me
-launcher on iOS/iPadOS and macOS. `SessionForYouCard` renders the authenticated
-`for_you` schema1 projection above Flow artwork, gated by startup-actions2 and
-first-play3. Watch neither renders nor prepares this card. The original legacy
-startup DTO/model remains compatibility-only and is not mounted as a launcher.
+On iOS/iPadOS and macOS the DJ avatar's Moments menu includes For-you.
+`SessionForYouContent` renders the authenticated `for_you` schema1 projection
+inside that avatar card. Core's `session_for_you_manual_open` capability enables
+the explicit request. Apple opts into manual preparation when it starts a
+Session. The back arrow restores the menu locally. Watch omits this option.
 
 Three original opaque genre choices enter the existing Session conversation
 route with the supplied Session/thread context, a unique client-message ID and
 `audio_response:never`. A returned output choice renders in the ordinary Session
 speaker bubble and, while still admitted, directly beneath the For-you choices.
-Both continue the same original conversation and share one consumed-action latch,
-never the direct legacy playback command. Negative dismissal uses the same endpoint without a synthetic
-user message. Unknown outcomes remain pending; neither ACK nor unrelated playback
-hides the card. Only the server's visible=false projection closes it. Cached
-active-session observations are read-only; expiry/settings changes disable old
-choices. Legacy renewal remains explicit, using the original server-supplied
-refresh prompt. With supported `refresh_policy` schema1, the server prepares one
-replacement after a confirmed Mood revision; Apple only polls/adopts. A manual
-refresh remains available as a round header icon before Close whenever Core
-supplies its explicit refresh prompt, including after expiry. It cannot replay
-a pending or uncertain action. No client-side automatic Ask DJ request is generated.
+Both continue the same original conversation and share one consumed-action latch.
+Unknown outcomes remain pending and cached active-session observations are
+read-only. Expiry or a settings change disables old choices. A deliberate tap
+can ask Core for a new offer after a confirmed result. Older Core versions use
+their explicit refresh prompt on the same user action. The app preserves
+unresolved playback outcomes when the user reopens the detail.
 An additive `continuation` restores only the original admitted speaker result
 set/context for the current mood revision. Its wall/monotonic deadline may shrink
 but never renew, and a consumed action stays consumed across repeated polls.

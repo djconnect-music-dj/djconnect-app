@@ -3240,7 +3240,7 @@ extension DJConnectIOSUITests {
 }
 
 extension DJConnectIOSUITests {
-    func testForYouShowsThreeChoicesWithoutPlaybackAndDismisses() async throws {
+    func testForYouOpensInsideAvatarAndReturnsWithoutAnEffect() async throws {
         guard ProcessInfo.processInfo.environment["DJCONNECT_FOR_YOU_UI_FIXTURE"] == "1" else {
             throw XCTSkip("Requires the explicit loopback For-you fixture")
         }
@@ -3252,9 +3252,20 @@ extension DJConnectIOSUITests {
         app.launchEnvironment["DJCONNECT_UITEST_RUNTIME_FIXTURE"] = "session_history_contract"
         app.launch()
         let card = app.descendants(matching: .any)["session-for-you"].firstMatch
+        let avatar = app.descendants(matching: .any)["session-current-dj-avatar"].firstMatch
+        XCTAssertTrue(avatar.waitForExistence(timeout: 20))
+        XCTAssertFalse(card.exists)
+        avatar.tap()
+        let option = app.buttons["ask-moments-type-for-you"]
+        XCTAssertTrue(option.waitForExistence(timeout: 10))
+        option.tap()
         guard card.waitForExistence(timeout: 20) else { XCTFail("Core offer did not render"); return }
         let choices = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "session-for-you-option-"))
+        XCTAssertTrue(choices.firstMatch.waitForExistence(timeout: 15))
         XCTAssertEqual(choices.count, 3)
+        XCTAssertFalse(option.exists)
+        XCTAssertFalse(app.buttons["session-for-you-close"].exists)
+        XCTAssertFalse(app.buttons["session-for-you-refresh"].exists)
         for choice in choices.allElementsBoundByIndex {
             XCTAssertTrue(choice.isHittable)
             XCTAssertGreaterThanOrEqual(choice.frame.minX, 0)
@@ -3265,10 +3276,15 @@ extension DJConnectIOSUITests {
         attachment.lifetime = .keepAlways
         add(attachment)
         let (before, _) = try await URLSession.shared.data(from: base.appendingPathComponent("fixture/metrics"))
-        XCTAssertEqual((try JSONSerialization.jsonObject(with: before) as? [String: Any])?["posts"] as? [String], [])
-        card.buttons["Sluiten"].tap()
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: before) as? [String: Any])?["opens"] as? Int, 1)
+        app.buttons["session-for-you-back"].tap()
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
         let (after, _) = try await URLSession.shared.data(from: base.appendingPathComponent("fixture/metrics"))
         XCTAssertEqual((try JSONSerialization.jsonObject(with: after) as? [String: Any])?["posts"] as? [String], ["/api/djconnect/v1/ask_dj/message"])
+        option.tap()
+        XCTAssertTrue(choices.firstMatch.waitForExistence(timeout: 15))
+        let (reopened, _) = try await URLSession.shared.data(from: base.appendingPathComponent("fixture/metrics"))
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: reopened) as? [String: Any])?["opens"] as? Int, 2)
     }
 }

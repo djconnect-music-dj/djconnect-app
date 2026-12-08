@@ -1720,8 +1720,9 @@
 "watch.game.controls.pacman" = "Crown: richting draaien · Tik: richting kiezen";
 "watch.game.restart" = "Opnieuw starten";
 
+"ui.for_you.title" = "Voor jou";
 "ui.for_you.pending" = "Wachten op bevestiging. Kies zo nodig een speaker in de sessie.";
-"ui.for_you.unavailable" = "Deze keuzes zijn nu niet beschikbaar of verlopen. Vernieuw om een nieuw aanbod te vragen.";
+"ui.for_you.unavailable" = "Deze keuzes zijn nu niet beschikbaar of zijn verlopen.";
 "ui.for_you.refresh" = "Keuzes vernieuwen";
 "ui.for_you.art.local" = "Lokaal gegenereerde landschapsillustratie; geen audioanalyse.";
 "ui.for_you.art.procedural" = "Procedurele landschapsillustratie; geen audioanalyse.";
@@ -1739,7 +1740,7 @@
 "watch.widget.track_cover" = "Tracknaam en hoes";
 "watch.widget.locked_explanation" = "Toon de tracknaam en albumhoes in Smart Stack, ook wanneer je Watch is vergrendeld.";
 "ui.for_you.choose_output" = "Kies waar je deze mix wilt afspelen.";
-"ui.for_you.preparing" = "Nieuwe mixkeuzes voor je stemming worden klaargezet…";
+"ui.for_you.preparing" = "Nieuwe mixkeuzes voorbereiden…";
 
 
 "ui.push.setup.watch_settings" = "Sta DJConnect-meldingen toe in de Watch-app op je iPhone en zet deze keuze daarna weer aan.";

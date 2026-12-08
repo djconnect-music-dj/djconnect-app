@@ -1140,6 +1140,7 @@ public struct DJConnectAskDJRequest: Codable, Equatable, Sendable, DJConnectProf
     public var conversationContext: DJConnectConversationContext? = nil
     public var speechContractVersion: Int? = nil
     public var choiceAction: DJConnectConversationChoice? = nil
+    public var forYouAction: String? = nil
 
     public init(
         identity: DJConnectIdentity,
@@ -1197,6 +1198,7 @@ public struct DJConnectAskDJRequest: Codable, Equatable, Sendable, DJConnectProf
         case conversationContext = "conversation_context"
         case speechContractVersion = "speech_contract_version"
         case choiceAction = "choice_action"
+        case forYouAction = "for_you_action"
     }
 }
 

@@ -100,10 +100,60 @@ import DJConnectCore
             if current(captured, token) { readCompleted = false }
         }
     }
+    func openFromAvatar() async {
+        reconcile()
+        guard let host, let captured, !busy, host.isSendingAskDJText == false else { return }
+        let token = generation
+        let requestedSettings = host.activeDJSession.flatMap(Self.settingsData)
+        busy = true
+        var legacy = false
+        defer { if !legacy, current(captured, token) { busy = false } }
+        do {
+            let capabilities = try await host.withHomeAssistantClient(allowsOperationReplay: false, notifiesTransportFailure: false) {
+                try await $0.activeSessionMoodCapabilities()
+            }
+            guard !Task.isCancelled, current(captured, token),
+                  host.activeDJSession.flatMap(Self.settingsData) == requestedSettings else { return }
+            guard capabilities.forYouAvailable else {
+                if !uncertain { offer = nil }
+                return
+            }
+            qualified = true
+            if capabilities.forYouManualOpenAvailable {
+                var payload = host.profileConversationPayload(text: "", clientMessageID: UUID().uuidString,
+                    context: .init(sessionID: captured.session))
+                payload.audioResponse = .never
+                payload.forYouAction = "open"
+                let request = payload
+                let response = try await host.withHomeAssistantClient(allowsOperationReplay: false, notifiesTransportFailure: false) {
+                    try await $0.sendAskDJMessage(request)
+                }
+                guard !Task.isCancelled, current(captured, token),
+                      host.activeDJSession.flatMap(Self.settingsData) == requestedSettings else { return }
+                if let incoming = response.forYou, incoming.isSupported {
+                    observe(incoming)
+                } else if !uncertain {
+                    offer = nil
+                }
+            } else {
+                legacy = true
+            }
+        } catch {
+            // Opening only prepares choices. Preserve any independently
+            // unresolved playback outcome and wait for another explicit tap.
+            if current(captured, token), !uncertain { offer = nil }
+        }
+        if legacy, current(captured, token) {
+            busy = false
+            readCompleted = false
+            await refresh()
+            if !Task.isCancelled, current(captured, token) { renew() }
+        }
+    }
+
     /// Active-session reads are cached Core projections. They never prepare or
     /// renew an offer, including after expiry or an unknown playback outcome.
     func observeWhileVisible() async {
-        await refresh()
         guard let host, let captured, qualified else { return }
         let token = generation
         while current(captured, token), isPresented, !Task.isCancelled {
@@ -323,41 +373,33 @@ import DJConnectCore
     }
 }
 
-struct SessionForYouCard: View {
+struct SessionForYouContent: View {
     @ObservedObject var model: DJConnectAppModel
     @ObservedObject private var projection: SessionForYouModel
-    init(model: DJConnectAppModel) { self.model = model; projection = model.sessionForYou }
+    let goBack: () -> Void
+    @State private var opening = true
+    init(model: DJConnectAppModel, goBack: @escaping () -> Void) {
+        self.model = model
+        self.goBack = goBack
+        projection = model.sessionForYou
+    }
     private func text(_ key: String) -> String { DJConnectLocalization.localized(key: key, language: model.language) }
     var body: some View {
-        // An absent offer must not occupy a slot in the parent Flow stack.
-        Group {
-            if let offer = projection.offer, projection.isPresented {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Button(action: goBack) { Image(systemName: "chevron.left") }
+                    .djConnectButtonStyle(DJConnectButtonStyle(shape: .icon))
+                    .accessibilityLabel(text("ui.session.intro.back"))
+                    .accessibilityIdentifier("session-for-you-back")
+                Text(text("ui.for_you.title")).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if opening || projection.busy { ProgressView() }
+            }
+            if !opening, let offer = projection.offer, projection.isPresented {
                 let outputChoices = projection.outputChoices
                 let waitingForConfirmation = !projection.expired && outputChoices.isEmpty &&
                     (projection.uncertain || ["attempted", "awaiting_output", "uncertain"].contains(offer.state))
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Label(offer.title, systemImage: "wand.and.stars")
-                            .font(.headline)
-                            .accessibilityAddTraits(.isHeader)
-                        Spacer()
-                        if projection.busy || waitingForConfirmation { ProgressView() }
-                        if offer.refresh_request?.automatic == false {
-                            Button(action: projection.renew) {
-                                Image(systemName: "arrow.clockwise")
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!projection.canRefresh)
-                            .accessibilityLabel(text("ui.for_you.refresh"))
-                            .accessibilityIdentifier("session-for-you-refresh")
-                        }
-                        Button(action: projection.dismiss) { Image(systemName: "xmark") }
-                            .buttonStyle(.plain).frame(width: 44, height: 44)
-                            .accessibilityLabel(text("ui.close"))
-                            .accessibilityIdentifier("session-for-you-close")
-                    }
                     if let intro = offer.intro, !intro.isEmpty { Text(intro).font(.subheadline) }
                     if !offer.options.isEmpty {
                         HStack(alignment: .top, spacing: 10) {
@@ -387,13 +429,24 @@ struct SessionForYouCard: View {
                             .djConnectButtonStyle(DJConnectButtonStyle(expands: true))
                             .accessibilityIdentifier("session-for-you-output-" + action.id)
                         }
-                    } else if !waitingForConfirmation && (projection.expired || offer.state == "unavailable") {
+                    } else if waitingForConfirmation {
+                        Text(text("ui.for_you.pending")).font(.caption).foregroundStyle(.secondary)
+                    } else if projection.expired || offer.state == "unavailable" {
                         Text(text("ui.for_you.unavailable")).font(.caption).foregroundStyle(.secondary)
                     }
-                }.padding(16).frame(maxWidth: .infinity, alignment: .leading).djSessionFrostedSurface()
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("session-for-you")
+                }
+            } else if !opening, !projection.busy {
+                Text(text("ui.for_you.unavailable")).font(.caption).foregroundStyle(.secondary)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("session-for-you")
+        .task {
+            await projection.openFromAvatar()
+            guard !Task.isCancelled else { return }
+            opening = false
+            await projection.observeWhileVisible()
         }
     }
 }

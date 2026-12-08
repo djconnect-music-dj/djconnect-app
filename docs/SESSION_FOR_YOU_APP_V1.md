@@ -10,20 +10,25 @@ Spotify result, provider credential, or device authority. Backend-authored label
 and intro are rendered unchanged (the example includes an English intro).
 
 The card is an iOS/iPadOS/macOS Session surface. It is not a Watch launcher or a
-local recommendation engine. Capability versions 2/3 and an authenticated Profile
-conversation owner must qualify before the cached Core offer is shown.
+local recommendation engine. An authenticated Profile conversation owner and
+the Core capability must qualify before choices can appear.
 
 ## Behavior
 
-- Three compact genre choices above current artwork, including while music plays.
-- Opening/polling reads only the cached active Session; no generation or playback.
+- The DJ avatar opens the Moments menu. For-you is a peer of the other options.
+  Its three genre choices replace the list inside the same card.
+- Opening requests fresh choices through Core's manual-open contract. A new
+  app-started Session opts out of automatic preparation. Polling while the
+  detail is mounted reads the cached projection.
 - Selection carries the original opaque action and Session thread through Ask DJ,
   with audio response `never`. An output choice uses that same conversation route.
 - Acknowledgement or unrelated playback does not locally hide the offer. Core's
   confirmed projection controls visibility. Unknown outcomes are not retried.
-- Dismissal sends only the negative offer operation, without a fabricated user turn.
+- The back arrow returns to the Moments menu locally. Open the option again for
+  a fresh offer. A request to prepare choices never starts playback.
 - Original wall/monotonic leases only shrink; setting, owner, origin and Session
-  changes fence old choices. Renewal requires the server-supplied explicit prompt.
+  changes fence old choices. Older Core versions use their explicit refresh
+  prompt when the user opens For-you.
 - Only the bounded visual recipe enters local Foundation Models. Actions, URIs,
   conversation and Profile data do not. An unavailable model uses an honestly
   labelled procedural illustration. The Session illustration cache is bounded.
@@ -32,9 +37,9 @@ conversation owner must qualify before the cached Core offer is shown.
 
 Contract/model tests exercise malformed/future offers, original thread and action
 identity, no initial effect, music already playing, expiry, scope changes,
-unknown outcomes, negative dismissal, and output-choice bubble dispatch without
-legacy direct commands. The native iPhone simulator test checks three in-bounds,
-hittable choices, no POST on opening, and exactly one dismissal POST.
+unknown outcomes, legacy terminal projections and output-choice bubble dispatch.
+The native iPhone simulator test checks the initial menu, three in-bounds
+choices, one request per open and no server operation when returning.
 
 Run the loopback-only rendering fixture explicitly:
 

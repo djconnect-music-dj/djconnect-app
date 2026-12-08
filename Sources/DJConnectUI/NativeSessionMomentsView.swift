@@ -572,8 +572,13 @@ struct NativeSessionMomentsView: View {
             let avatar = DJPersonaAvatarView(confirmedMood: isLiveUnavailable || isRecovering ? nil : session.selectedMood, language: language,
                                             activity: DJPersonaActivity.resolve(evidence), speechIsPlaying: evidence.speaking)
                 .frame(width: DJConnectCardAppearance.currentDJAvatarSize, height: DJConnectCardAppearance.currentDJAvatarSize).fixedSize()
-            if let playbackModel { PersonaReactionAvatar(model: playbackModel, avatar: avatar, singleAction: { playbackModel.askDJMoments.open() }, singleEnabled: playbackModel.askDJMomentsScope() != nil && !playbackModel.askDJMoments.hasPriority, recordsAvatarFrame: displayedMoment?.isLiveImpressionV1 != true) }
-            else { avatar }
+            if let playbackModel {
+                PersonaReactionAvatar(model: playbackModel, avatar: avatar,
+                    singleAction: { playbackModel.askDJMoments.open() },
+                    singleEnabled: playbackModel.askDJMomentsScope() != nil && !playbackModel.askDJMoments.hasPriority,
+                    recordsAvatarFrame: displayedMoment?.isLiveImpressionV1 != true)
+                    .accessibilityIdentifier("session-current-dj-avatar")
+            } else { avatar }
         } detail: {
             currentCardContent(moment)
         }
@@ -592,7 +597,7 @@ struct NativeSessionMomentsView: View {
                     .accessibilityAddTraits(.isHeader)
             }
         } else if let model = playbackModel, model.askDJMoments.hasPriority {
-            AskDJMomentsCardContent(controller: model.askDJMoments, language: language, mood: session.selectedMood) {
+            AskDJMomentsCardContent(controller: model.askDJMoments, model: model, language: language, mood: session.selectedMood) {
                 if let result = model.askDJMoments.currentResult {
                     let epoch = model.sessionHistory.responseEpoch
                     let generation = model.askDJMoments.generation

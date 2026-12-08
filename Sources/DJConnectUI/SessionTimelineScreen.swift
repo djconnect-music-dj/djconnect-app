@@ -1392,7 +1392,6 @@ struct SessionTimelineScreen: View {
     }
     private func currentHeader(_ session: DJConnectSessionRuntime) -> some View {
         VStack(alignment: .leading, spacing: djConnectSessionFlowSpacing) {
-            SessionForYouCard(model: model)
             NativeSessionMomentsView(session: session, language: model.language,
             isRecovering: model.djSessionIsRecovering,
             isLiveUnavailable: model.djSessionLiveUnavailable,
@@ -1411,7 +1410,6 @@ struct SessionTimelineScreen: View {
                 }
             }, contributionQuestion: history.contributionQuestion, requestPlaybackPresentation: playbackPresenter)
         }
-        .task(id: model.sessionForYou.scope) { await model.sessionForYou.observeWhileVisible() }
         .onChange(of: hasSessionPlayback, initial: true) { _, observed in
             if observed { history.rememberObservedPlayback(sessionID: sessionID) }
         }
