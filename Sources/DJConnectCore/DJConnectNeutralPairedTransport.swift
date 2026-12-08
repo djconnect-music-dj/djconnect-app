@@ -110,6 +110,14 @@ struct NeutralPairedTransportChallenge {
         }
     }
 
+    func refreshedReceipt(_ original: Data, expiresAt: Int64, now: Int64 = Self.wallMilliseconds) throws -> Data {
+        try validateReceipt(original, forCustodyOnly: true)
+        guard expiresAt > now else { throw DJConnectError.invalidResponse }
+        var current = receiptBinding
+        current["evidence_expires_at_ms"] = .integer(expiresAt)
+        return try DirectRichWireJSON.object(current).canonicalData()
+    }
+
     func hostWakePairing(from receipt: Data, now: Int64 = Self.wallMilliseconds) throws -> OrdinaryHostWakeWire.Pairing {
         try validateReceipt(receipt, now: now)
         guard let fields = try DirectRichWireJSON.parse(receipt, maximumBytes: 4096).object,
@@ -445,7 +453,19 @@ struct NeutralPairedTransportJournal {
     }
 
     func savedReceipt() throws -> Data? {
-        try read("registered.json", maximum: 4_096)
+        try read("renewed-receipt.json", maximum: 4_096) ?? read("registered.json", maximum: 4_096)
+    }
+
+    func retainRefreshedReceipt(_ receipt: Data) throws {
+        try persist(receipt, at: "renewed-receipt.json")
+    }
+
+    func hasRetainedRenewalEvidence() throws -> Bool {
+        try read("renewal-evidence", maximum: 1) == Data([1])
+    }
+
+    func retainRenewalEvidenceConfirmation() throws {
+        try persist(Data([1]), at: "renewal-evidence")
     }
 
     private func inside<Result>(_ work: (Int32) throws -> Result) throws -> Result {
@@ -678,9 +698,29 @@ public extension DJConnectClient {
             let saved = try selected.savedReceipt()
             if let saved, let pending, status.state == .registered || status.state == .stale {
                 try prior.validateReceipt(saved, forCustodyOnly: true)
-                _ = try prior.registration(key: pending.key, proof: pending.proof)
+                let payload = try prior.registration(key: pending.key, proof: pending.proof)
                 guard current() else { throw CancellationError() }
                 try custody.retain(operation: prior.operationID, key: pending.key, attestation: pending.proof)
+                if clientType == "ios" {
+                    var observedExpiry = status.state == .registered ? status.expiry : nil
+                    if try status.state == .stale || !selected.hasRetainedRenewalEvidence(),
+                       let reply = try? await exchange("restore-evidence", payload: payload) {
+                        guard let restored = try DirectRichWireJSON.parse(reply.data, maximumBytes: 512).object,
+                              Set(restored.keys) == ["version", "state", "expires_at_ms"],
+                              restored["version"] == .integer(1), restored["state"] == .string("retained"),
+                              let expiry = restored["expires_at_ms"]?.integer, current()
+                        else { throw DJConnectError.invalidResponse }
+                        observedExpiry = expiry
+                        try selected.retainRenewalEvidenceConfirmation()
+                    }
+                    guard current() else { throw CancellationError() }
+                    if let observedExpiry {
+                        let refreshed = try prior.refreshedReceipt(saved, expiresAt: observedExpiry)
+                        if refreshed != saved {
+                            try selected.retainRefreshedReceipt(refreshed)
+                        }
+                    }
+                }
             }
             guard established == nil, saved == nil else { return }
             if let pending, status.state == .pending || status.state == .registered {
