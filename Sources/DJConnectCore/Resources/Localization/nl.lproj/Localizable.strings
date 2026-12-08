@@ -1061,7 +1061,7 @@
 // Native invitation when no DJ Session is active.
 "ui.session.welcome.eyebrow" = "Welkom bij DJConnect";
 "ui.session.welcome.title" = "Jouw DJ staat klaar.";
-"ui.session.welcome.subtitle" = "Ontdek muziek die bij je past en de verhalen achter wat je hoort.\nVraag je DJ om meer, of laat je meenemen.";
+"ui.session.welcome.subtitle" = "Ontdek muziek die bij je past en de verhalen achter wat je hoort. Vraag je DJ om meer, of laat je meenemen.";
 "ui.session.welcome.mood" = "Jouw stemming";
 
 "ui.session.music_duration" = "Verstreken tijd en totale duur";
