@@ -2,13 +2,89 @@ import copy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
+import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 from protected_watch_moment_evidence import APP_ATTEST, APP_GROUP, APP_GROUPS, ATTEST_OPT_IN, ATTEST_REALM, CAPABILITY, PHONE, TEAM, WATCH  # noqa: E402
-from protected_watch_moment_signing_plan import ROLE_KEY, make_plan  # noqa: E402
+from protected_watch_moment_signing_plan import ROLE_KEY, _read_regular, make_plan  # noqa: E402
+from signed_iphone_host_receipt import InvalidReceipt  # noqa: E402
+
+
+class StableSignedInputReadTests(unittest.TestCase):
+    def test_real_stale_atime_is_allowed(self):
+        with tempfile.TemporaryDirectory() as work:
+            subject = Path(work) / "manifest.json"
+            subject.write_bytes(b"fixture")
+            now = time.time_ns()
+            os.utime(subject, ns=(now - 172800 * 10**9, now - 3600 * 10**9))
+            self.assertEqual(_read_regular(subject, 64), b"fixture")
+
+    def test_access_time_only_change_is_allowed_independent_of_mount_policy(self):
+        with tempfile.TemporaryDirectory() as work:
+            subject = Path(work) / "manifest.json"
+            subject.write_bytes(b"fixture")
+            initial = subject.stat()
+            fields = (
+                "st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_nlink",
+                "st_size", "st_mtime_ns", "st_ctime_ns", "st_flags",
+            )
+            after_access = SimpleNamespace(
+                **{name: getattr(initial, name, None) for name in fields},
+                st_atime_ns=initial.st_atime_ns + 10**9,
+            )
+            with patch("protected_watch_moment_signing_plan.os.fstat", side_effect=[initial, after_access]):
+                self.assertEqual(_read_regular(subject, 64), b"fixture")
+
+    def test_real_replacement_during_read_is_rejected(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            subject = root / "manifest.json"
+            replacement = root / "replacement.json"
+            subject.write_bytes(b"fixture")
+            replacement.write_bytes(b"fixture")
+            actual_fstat = os.fstat
+            reads = 0
+
+            def replace_before_final_fstat(fd):
+                nonlocal reads
+                reads += 1
+                if reads == 2:
+                    os.replace(replacement, subject)
+                return actual_fstat(fd)
+
+            with patch("protected_watch_moment_signing_plan.os.fstat", side_effect=replace_before_final_fstat):
+                with self.assertRaises(InvalidReceipt):
+                    _read_regular(subject, 64)
+            self.assertEqual(reads, 2)
+
+    def test_real_same_size_content_mutation_is_rejected_even_with_restored_mtime(self):
+        with tempfile.TemporaryDirectory() as work:
+            subject = Path(work) / "manifest.json"
+            subject.write_bytes(b"fixture")
+            initial = subject.stat()
+            actual_fstat = os.fstat
+            reads = 0
+
+            def mutate_before_final_fstat(fd):
+                nonlocal reads
+                reads += 1
+                if reads == 2:
+                    subject.write_bytes(b"changed")
+                    os.utime(subject, ns=(initial.st_atime_ns, initial.st_mtime_ns))
+                return actual_fstat(fd)
+
+            with patch("protected_watch_moment_signing_plan.os.fstat", side_effect=mutate_before_final_fstat):
+                with self.assertRaises(InvalidReceipt):
+                    _read_regular(subject, 64)
+            self.assertEqual(reads, 2)
+            self.assertEqual(subject.stat().st_mtime_ns, initial.st_mtime_ns)
 
 
 class ProtectedWatchMomentPlanTests(unittest.TestCase):

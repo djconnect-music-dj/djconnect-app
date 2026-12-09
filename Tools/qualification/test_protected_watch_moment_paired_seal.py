@@ -192,9 +192,49 @@ class PairedSealTests(unittest.TestCase):
                 self.assertEqual(bytes((p/"install.claim").read_bytes()),canonical({
                     "version":1,"deploy_run_id":"51","deploy_run_attempt":"1",
                     "seal_sha256":grant["qualification_seal_sha256"]})+b"\n")
-                with self.assertRaises(InvalidReceipt):
+                with self.assertRaisesRegex(seal.InstallStageFailure,r"\(stage: claim\)$"):
                     seal.prepare_install(source,root,root/"late",env,root)
                 verify.assert_called_once()
+
+    def test_install_stage_codes_never_echo_failure_details(self):
+        marker="PRIVATE input path or credential"
+        for stage, failure in (
+            ("manifest", KeyError(marker)),
+            ("hosted-evidence", ValueError(marker)),
+            ("local-binding-archive", FileNotFoundError(marker)),
+            ("snapshot", OSError(marker)),
+            ("extract", subprocess.CalledProcessError(1,[marker],stderr=marker)),
+            ("apple-trust-signed-match", InvalidReceipt(marker)),
+            ("claim", FileExistsError(marker)),
+            (marker, ValueError(marker)),
+        ):
+            with self.subTest(stage=stage):
+                expected=stage if stage in seal._INSTALL_STAGES else "unknown"
+                with self.assertRaises(InvalidReceipt) as caught:
+                    with seal.install_stage(stage):
+                        raise failure
+                self.assertEqual(str(caught.exception),f"Protected paired Watch seal unavailable (stage: {expected})")
+                self.assertTrue(caught.exception.__suppress_context__)
+                self.assertNotIn(marker,str(caught.exception))
+
+    def test_prepare_install_routes_local_failure_to_redacted_code(self):
+        env,manifest,_,blob,_,_=self.fixtures()
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)
+            source=root/"manifest.json"
+            source.write_bytes(canonical(manifest))
+            env["WATCH_CORE_MANIFEST_SHA256"]=hashlib.sha256(source.read_bytes()).hexdigest()
+            for f in ("run.json","jobs.json","artifact.json","seal.zip"):
+                (root/f).write_bytes(b"{}")
+            output=root/"approved"
+            with patch.object(seal,"prior_seal_output",return_value=blob), \
+                    patch.object(seal,"local_slot",side_effect=FileNotFoundError("PRIVATE slot path")), \
+                    patch.object(seal,"verify_signed_pair") as verify, patch.object(seal,"put") as put:
+                with self.assertRaisesRegex(seal.InstallStageFailure,r"\(stage: local-binding-archive\)$"):
+                    seal.prepare_install(source,root,output,env,root)
+                self.assertFalse(output.exists())
+                verify.assert_not_called()
+                put.assert_not_called()
 
     def test_deploy_step_never_resigns_and_smoke_checks_both_exact_builds(self):
         relay=(ROOT/".github/workflows/apple-iphone-secure-distribution-relay.yml").read_text()

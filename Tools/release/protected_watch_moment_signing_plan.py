@@ -104,13 +104,25 @@ def make_plan(*, manifest_bytes, approved_manifest_sha256, manifest_id, candidat
     }
 
 
+def _stable_file_stat(value):
+    # A legitimate read can update atime. Preserve identity, all relevant
+    # mutation times and file metadata, without comparing access time.
+    return (
+        value.st_dev, value.st_ino, value.st_mode, value.st_uid, value.st_gid,
+        value.st_nlink, value.st_size, value.st_mtime_ns, value.st_ctime_ns,
+        getattr(value, "st_flags", None),
+    )
+
+
 def _read_regular(path, maximum):
     probe = path.lstat()
     require(stat.S_ISREG(probe.st_mode) and 1 <= probe.st_size <= maximum)
+    expected = _stable_file_stat(probe)
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
-        require(os.fstat(stream.fileno()) == probe)
+        require(_stable_file_stat(os.fstat(stream.fileno())) == expected)
         data = stream.read(maximum + 1)
-        require(len(data) == probe.st_size and os.fstat(stream.fileno()) == probe)
+        require(len(data) == probe.st_size and _stable_file_stat(os.fstat(stream.fileno())) == expected
+                and _stable_file_stat(path.lstat()) == expected)
         return data
 
 
