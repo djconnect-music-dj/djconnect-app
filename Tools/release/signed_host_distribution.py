@@ -140,7 +140,7 @@ def only_bundle(directory, pattern):
     return matches[0]
 
 
-def widget_distribution(app, host_document):
+def widget_distribution(app, host_document, *, include_watch=True):
     host = host_document["payload"]
     plugins = app / "PlugIns"
     require(not plugins.is_symlink() and plugins.is_dir())
@@ -152,12 +152,12 @@ def widget_distribution(app, host_document):
         "extension": widget,
     }]
     watch = app / "Watch"
-    if watch.exists() or watch.is_symlink():
+    if include_watch and (watch.exists() or watch.is_symlink()):
         watch_host = only_bundle(watch, "*.app")
         watch_app = read_widget_target(watch_host, host, WATCH_HOST)
         watch_widget = read_widget_target(only_bundle(watch_host / "PlugIns", "*.appex"), host, WATCH_WIDGET)
         targets.append({"client_type": "watchos", "host": watch_app, "extension": watch_widget})
-    require(host["distribution"] != "testflight" or len(targets) == 2)
+    require(not include_watch or host["distribution"] != "testflight" or len(targets) == 2)
     payload = {
         key: host[key]
         for key in ("repository", "run_id", "run_attempt", "relay_source_sha", "candidate_sha",
