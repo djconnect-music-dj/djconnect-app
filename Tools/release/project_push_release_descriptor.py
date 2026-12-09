@@ -1,0 +1,134 @@
+"""Inert reference projection of signed Apple release evidence.
+
+No workflow calls this module. It cannot grant an endorsement, choose a signing
+identity, publish, or activate a push. Call the public development reader only
+on the private final signed app tree of a protected release job. The TestFlight
+projection is not an ingestion entry point: final IPA extraction and binding
+must be independently qualified before exposing it.
+"""
+
+import hashlib
+from pathlib import Path
+
+from signed_host_distribution import (
+    BUNDLE_ID, DISTRIBUTIONS, IOS_WIDGET, SIGNING_REQUIREMENT, TEAM_ID, build_receipt,
+    read_signed_host, signed_executable_sha256, signed_tree_sha256,
+)
+from signed_iphone_host_receipt import REPOSITORY, canonical, require, valid
+
+DOMAIN = "DJC-APPLE-PROJECT-PUSH-RELEASE-V1"
+KIND = "apple_project_push_release_v1"
+MAX_SAFE_INTEGER = 9_007_199_254_740_991
+DIGEST = r"[a-f0-9]{64}"
+HOST_FIELDS = frozenset({
+    "candidate_sha", "relay_source_sha", "repository", "run_id", "run_attempt", "distribution",
+    "schema_version", "kind", "signed_bundle_id", "signed_team_id", "signed_bundle_build",
+    "signed_artifact_digest_format", "signed_artifact_sha256", "signed_executable_sha256",
+    "aps_environment_entitlement", "app_attest_environment_entitlement", "device_families",
+})
+SCOPES = {
+    "activitykit_update_scope": "neutral_existing_activity_v1",
+    "activitykit_playback_update_scope": "private_existing_activity_playback_v1",
+}
+WIDGET_SHARED = frozenset({
+    "candidate_sha", "relay_source_sha", "repository", "run_id", "run_attempt", "distribution",
+    "signed_team_id", "signed_bundle_build", "aps_environment_entitlement",
+    "signed_artifact_digest_format", "signed_artifact_sha256",
+})
+
+
+def _receipt(document):
+    require(type(document) is dict and set(document) == {"payload", "signed_environment_receipt_sha256"})
+    payload = document["payload"]
+    require(type(payload) is dict and
+            hashlib.sha256(canonical(payload)).hexdigest() == document["signed_environment_receipt_sha256"])
+    return payload
+
+
+def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None):
+    """Project outputs of the existing verified readers, never arbitrary receipts."""
+    host = _receipt(host_document)
+    require(HOST_FIELDS <= host.keys() <= HOST_FIELDS | SCOPES.keys())
+    require(all(key not in host or host[key] == expected for key, expected in SCOPES.items()))
+    require(host["schema_version"] == 1 and host["kind"] == "ordinary_host_wake_signed_distribution_v1"
+            and host["repository"] == REPOSITORY and host["signed_bundle_id"] == BUNDLE_ID
+            and host["signed_team_id"] == TEAM_ID and host["distribution"] in DISTRIBUTIONS
+            and valid(r"[1-9][0-9]{0,15}", host["signed_bundle_build"])
+            and all(valid(r"[a-f0-9]{40}", host[key]) for key in ("candidate_sha", "relay_source_sha"))
+            and all(valid(r"[1-9][0-9]{0,19}", host[key]) for key in ("run_id", "run_attempt"))
+            and all(valid(DIGEST, host[key]) for key in ("signed_artifact_sha256", "signed_executable_sha256"))
+            and type(now_ms) is int and type(expires_at_ms) is int and 0 < now_ms < expires_at_ms <= MAX_SAFE_INTEGER)
+    realm, artifact_format = DISTRIBUTIONS[host["distribution"]]
+    require(host["aps_environment_entitlement"] == realm == host["app_attest_environment_entitlement"]
+            and host["signed_artifact_digest_format"] == artifact_format)
+    families = host["device_families"]
+    require(type(families) is list and all(type(value) is int for value in families)
+            and families in ([1], [2], [1, 2]))
+    platforms = tuple("ios" if family == 1 else "ipados" for family in families)
+    public = host["distribution"] == "testflight"
+    base = {
+        "schema_version": 1,
+        "kind": KIND,
+        "profile": "ios_testflight" if public else "ios_internal",
+        "bundle_id": BUNDLE_ID,
+        "team_id": TEAM_ID,
+        "build": host["signed_bundle_build"],
+        "source_sha": host["candidate_sha"],
+        "signed_artifact_sha256": host["signed_artifact_sha256"],
+        "signed_executable_sha256": host["signed_executable_sha256"],
+        "artifact_format": artifact_format,
+        "distribution": host["distribution"],
+        "apns_environment": "production" if public else "sandbox",
+        "app_attest_environment": realm,
+        "app_attest_signing_shape": realm,
+        # No ActivityKit scope in this catalog version. Do not equate signed
+        # support for existing activities with authority for all update shapes.
+        "roles": ["ask_dj", "moments"],
+        "expires_at_ms": expires_at_ms,
+    }
+    out = [canonical(base | {"platform": platform}) for platform in platforms]
+    if widgets is not None:
+        payload = _receipt(widgets)
+        require(set(payload) == WIDGET_SHARED | {"schema_version", "kind", "host_receipt_sha256", "widget_targets"}
+                and payload["schema_version"] == 1 and payload["kind"] == "native_widget_signed_distribution_v1"
+                and all(payload[key] == host[key] for key in WIDGET_SHARED)
+                and payload["host_receipt_sha256"] == host_document["signed_environment_receipt_sha256"])
+        targets = payload["widget_targets"]
+        require(type(targets) is list and all(type(target) is dict for target in targets))
+        mobile = [target for target in targets if target.get("client_type") == "ios"]
+        require(len(mobile) == 1)
+        target = mobile[0]
+        require(set(target) == {"client_type", "device_families", "host", "extension"}
+                and target["device_families"] == families
+                and target["host"] == {"bundle_id": BUNDLE_ID, "executable_sha256": host["signed_executable_sha256"]})
+        extension = target["extension"]
+        require(type(extension) is dict and set(extension) == {"bundle_id", "executable_sha256"}
+                and extension["bundle_id"] == IOS_WIDGET and valid(DIGEST, extension["executable_sha256"])
+                and extension["executable_sha256"] != host["signed_executable_sha256"])
+        if public:
+            out.extend(canonical(base | {
+                "profile": "ios_widget_testflight", "platform": platform, "roles": ["widgetkit"],
+                "extension_bundle_id": IOS_WIDGET, "extension_executable_sha256": extension["executable_sha256"],
+            }) for platform in platforms)
+        # Watch extension/APNs != independent Watch host App Attest; neither
+        # native Watch Moments nor Watch Smart Stack is promoted by this reader.
+    return tuple(out)
+
+
+def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms, now_ms):
+    """Inspect an exact private iOS development signing output, without writing."""
+    before = signed_tree_sha256(app)
+    info, entitlements = read_signed_host(app, signing_requirement=SIGNING_REQUIREMENT)
+    executable = signed_executable_sha256(app, info)
+    after = signed_tree_sha256(app)
+    require(before == after)
+    host = build_receipt({
+        "repository": REPOSITORY, "candidate_sha": source_sha, "relay_source_sha": workflow_sha,
+        "run_id": run_id, "run_attempt": run_attempt, "distribution": "development",
+    }, info, entitlements, after, executable)
+    return _mobile_projection(host, expires_at_ms=expires_at_ms, now_ms=now_ms)
+
+
+def provenance_bytes(canonical_descriptor: bytes) -> bytes:
+    """Domain-separated bytes to endorse; this operation is not an endorsement."""
+    return canonical([DOMAIN, canonical_descriptor.decode("ascii")])

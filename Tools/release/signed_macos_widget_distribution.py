@@ -55,6 +55,14 @@ def verify_hardened_runtime(signature_details):
     require(len(matches) == 1 and int(matches[0], 16) & 0x10000 != 0)
 
 
+def read_macos_signing_leaf(app):
+    with tempfile.TemporaryDirectory() as temporary:
+        prefix = str(Path(temporary) / "certificate")
+        subprocess.run(["/usr/bin/codesign", "-d", "--extract-certificates=" + prefix, app],
+                       check=True, capture_output=True)
+        return Path(prefix + "0").read_bytes()
+
+
 def read_bound_mac_development_profile(app, identity, devices):
     signature = subprocess.run(["/usr/bin/codesign", "-d", "--verbose=4", app], check=True,
                                capture_output=True, text=True)
@@ -63,11 +71,7 @@ def read_bound_mac_development_profile(app, identity, devices):
     require(path.is_file() and not path.is_symlink())
     profile = plistlib.loads(subprocess.check_output(
         ["/usr/bin/security", "cms", "-D", "-i", path], stderr=subprocess.PIPE))
-    with tempfile.TemporaryDirectory() as temporary:
-        prefix = str(Path(temporary) / "certificate")
-        subprocess.run(["/usr/bin/codesign", "-d", "--extract-certificates=" + prefix, app],
-                       check=True, capture_output=True)
-        leaf = Path(prefix + "0").read_bytes()
+    leaf = read_macos_signing_leaf(app)
     validate_mac_development_profile(profile, leaf, identity, devices, datetime.datetime.utcnow())
     return profile["Entitlements"]
 
@@ -118,26 +122,32 @@ def build_receipt(evidence, metadata, artifact_sha256):
     }
 
 
+def validate_mac_alert_v2_shape(info, entitlements, profile_entitlements, build):
+    """Reusable signed-profile predicate; it does not select a release or device."""
+    require(info.get(MAC_ATTESTATION_PROFILE_KEY) == MAC_ATTESTATION_PROFILE)
+    require(
+        exact_mac_development_shape(entitlements)
+        and APP_ATTEST not in entitlements
+        and not any(entitlements.get(key, False) for key in (
+            "get-task-allow", "com.apple.security.get-task-allow",
+            "com.apple.security.cs.disable-library-validation",
+            "com.apple.security.cs.allow-dyld-environment-variables",
+            "com.apple.security.cs.allow-unsigned-executable-memory"))
+        and isinstance(profile_entitlements, dict)
+        and exact_mac_development_shape(profile_entitlements)
+        and APP_ATTEST not in profile_entitlements
+        and info.get("CFBundleIdentifier") == MAC_APP
+        and info.get("CFBundlePackageType") == "APPL"
+        and info.get("CFBundleVersion") == build
+    )
+
+
 def build_alert_receipt(evidence, metadata, artifact_sha256, entitlements, *, info=None, profile_entitlements=None):
     """Prove the signed distribution shape, never a live Apple AAGUID or key."""
     marker = (info or {}).get(MAC_ATTESTATION_PROFILE_KEY)
     if marker is not None:
         require(marker == MAC_ATTESTATION_PROFILE)
-        require(
-            exact_mac_development_shape(entitlements)
-            and APP_ATTEST not in entitlements
-            and not any(entitlements.get(key, False) for key in (
-                "get-task-allow", "com.apple.security.get-task-allow",
-                "com.apple.security.cs.disable-library-validation",
-                "com.apple.security.cs.allow-dyld-environment-variables",
-                "com.apple.security.cs.allow-unsigned-executable-memory"))
-            and isinstance(profile_entitlements, dict)
-            and exact_mac_development_shape(profile_entitlements)
-            and APP_ATTEST not in profile_entitlements
-            and info.get("CFBundleIdentifier") == MAC_APP
-            and info.get("CFBundlePackageType") == "APPL"
-            and info.get("CFBundleVersion") == evidence["host"]["build"]
-        )
+        validate_mac_alert_v2_shape(info, entitlements, profile_entitlements, evidence["host"]["build"])
     else:
         if APP_ATTEST not in entitlements:
             return None  # The old WidgetKit-only artifact stays supported.
