@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
-from private_apple_artifact import download, verified_asset
+from private_apple_artifact import (MAC_MINI_40589_ARCHIVE, MAC_MINI_40589_MANIFEST,
+                                    MAC_MINI_40589_SOURCE, download, verified_asset, verify_binding)
 
 
 class PrivateAppleArtifactTests(unittest.TestCase):
@@ -49,6 +50,52 @@ class PrivateAppleArtifactTests(unittest.TestCase):
             "asset": {"id": 456, "state": "uploaded", "digest": f"sha256:{digest}"},
             "archive": io.BytesIO(archive),
         }
+
+    def mini_40589(self, operation):
+        v = self.fixture("macmini")
+        src = "djconnect-music-dj/djconnect-app"
+        v.update(source_repository=src, source_sha=MAC_MINI_40589_SOURCE,
+                 manifest_id=MAC_MINI_40589_MANIFEST, checksum=MAC_MINI_40589_ARCHIVE,
+                 operation=operation)
+        v["manifest"].update(manifest_id=MAC_MINI_40589_MANIFEST, platform_version="4.1",
+            repositories=[{"repository":src, "source_sha":MAC_MINI_40589_SOURCE,
+                           "version":"4.1.21", "build_number":"40589"}],
+            deployment_constraints={"dispatch_now":["macmini"] if operation=="deploy" else [],
+                                    "signing_receipt_only":["macmini"] if operation=="signed_host_receipt_only" else [],
+                                    "macmini_action":operation, "watch_action":"none"})
+        v["manifest"]["artifact_bindings"][0]["artifact_sha256"] = MAC_MINI_40589_ARCHIVE
+        return {key: value for key,value in v.items() if key not in {"repository","asset","archive"}}
+
+    def test_40589_mac_mini_immutable_and_required_operation_is_exclusive(self):
+        for operation, wrong in (("deploy","signed_host_receipt_only"),("signed_host_receipt_only","deploy")):
+            fixture = self.mini_40589(operation)
+            verify_binding(**fixture)
+            with self.assertRaises(ValueError):
+                verify_binding(**(fixture | {"operation":wrong}))
+            for key, value in (("source_sha","a"*40),("checksum","b"*64),("asset_id",457)):
+                with self.assertRaises(ValueError):
+                    verify_binding(**(fixture | {key:value}))
+            for device in ("macbook","iphone","ipad-mini"):
+                with self.assertRaises(ValueError):
+                    cross = self.mini_40589(operation)
+                    cross["manifest"]["artifact_bindings"][0]["target_device"] = device
+                    verify_binding(**(cross | {"device":device}))
+            fixture["manifest"]["artifact_bindings"].append(dict(fixture["manifest"]["artifact_bindings"][0]))
+            with self.assertRaises(ValueError):
+                verify_binding(**fixture)
+
+    def test_40589_mac_mini_rejects_mixed_authority_and_wrong_build(self):
+        for change in ({"watch_action":"install"},{"dispatch_now":["macmini","macbook"]},
+                       {"signing_receipt_only":["macmini"]},{"macmini_action":"signed_host_receipt_only"}):
+            fixture = self.mini_40589("deploy")
+            fixture["manifest"]["deployment_constraints"].update(change)
+            with self.assertRaises(ValueError):
+                verify_binding(**fixture)
+        for key, value in (("build_number","40590"),("version","4.1.22")):
+            fixture = self.mini_40589("deploy")
+            fixture["manifest"]["repositories"][0][key] = value
+            with self.assertRaises(ValueError):
+                verify_binding(**fixture)
 
     def push_40587_fixture(self, device):
         fixture = self.fixture(device)

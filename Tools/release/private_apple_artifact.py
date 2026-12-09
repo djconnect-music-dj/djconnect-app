@@ -17,6 +17,9 @@ WATCH_REQUIREMENTS = {"macbook": "disabled", "macmini": "disabled", "iphone": "r
 PUSH_40587_MANIFEST = "release-apple-internal-4.1.19-40587-push-devices"
 
 SELECTIVE_40589_MANIFEST = "release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook"
+MAC_MINI_40589_MANIFEST = "release-apple-internal-4.1.21-40589-mac-mini"
+MAC_MINI_40589_SOURCE = "545deabe87b5f4714ac77fa3209c4d38ef6c0957"
+MAC_MINI_40589_ARCHIVE = "d8394a2a6f353e37b215a7cf87b8de86e72185aa8de128dd40e43ad041e3663e"
 SELECTIVE_DEVICES = {"iphone", "ipad-mini", "macbook"}
 
 
@@ -96,7 +99,25 @@ def verify_binding(manifest, *, manifest_id, source_sha, source_repository, devi
         dispatch_targets = constraints.get("dispatch_now")
         if not isinstance(dispatch_targets, list) or device not in dispatch_targets:
             raise ValueError("Manifest does not approve dispatch for the requested 40587 device")
-    if manifest_id == SELECTIVE_40589_MANIFEST:
+    if manifest_id == MAC_MINI_40589_MANIFEST:
+        expected_operation = {
+            "signed_host_receipt_only": ([], ["macmini"]),
+            "deploy": (["macmini"], []),
+        }.get(operation)
+        sources = [entry for entry in manifest.get("repositories", [])
+                   if entry.get("repository") in {"pcvantol/djconnect-app", "djconnect-music-dj/djconnect-app"}]
+        if (device != "macmini" or source_repository != "djconnect-music-dj/djconnect-app"
+                or source_sha != MAC_MINI_40589_SOURCE or checksum != MAC_MINI_40589_ARCHIVE
+                or len(sources) != 1 or sources[0].get("version") != "4.1.21"
+                or str(sources[0].get("build_number")) != "40589"
+                or manifest.get("platform_version") != "4.1"
+                or len(manifest.get("artifact_bindings", [])) != 1
+                or expected_operation is None
+                or (constraints.get("dispatch_now"), constraints.get("signing_receipt_only")) != expected_operation
+                or constraints.get("watch_action") != "none"
+                or constraints.get("macmini_action") != operation):
+            raise ValueError("40589 Mac mini-only exact release or operation not approved")
+    elif manifest_id == SELECTIVE_40589_MANIFEST:
         _verify_selective_scope(manifest, source_sha, source_repository, device, operation)
     elif operation == "signed_host_receipt_only":
         if constraints.get("signing_receipt_only") != [device]:
