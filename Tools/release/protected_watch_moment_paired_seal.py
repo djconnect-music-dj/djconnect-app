@@ -14,13 +14,16 @@ from zipfile import BadZipFile, ZipFile
 
 from private_apple_artifact import verify_binding
 from protected_watch_moment_evidence import read_candidate, signing_requirement, PHONE
-from protected_watch_moment_relay import MANIFEST_ID, WORKFLOW_REF, app_targets, metadata, unchanged_phone
+from protected_watch_moment_relay import (MANIFEST_ID, SUCCESSOR_MANIFEST_ID, WORKFLOW_REF,
+                                           app_targets, metadata, paired_release, unchanged_phone)
 from protected_watch_moment_signing_plan import PRIVATE_REPOSITORY_ID, _read_regular, _unique_pairs
 from signed_iphone_host_receipt import (
     InvalidReceipt, REPOSITORY, bounded_file_sha256, canonical, read_signed_host, require, signed_tree_sha256, valid,
 )
 
 INSTALL_ID = "release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install"
+SUCCESSOR_INSTALL_ID = "release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install"
+INSTALL_RELEASES = {INSTALL_ID: MANIFEST_ID, SUCCESSOR_INSTALL_ID: SUCCESSOR_MANIFEST_ID}
 INSTALL_ROLE = "watch_moment_paired_install_v1"
 SEAL_KIND = "ordinary_watch_moment_paired_seal_v1"
 SEAL_STORAGE = ".djc-watch-paired-seals-v1"
@@ -141,7 +144,7 @@ def check_seal(seal, now):
 def verify_signed_pair(phone, facts, profile, leaf, receipt_bytes):
     watch, _ = app_targets(phone)
     iphone_info, _ = read_signed_host(phone, signing_requirement=signing_requirement(PHONE, leaf))
-    require(unchanged_phone(iphone_info))
+    require(unchanged_phone(iphone_info, facts["manifest_id"]))
     result = read_candidate(phone, watch, facts, expected_profile_sha256=profile, signing_leaf_sha1=leaf)
     require(canonical(result)+b"\n"==receipt_bytes)
     return signed_tree_sha256(phone), signed_tree_sha256(watch)
@@ -175,16 +178,19 @@ def install_manifest(raw, digest, env):
     require(valid(HEX,digest) and hashlib.sha256(raw).hexdigest()==digest)
     # Share all exact hosted-run guards. Only the explicit operation and
     # manifest ID differ; the original artifact/main SHA are still identical.
-    require(env.get("OPERATION")=="deploy" and env.get("MANIFEST_ID")==INSTALL_ID)
-    facts=metadata(dict(env,OPERATION="signed_host_receipt_only",MANIFEST_ID=MANIFEST_ID))
+    install_id=env.get("MANIFEST_ID")
+    require(env.get("OPERATION")=="deploy" and install_id in INSTALL_RELEASES)
+    qualification_id=INSTALL_RELEASES[install_id]
+    version,build=paired_release(qualification_id)
+    facts=metadata(dict(env,OPERATION="signed_host_receipt_only",MANIFEST_ID=qualification_id))
     m=read_json(raw)
-    verify_binding(m,manifest_id=INSTALL_ID,source_sha=facts["candidate_sha"],source_repository=REPOSITORY,
+    verify_binding(m,manifest_id=install_id,source_sha=facts["candidate_sha"],source_repository=REPOSITORY,
                    device="iphone",repository_id=PRIVATE_REPOSITORY_ID,asset_id=int(facts["artifact_id"]),
                    checksum=facts["artifact_sha256"],operation="deploy")
     limits=m["deployment_constraints"]
     require(limits.get("dispatch_now")==["iphone"] and "signing_receipt_only" not in limits)
     apple=[x for x in m["repositories"] if x.get("repository")==REPOSITORY]
-    require(len(apple)==1 and apple[0].get("version")=="4.1.20" and str(apple[0].get("build_number"))=="40588")
+    require(len(apple)==1 and apple[0].get("version")==version and str(apple[0].get("build_number"))==build)
     grant=limits[INSTALL_ROLE]
     require(isinstance(grant,dict) and set(grant)==QUALIFICATION_FIELDS
             and all(valid(NUMBER,grant[k]) for k in QUALIFICATION_FIELDS-{"qualification_seal_sha256"})

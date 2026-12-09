@@ -115,25 +115,36 @@ jobs:
               export DJC_APPLE_RELAY_OPERATION="$OPERATION"
               manifest_file=PLATFORM_4_1_APPLE_40588_IPHONE_WATCH_MOMENT_ATTEST_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.20 ;;
+            release-apple-internal-4.1.22-40590-iphone-watch-moment-attest)
+              test "$GITHUB_REF" = refs/heads/main && test "$CANDIDATE_SHA" = "$GITHUB_SHA"
+              test "$OPERATION" = signed_host_receipt_only
+              export DJC_APPLE_RELAY_OPERATION="$OPERATION"
+              manifest_file=PLATFORM_4_1_APPLE_40590_IPHONE_WATCH_MOMENT_ATTEST_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.22 ;;
             release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install)
               test "$GITHUB_REF" = refs/heads/main && test "$CANDIDATE_SHA" = "$GITHUB_SHA"
               test "$OPERATION" = deploy
               manifest_file=PLATFORM_4_1_APPLE_40588_IPHONE_WATCH_MOMENT_PROTECTED_INSTALL_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.20 ;;
+            release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install)
+              test "$GITHUB_REF" = refs/heads/main && test "$CANDIDATE_SHA" = "$GITHUB_SHA"
+              test "$OPERATION" = deploy
+              manifest_file=PLATFORM_4_1_APPLE_40590_IPHONE_WATCH_MOMENT_PROTECTED_INSTALL_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.22 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           core_manifest_ref=main
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest || "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest || "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-attest || "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install || "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install ]]; then
             core_manifest_ref="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
             printf '%s' "$core_manifest_ref" | grep -Eq '^[0-9a-f]{40}$'
           fi
           curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$core_manifest_ref/docs/release/$manifest_file" --output "$manifest"
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest || "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-attest ]]; then
             jq -e '.deployment_constraints.dispatch_now == [] and .deployment_constraints.signing_receipt_only == ["iphone"] and
               .deployment_constraints.watch_moment_first_key_v1.operation == "signed_host_receipt_only"' "$manifest" >/dev/null
             echo "watch_core_manifest_ref=$core_manifest_ref" >> "$GITHUB_OUTPUT"
             echo "watch_core_manifest_sha256=$(shasum -a 256 "$manifest" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
-          elif [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install ]]; then
+          elif [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install || "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install ]]; then
             jq -e '.deployment_constraints.dispatch_now == ["iphone"] and
               (.deployment_constraints | has("signing_receipt_only") | not) and
               (.deployment_constraints.watch_moment_paired_install_v1 | type == "object")' "$manifest" >/dev/null
@@ -172,7 +183,7 @@ jobs:
           fi
           test "$(jq -r '.release_profile' "$manifest")" = "$RELEASE_PROFILE"
           jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg version "$manifest_version" '.repositories[] | select(.repository == $repo and .source_sha == $sha and .version == $version)' "$manifest" >/dev/null
-          if [[ "$MANIFEST_ID" != release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install ]]; then
+          if [[ "$MANIFEST_ID" != release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install && "$MANIFEST_ID" != release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install ]]; then
             if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
               DJC_APPLE_RELAY_OPERATION="$OPERATION" /usr/bin/python3 Tools/release/private_apple_artifact.py "$manifest" iphone
             else
@@ -180,7 +191,7 @@ jobs:
             fi
           fi
       - name: Validate artifact credential selection
-        if: inputs.manifest_id != 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install'
+        if: inputs.manifest_id != 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install' && inputs.manifest_id != 'release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install'
         env:
           ARTIFACT_CREDENTIAL_OWNER: ${{ vars.DJCONNECT_APPLE_ARTIFACT_CREDENTIAL_OWNER }}
           PERSONAL_CREDENTIAL_PRESENT: ${{ secrets.DJCONNECT_APPLE_ARTIFACT_READ_TOKEN != '' }}
@@ -212,7 +223,7 @@ jobs:
             jq -e --arg udid "$WATCH_UDID" '[.result.devices[] | select(.hardwareProperties.udid == $udid and .hardwareProperties.deviceType == "appleWatch" and .hardwareProperties.reality == "physical" and .deviceProperties.developerModeStatus == "enabled")] | length == 1' devices.json >/dev/null
           fi
       - id: install
-        if: inputs.manifest_id != 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install'
+        if: inputs.manifest_id != 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install' && inputs.manifest_id != 'release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install'
         name: Verify and locally sign the approved iOS artifact
         env:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
@@ -244,12 +255,16 @@ jobs:
             fi
           }
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_bundle/Info.plist")" = dev.djconnect.ios
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest || "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-attest ]]; then
             test "$OPERATION" = signed_host_receipt_only
             printf '%s' "$WATCH_CORE_MANIFEST_REF" | grep -Eq '^[0-9a-f]{40}$'
             printf '%s' "$WATCH_CORE_MANIFEST_SHA256" | grep -Eq '^[0-9a-f]{64}$'
             manifest="$staging/approved-watch-manifest.json"
-            curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$WATCH_CORE_MANIFEST_REF/docs/release/PLATFORM_4_1_APPLE_40588_IPHONE_WATCH_MOMENT_ATTEST_OPERATIONAL_MANIFEST.json" --output "$manifest"
+            paired_manifest_file=PLATFORM_4_1_APPLE_40588_IPHONE_WATCH_MOMENT_ATTEST_OPERATIONAL_MANIFEST.json
+            if [[ "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-attest ]]; then
+              paired_manifest_file=PLATFORM_4_1_APPLE_40590_IPHONE_WATCH_MOMENT_ATTEST_OPERATIONAL_MANIFEST.json
+            fi
+            curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$WATCH_CORE_MANIFEST_REF/docs/release/$paired_manifest_file" --output "$manifest"
             test "$(shasum -a 256 "$manifest" | awk '{print $1}')" = "$WATCH_CORE_MANIFEST_SHA256"
             test -n "$WATCH_UDID"
             umask 077
@@ -320,7 +335,7 @@ jobs:
           xcrun devicectl device install app --device "$IPHONE_UDID" "$app_bundle"
           xcrun devicectl device install app --device "$WATCH_UDID" "$watch_app_bundle"
       - id: sealed_install
-        if: inputs.manifest_id == 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install' && inputs.operation == 'deploy'
+        if: (inputs.manifest_id == 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install' || inputs.manifest_id == 'release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install') && inputs.operation == 'deploy'
         name: Install only the previously sealed protected iPhone and Watch
         env:
           GH_TOKEN: ${{ github.token }}
@@ -340,7 +355,11 @@ jobs:
           staging="$(mktemp -d)"
           trap 'rm -rf "$staging"' EXIT
           manifest="$staging/install-manifest.json"
-          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$WATCH_CORE_MANIFEST_REF/docs/release/PLATFORM_4_1_APPLE_40588_IPHONE_WATCH_MOMENT_PROTECTED_INSTALL_OPERATIONAL_MANIFEST.json" --output "$manifest"
+          paired_manifest_file=PLATFORM_4_1_APPLE_40588_IPHONE_WATCH_MOMENT_PROTECTED_INSTALL_OPERATIONAL_MANIFEST.json
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install ]]; then
+            paired_manifest_file=PLATFORM_4_1_APPLE_40590_IPHONE_WATCH_MOMENT_PROTECTED_INSTALL_OPERATIONAL_MANIFEST.json
+          fi
+          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$WATCH_CORE_MANIFEST_REF/docs/release/$paired_manifest_file" --output "$manifest"
           test "$(shasum -a 256 "$manifest" | awk '{print $1}')" = "$WATCH_CORE_MANIFEST_SHA256"
           run="$(jq -er '.deployment_constraints.watch_moment_paired_install_v1.qualification_run_id | strings | select(test("^[1-9][0-9]{0,15}$"))' "$manifest")"
           attempt="$(jq -er '.deployment_constraints.watch_moment_paired_install_v1.qualification_run_attempt | strings | select(test("^[1-9][0-9]{0,15}$"))' "$manifest")"
@@ -373,7 +392,7 @@ jobs:
           import json, os
           standalone = os.environ["MANIFEST_ID"] in {"release-apple-internal-4.1.0-40546-iphone-only", "release-apple-internal-4.1.0-40555-iphone-ipads", "release-apple-internal-4.1.0-40558-iphone-only", "release-apple-internal-4.1.0-40559-iphone-only", "release-apple-internal-4.1.0-40560-iphone-only", "release-apple-internal-4.1.0-40566-iphone-only", "release-apple-internal-4.1.2-40570-iphone-only", "release-apple-internal-4.1.4-40572-iphone-only", "release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook"}
           evidence = {"kind":"apple_private_iphone_deployment","candidate_sha":os.environ["CANDIDATE_SHA"],"manifest_id":os.environ["MANIFEST_ID"],"artifact_id":os.environ["ARTIFACT_ID"],"artifact_sha256":os.environ["ARTIFACT_SHA256"],"target":"apple_private_device","target_device":"iphone","paired_watch_validation":"disabled" if standalone else "required","paired_watch_installation":"skipped" if standalone else "completed","deployment_result":"DEPLOYED_PENDING_SMOKE"}
-          if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install":
+          if os.environ["MANIFEST_ID"] in {"release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install", "release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install"}:
               evidence.update(protected_watch_seal_sha256=os.environ["PAIRED_WATCH_SEAL_SHA256"],
                               core_install_manifest_ref=os.environ["WATCH_CORE_MANIFEST_REF"],
                               core_install_manifest_sha256=os.environ["WATCH_CORE_MANIFEST_SHA256"])
@@ -394,14 +413,14 @@ jobs:
           path: ${{ steps.install.outputs.signed_host_receipt }}
           if-no-files-found: error
       - name: Publish protected development signing evidence
-        if: inputs.manifest_id != 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install'
+        if: inputs.manifest_id != 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install' && inputs.manifest_id != 'release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: host-wake-signed-distribution
           path: host-wake-signed-distribution-${{ github.run_id }}-${{ github.run_attempt }}.json
           if-no-files-found: error
       - name: Publish protected WidgetKit signing evidence
-        if: inputs.manifest_id != 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install'
+        if: inputs.manifest_id != 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install' && inputs.manifest_id != 'release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-widget-signed-distribution

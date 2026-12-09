@@ -115,10 +115,16 @@ jobs:
               printf '%s' "$DEPLOYMENT_WORKFLOW_RUN" | grep -Eq '^[1-9][0-9]{0,15}$'
               manifest_file=PLATFORM_4_1_APPLE_40588_IPHONE_WATCH_MOMENT_PROTECTED_INSTALL_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.20 ;;
+            release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install)
+              test "$GITHUB_REF" = refs/heads/main && test "$CANDIDATE_SHA" = "$GITHUB_SHA"
+              test "$watch_validation" = required && test "$watch_installation" = completed
+              printf '%s' "$DEPLOYMENT_WORKFLOW_RUN" | grep -Eq '^[1-9][0-9]{0,15}$'
+              manifest_file=PLATFORM_4_1_APPLE_40590_IPHONE_WATCH_MOMENT_PROTECTED_INSTALL_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.22 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           core_manifest_ref=main
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install || "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install ]]; then
             core_manifest_ref="$(jq -er '.core_install_manifest_ref | strings | select(test("^[0-9a-f]{40}$"))' "$evidence")"
             core_manifest_sha="$(jq -er '.core_install_manifest_sha256 | strings | select(test("^[0-9a-f]{64}$"))' "$evidence")"
             seal_sha="$(jq -er '.protected_watch_seal_sha256 | strings | select(test("^[0-9a-f]{64}$"))' "$evidence")"
@@ -134,14 +140,17 @@ jobs:
                   .conclusion == "success")] | length == 1' >/dev/null
           fi
           curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$core_manifest_ref/docs/release/$manifest_file" --output "$manifest"
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install || "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install ]]; then
             test "$(shasum -a 256 "$manifest" | awk '{print $1}')" = "$core_manifest_sha"
-            jq -e --arg seal "$seal_sha" --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            paired_build=40588
+            if [[ "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install ]]; then paired_build=40590; fi
+            jq -e --arg seal "$seal_sha" --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              --arg version "$manifest_version" --arg build "$paired_build" '
               .release_profile == "INTERNAL_RELEASE" and .deployment_constraints.dispatch_now == ["iphone"] and
               (.deployment_constraints | has("signing_receipt_only") | not) and
               .deployment_constraints.watch_moment_paired_install_v1.qualification_seal_sha256 == $seal and
               ([.repositories[] | select(.repository == $repo and .source_sha == $sha and
-                .version == "4.1.20" and (.build_number | tostring) == "40588")] | length == 1)
+                .version == $version and (.build_number | tostring) == $build)] | length == 1)
             ' "$manifest" >/dev/null
           fi
           manifest_status="$(jq -r '.status' "$manifest")"
@@ -234,6 +243,12 @@ jobs:
             jq -e '[.result.apps[] | select(.bundleIdentifier == "dev.djconnect.ios.watch" and .version == "4.1.20" and
               (.bundleVersion | tostring) == "40588")] | length == 1' watch-apps.json >/dev/null
             echo "protected_watch_seal_sha256=$seal_sha" >> "$GITHUB_OUTPUT"
+          elif [[ "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install ]]; then
+            jq -e '[.result.apps[] | select(.bundleIdentifier == "dev.djconnect.ios" and .version == "4.1.22" and
+              (.bundleVersion | tostring) == "40590")] | length == 1' iphone-apps.json >/dev/null
+            jq -e '[.result.apps[] | select(.bundleIdentifier == "dev.djconnect.ios.watch" and .version == "4.1.22" and
+              (.bundleVersion | tostring) == "40590")] | length == 1' watch-apps.json >/dev/null
+            echo "protected_watch_seal_sha256=$seal_sha" >> "$GITHUB_OUTPUT"
           fi
           echo 'paired_watch_result=PASS' >> "$GITHUB_OUTPUT"
       - name: Publish redacted iPhone smoke evidence
@@ -250,6 +265,10 @@ jobs:
                 (if $manifest == "release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install" then
                   {candidate_sha:$sha,manifest_id:$manifest,deployment_workflow_run:$run,
                     protected_watch_seal_sha256:$seal,iphone_build:"40588",watch_build:"40588",
+                    evidence_scope:"installation_and_build_readback_only"}
+                 elif $manifest == "release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install" then
+                   {candidate_sha:$sha,manifest_id:$manifest,deployment_workflow_run:$run,
+                    protected_watch_seal_sha256:$seal,iphone_build:"40590",watch_build:"40590",
                     evidence_scope:"installation_and_build_readback_only"}
                  else {} end)
             ' > apple-iphone-smoke-evidence.json

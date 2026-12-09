@@ -58,6 +58,23 @@ class PairedSealTests(unittest.TestCase):
         with self.assertRaises(InvalidReceipt):
             self.facts(env,dict(m,deployment_constraints={"dispatch_now":["iphone"],"signing_receipt_only":["iphone"],seal.INSTALL_ROLE:grant}))
 
+    def test_successor_rejects_legacy_and_nearby_manifest_build(self):
+        env, m, grant, *_ = self.fixtures()
+        successor = dict(env, MANIFEST_ID=seal.SUCCESSOR_INSTALL_ID)
+        with self.assertRaises(ValueError):
+            self.facts(successor, m)
+        versioned = dict(m, manifest_id=seal.SUCCESSOR_INSTALL_ID)
+        versioned["repositories"] = [dict(x, version="4.1.22", build_number="40590")
+                                    if x["repository"] == seal.REPOSITORY else x for x in m["repositories"]]
+        self.assertEqual(self.facts(successor, versioned)["manifest_id"], seal.SUCCESSOR_MANIFEST_ID)
+        for build in ("40588", "40589", "40591"):
+            wrong = dict(versioned, repositories=[dict(x, build_number=build)
+                         if x["repository"] == seal.REPOSITORY else x for x in versioned["repositories"]])
+            with self.assertRaises(InvalidReceipt):
+                self.facts(successor, wrong)
+        with self.assertRaises(InvalidReceipt):
+            self.facts(dict(successor, GITHUB_SHA="f"*40), versioned)
+
     def test_verified_prior_run_artifact_content_and_attestation(self):
         env,m,grant,blob,*_=self.fixtures()
         facts=self.facts(env,m)
@@ -252,6 +269,9 @@ class PairedSealTests(unittest.TestCase):
         self.assertIn("evidence_scope:\"installation_and_build_readback_only\"",smoke)
         self.assertIn("Install only the previously sealed protected iPhone and Watch",smoke)
         self.assertEqual(smoke.count('(.bundleVersion | tostring) == "40588")'),2)
+        self.assertEqual(smoke.count('(.bundleVersion | tostring) == "40590")'),2)
+        self.assertIn(seal.SUCCESSOR_INSTALL_ID, smoke)
+        self.assertIn(seal.SUCCESSOR_INSTALL_ID, step)
         self.assertIn('.bundleIdentifier == "dev.djconnect.ios" and .version == "4.1.20"',smoke)
         self.assertIn('.bundleIdentifier == "dev.djconnect.ios.watch" and .version == "4.1.20"',smoke)
 
