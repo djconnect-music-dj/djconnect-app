@@ -11351,7 +11351,8 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
     #expect(model.contains("client == .watchos, channel == .askDJ, channel.isSupported(on: client)"))
     #expect(model.contains("remote?.channels.first(where: { $0.channel == channel })?.state == .unsupported"))
     #expect(model.contains("locallyConfirmed: confirmed, core: channelRemote"))
-    #expect(model.contains("confirmed = channel == .askDJ && permission == true && pushNotificationStatus.state == .registered"))
+    #expect(model.contains("let currentOwnerProof = watchAskDJOwnerReadiness?.isCurrent(for: scope, now: .now) == true"))
+    #expect(model.contains("confirmed = channel == .askDJ && permission == true &&\n                pushNotificationStatus.state == .registered && currentOwnerProof"))
     #expect(about.contains("pushNotificationStatusTitle")) // Keep the connection/transport diagnostic.
     #expect(!privacy.contains("ui.privacy.full-statement"))
     for copy in ["connection", "home-assistant", "choices", "push", "diagnostics"] {
@@ -11390,10 +11391,14 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
     #expect(source.contains("destination: nil, isGalleryPreview: context.isPreview"))
     #expect(source.contains("completion(placeholder(in: context))"))
     let previewGate = try #require(source.range(of: "guard !context.isPreview else {"))
-    let productionRead = try #require(source.range(of: "let confirmed = confirmedEntry(at: now)"))
+    let localProductionRead = try #require(source.range(of: "confirmed: confirmedEntry(at: now)"))
+    let onlineProductionRead = try #require(source.range(of: "Self.resolvePlayback(online: DJConnectWidgetOnlineRead.read,"))
     let noReload = try #require(source.range(of: "policy: .never"))
-    #expect(previewGate.lowerBound < noReload.lowerBound && noReload.lowerBound < productionRead.lowerBound)
-    #expect(source.contains("DJConnectWidgetOnlineRead.read()"))
+    try #require(previewGate.lowerBound < noReload.lowerBound && noReload.lowerBound < localProductionRead.lowerBound)
+    let previewExit = source[previewGate.lowerBound..<localProductionRead.lowerBound]
+    #expect(noReload.lowerBound < onlineProductionRead.lowerBound)
+    #expect(previewExit.contains("policy: .never))\n            return"))
+    #expect(!previewExit.contains("DJConnectWatchWidgetTimelineStore") && !previewExit.contains("DJConnectWidgetOnlineRead.read"))
     #expect(view.contains("if entry.isGalleryPreview {"))
     #expect(view.contains("WatchWidgetGalleryBrandPreview(family: family)"))
     #expect(view.contains("entry.isGalleryPreview, family == .accessoryRectangular"))
@@ -13782,10 +13787,10 @@ func gamesKeepRoundSpritesAndMapTouchesIntoCenteredBoard(_ size: CGSize) {
     #expect(deployment.contains("StrictHostKeyChecking=yes"))
     #expect(deployment.contains("bash Tools/release/install_signed_macos_archive.sh"))
     #expect(deployment.contains(#"["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]"#))
-    let selected40587 = #"[os.environ["TARGET_DEVICE"]] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.19-40587-push-devices""#
+    let selectiveManifestHosts = #"[os.environ["TARGET_DEVICE"]] if os.environ["MANIFEST_ID"] in {"release-apple-internal-4.1.19-40587-push-devices", "release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook"}"#
     let historic40568 = #"else ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook""#
-    #expect(deployment.contains(#""installed_hosts": "# + selected40587 + " " + historic40568))
-    #expect(smoke.contains(#""smoked_hosts": "# + selected40587 + " " + historic40568))
+    #expect(deployment.contains(#""installed_hosts": "# + selectiveManifestHosts + " " + historic40568))
+    #expect(smoke.contains(#""smoked_hosts": "# + selectiveManifestHosts + " " + historic40568))
     #expect(smoke.contains(#".installed_hosts == [$device]"#))
     #expect(smoke.contains(#".installed_hosts == ["macbook"]"#))
     #expect(installer.contains("signed archive checksum mismatch"))
@@ -16170,6 +16175,18 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
     #expect(evidence(consent: false, prerequisites: true, rich: true).rich == .consentPending)
     #expect(!DJConnectPushChannel.liveActivity.isSupported(on: .macos))
     #expect(!DJConnectPushChannel.liveActivity.isSupported(on: .watchos))
+}
+
+@Test func nativeWatchMomentsReadinessNeverBlamesAppleBeforeConfirmedWatchConsent() {
+    typealias Readiness = DJConnectPushChannelReadiness
+    #expect(Readiness.watchMomentsPrerequisite(hasRoute: false, confirmedOn: false, hasScopedToken: false) == .route)
+    #expect(Readiness.watchMomentsPrerequisite(hasRoute: true, confirmedOn: false, hasScopedToken: false) == .awaitingConfirmation)
+    // An unrelated/stale positive input doesn't replace an acknowledged Watch ON.
+    #expect(Readiness.watchMomentsPrerequisite(hasRoute: true, confirmedOn: false, hasScopedToken: true) == .awaitingConfirmation)
+    #expect(Readiness.watchMomentsPrerequisite(hasRoute: true, confirmedOn: true, hasScopedToken: false) == .token)
+    #expect(Readiness.watchMomentsPrerequisite(hasRoute: true, confirmedOn: true, hasScopedToken: true) == nil)
+    #expect(Readiness.evaluate(channel: .moments, client: .watchos, paired: true, optedIn: false,
+        blockers: [.awaitingConfirmation], locallyConfirmed: false) == .consentOff)
 }
 
 @Test(.isolatedClientResources) func fivePushStatusUsesOnlyPairedGETCoordinates() throws {

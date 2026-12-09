@@ -1752,6 +1752,8 @@
 "ui.surface.push.widget.detail" = "Gardez votre session à jour lorsque vous ajoutez le widget DJConnect.";
 "ui.surface.push.activity" = "Activité en direct";
 "ui.surface.push.activity.detail" = "Affichez votre session sur l’écran verrouillé et dans la Dynamic Island. Maintient à jour une activité en direct existante si l’appareil le permet.";
+"ui.surface.push.activity_private_playback" = "Titre et progression sans ouvrir l’app";
+"ui.surface.push.activity_private_playback.detail" = "Envoyer le titre, l’artiste et la progression via Apple à la prochaine activité en direct, y compris sur l’écran verrouillé. Sans texte du DJ ni pochette.";
 
 "ui.vibecast.destinations.choose_screen" = "Choisis ton écran";
 "ui.vibecast.destinations.description" = "VibeCast affiche ta session DJ sur un téléviseur ou un autre écran.";

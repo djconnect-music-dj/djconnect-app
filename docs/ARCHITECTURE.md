@@ -827,3 +827,45 @@ Rectangular Smart Stack displays no artist, album, progress or DJ prose.
 ## Music Canvas
 
 The [native Canvas consumer](MUSIC_CANVAS_V1.md) renders versioned Core-owned Profile preferences, target descriptors and observed delivery. The Apple client owns no cadence, device secrets, image generation or screen discovery. Existing Session menu, paired HTTP authority and bounded artwork decoding are reused.
+
+### Private existing Live Activity playback update (source qualification)
+
+The optional `private_existing_activity_playback_v1` target scope is separate
+from neutral status/terminal and warm host-read routes. Older or unchanged
+settings never select it. A paired owner must explicitly opt in to sharing
+only track title, artist and structured progress through Apple, including
+the Lock Screen. The setting is scoped to the current pair and defers until
+a new local session/activity. It never requests an Activity or installs a
+background route by itself.
+
+The registered existing Activity decodes only `djc_activity_playback/1`:
+`schema`, `presentation_id`, `presentation_generation`, `revision`,
+`source_observed_at_ms`, `source_expires_at_ms`, and `playback` containing
+exactly `item_id`, `title`, `artist`, `position_ms`, `duration_ms`,
+and `is_playing`. The two presentation values must match the same retained
+native target and its scoped, still-current signed registration. The
+extension stores no APNs frame in the WidgetKit cache and makes no network
+request. The source window is at most 120 seconds, and the renderer declines
+missing ownership, elapsed dates, stale ActivityKit state, unsupported schema,
+extra fields, or broader lock-screen policy. Only the original sampled clock
+advances playback; neither the renderer nor APNs re-roots it. Neutral and
+terminal projections retain their existing formats. The opted-in compatible
+Activity is not rewritten by the alternate host writer. The paired-Watch small
+mirror does not render these new playback fields.
+
+No DJ text, image, URL, credentials, new Activity, or command is authorized
+by this route. ActivityKit cannot fetch a cover in the extension and bounds
+its attributes plus dynamic state to 4 KB. This v1 format deliberately includes
+no cover reference. Existing local cache formats do not independently bind
+this wire's opaque track key to this private scope, so a safe icon replaces
+all art rather than reusing a previous track's cover. A separately qualified
+matching cache contract would be needed to change that. Turning the specific
+choice off clears the renderer permission and retires only that exact direct
+Activity/token, not playback or the owning DJ session. Rotating the general
+ON consent to a new signed epoch closes the previous direct registration
+without turning the original Live Activity preference off.
+
+Source/decoder qualification is not deployment or visible delivery. Actual
+installation ownership, protected Core/API activation, both parts of the
+authorization, APNs sandbox acceptance, and an observed title/progress
+transition on a suspended app must be verified separately.

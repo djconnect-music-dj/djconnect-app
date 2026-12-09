@@ -22,40 +22,39 @@ private struct SessionProvider: TimelineProvider {
             return
         }
         let now = Date()
-        let confirmed = confirmedEntry(at: now)
-        let store = context.family == .accessoryRectangular ? DJConnectWatchWidgetTimelineStore() : nil
-        let snapshot = store?.snapshot(at: now)
-        guard store != nil else {
-            completion(timeline(at: now, confirmed: confirmed, cache: nil))
+        guard context.family == .accessoryRectangular else {
+            completion(timeline(at: now, confirmed: confirmedEntry(at: now), cache: nil))
             return
         }
+        let store = DJConnectWatchWidgetTimelineStore()
+        let snapshot = store?.snapshot(at: now)
         Task { @MainActor in
-            let online = await DJConnectWidgetOnlineRead.read()
-            switch online {
-            case .watch(let playback):
-                let receivedAt = Date()
-                completion(timeline(at: receivedAt, confirmed: confirmedEntry(at: receivedAt), cache: playback))
-                return
-            case .unconfirmed, .widget:
-                let receivedAt = Date()
-                completion(timeline(at: receivedAt, confirmed: confirmedEntry(at: receivedAt), cache: nil))
-                return
-            case .unavailable:
-                break
+            let playback = await Self.resolvePlayback(online: DJConnectWidgetOnlineRead.read,
+                                                       retained: DJConnectWatchWidgetRetainedRead.read) {
+                guard let snapshot, snapshot.hasBootIdentity,
+                      store?.isCurrent(snapshot, at: Date()) == true else { return nil }
+                return snapshot.playback
             }
-            if let snapshot, snapshot.hasBootIdentity, store?.isCurrent(snapshot, at: Date()) == true {
-                completion(timeline(at: now, confirmed: confirmed, cache: snapshot.playback))
-                return
-            }
-            let retained = await DJConnectWatchWidgetRetainedRead.read()
             let receivedAt = Date()
-            let confirmed = confirmedEntry(at: receivedAt)
-            let playback: DJConnectWatchWidgetCache? = switch retained {
-            case .unavailable: snapshot.flatMap { store?.isCurrent($0, at: receivedAt) == true ? $0.playback : nil }
-            case .unconfirmed: nil
-            case .confirmed(let value): value.isCurrent ? value.playback : nil
-            }
-            completion(timeline(at: receivedAt, confirmed: confirmed, cache: playback))
+            completion(timeline(at: receivedAt, confirmed: confirmedEntry(at: receivedAt), cache: playback))
+        }
+    }
+
+    /// A signed read outranks a bounded local projection. Unknown or invalid
+    /// signed state must never fall back to older private content.
+    @MainActor private static func resolvePlayback(
+        online: () async -> DJConnectWidgetOnlineRead.Result,
+        retained: () async -> DJConnectWatchWidgetRetainedRead.Result,
+        local: () -> DJConnectWatchWidgetCache?) async -> DJConnectWatchWidgetCache? {
+        switch await online() {
+        case .watch(let playback): return playback.isCurrent(at: Date()) ? playback : nil
+        case .unconfirmed, .widget: return nil
+        case .unavailable: break
+        }
+        switch await retained() {
+        case .confirmed(let value): return value.isCurrent ? value.playback : nil
+        case .unconfirmed: return nil
+        case .unavailable: return local()
         }
     }
 
@@ -101,14 +100,17 @@ private struct SessionComplicationView: View {
         }
     }
     var body: some View {
+        // WidgetKit can evaluate an existing entry later than its nominal date.
+        // On any such re-render, enforce the current source deadline as well.
+        let renderDate = max(entry.date, Date())
         Group {
             if entry.isGalleryPreview {
                 WatchWidgetGalleryBrandPreview(family: family)
             } else if family == .accessoryRectangular {
-                if let cache = entry.playback, cache.isCurrent(at: entry.date),
-                   let track = cache.projection.currentTrack(at: entry.date) {
+                if let cache = entry.playback, cache.isCurrent(at: renderDate),
+                   let track = cache.projection.currentTrack(at: renderDate) {
                     HStack(spacing: 8) {
-                        WatchWidgetCover(cache: cache, date: entry.date)
+                        WatchWidgetCover(cache: cache, date: renderDate)
                             .frame(width: 46, height: 46)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(track.track).font(.headline).lineLimit(2)
@@ -147,7 +149,7 @@ private struct SessionComplicationView: View {
             if entry.isGalleryPreview, family == .accessoryRectangular {
                 WatchWidgetGalleryBackdrop()
             } else {
-                let mood = entry.playback.flatMap { $0.isCurrent(at: entry.date) ? $0.projection.mood.value : nil }
+                let mood = entry.playback.flatMap { $0.isCurrent(at: renderDate) ? $0.projection.mood.value : nil }
                 let colors = DJConnectSessionMoodTheme(sessionMood: mood).colorValues.map { value in
                     Color(red: Double((value >> 16) & 255) / 255,
                         green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255).opacity(0.35)

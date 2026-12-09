@@ -65,6 +65,25 @@ import DJConnectUI
     #expect(DJConnectSessionSurfaceSnapshot.load(from: defaults, at: now) == nil)
 }
 
+@Test func backgroundNeutralActivityStatusDoesNotExpireWithOlderLocalSnapshot() throws {
+    let local = Date(timeIntervalSince1970: 1_800_000_000)
+    let observation = local.addingTimeInterval(30)
+    let original = DJConnectSessionSurfaceSnapshot(observedAt: local, theme: .brand)
+    let observed = observation.timeIntervalSinceReferenceDate
+    let wire = Data(#"{"observedAt":\#(observed),"expiresAt":\#(observed + 120)}"#.utf8)
+    let remote = try JSONDecoder().decode(DJConnectSessionSurfaceSnapshot.self, from: wire)
+    let localExpiry = local.addingTimeInterval(120)
+    #expect(!original.isCurrent(at: localExpiry))
+    #expect(remote.neutralActivityFreshness(at: localExpiry, systemStale: false) == observation)
+    #expect(remote.hasNewerNeutralActivityStatus(than: local, at: localExpiry, systemStale: false))
+    #expect(!remote.hasNewerNeutralActivityStatus(than: local, at: localExpiry, systemStale: true))
+    #expect(!remote.hasNewerNeutralActivityStatus(than: observation, at: localExpiry, systemStale: false))
+    #expect(!remote.hasNewerNeutralActivityStatus(than: local, at: remote.expiresAt, systemStale: false))
+    #expect(!remote.hasNewerNeutralActivityStatus(than: local, at: local, systemStale: false))
+    let unrelated = DJConnectSessionSurfaceSnapshot(observedAt: observation, theme: .brand)
+    #expect(!unrelated.hasNewerNeutralActivityStatus(than: local, at: localExpiry, systemStale: false))
+}
+
 @Test(.isolatedClientResources) func sessionSurfaceMigrationRemovesOnlyRetiredTransientCachesAndDeduplicatesWrites() throws {
     let suite = "session-surface-test-" + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
@@ -379,6 +398,57 @@ import DJConnectUI
 }
 
 
+@Test func watchSmartStackPlacementDoesNotCountOnlyMigrationAliases() {
+    let canonical = DJConnectWatchWidgetPushToken.widgetKind
+    let alias = "DJConnectNowPlayingComplication"
+    let absent = DJConnectWatchWidgetPlacement(rectangularKinds: ["OtherWidget"])
+    #expect(!absent.canonical && !absent.passive)
+    let migrated = DJConnectWatchWidgetPlacement(rectangularKinds: [alias])
+    #expect(!migrated.canonical && migrated.passive)
+    for kinds in [[canonical], [canonical, alias], [alias, canonical, alias]] {
+        let mixed = DJConnectWatchWidgetPlacement(rectangularKinds: kinds)
+        #expect(mixed.canonical && mixed.passive)
+    }
+}
+
+@Test func watchSmartStackStaleCallbackCannotBlockOrOverrideCurrentRealm() throws {
+    let suite = "watch-widget-realm-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    typealias Token = DJConnectWatchWidgetPushToken
+    func token(_ byte: UInt8, _ environment: DJConnectPushEnvironment?) throws -> Token {
+        try #require(Token(token: Data(repeating: byte, count: 32), extensionBundleID: Token.extensionBundleID,
+                           widgetKinds: [Token.widgetKind], signedEnvironment: environment))
+    }
+    let old = try token(1, .sandbox)
+    let fresh = try token(2, .production)
+    let callback = try token(3, .production)
+    let relabelled = try token(1, .production)
+    let unsigned = try token(4, nil)
+    try Token.replace(old, in: defaults)
+    #expect(Token.load(from: defaults, matching: .production) == nil)
+    #expect(Token.load(from: defaults, matching: .sandbox) == old)
+    #expect(Token.registrationCandidate(from: defaults, matching: .production, framework: old) == nil)
+    #expect(Token.registrationCandidate(from: defaults, matching: .production, framework: relabelled) == nil)
+    #expect(!relabelled.matchesCurrentCallback(in: defaults, fromCallback: false))
+    let selected = Token.registrationCandidate(from: defaults, matching: .production, framework: fresh)
+    #expect(selected?.token == fresh && selected?.fromCallback == false)
+    #expect(fresh.matchesCurrentCallback(in: defaults, fromCallback: false))
+    #expect(!fresh.matchesCurrentCallback(in: defaults, fromCallback: true))
+    #expect(!unsigned.matchesCurrentCallback(in: defaults, fromCallback: false))
+
+    try Token.replace(callback, in: defaults) // during the asynchronous WidgetCenter poll
+    #expect(Token.load(from: defaults, matching: .production) == callback)
+    let preferred = Token.registrationCandidate(from: defaults, matching: .production, framework: fresh)
+    #expect(preferred?.token == callback && preferred?.fromCallback == true)
+    #expect(!fresh.matchesCurrentCallback(in: defaults, fromCallback: false))
+    #expect(callback.matchesCurrentCallback(in: defaults, fromCallback: true))
+    try Token.replace(unsigned, in: defaults)
+    #expect(Token.load(from: defaults, matching: .production) == nil)
+    #expect(!callback.matchesCurrentCallback(in: defaults, fromCallback: true))
+    #expect(Token.load(from: defaults) == unsigned) // Wrong candidates were never silently rewritten.
+}
+
 @Test @MainActor func watchWidgetPushCandidateCannotBorrowPhoneTargetOrMomentConsent() throws {
     let suite = "watch-push-test-" + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -445,4 +515,98 @@ import DJConnectUI
     let legacy = Choice(pairing: withdrawal.pairing, enabled: true)
     let restoredLegacy = try JSONDecoder().decode(Choice.self, from: JSONEncoder().encode(legacy))
     #expect(restoredLegacy.renewal(afterRevokedWithdrawal: withdrawal, displayEnabled: true) == nil)
+}
+
+private let directActivityPresentation = "123E4567-E89B-42D3-A456-426614174000"
+private let directActivityGeneration = "a5d29883-2ad0-492a-9e49-a888c5147b54"
+private let directActivitySample: Int64 = 1_798_000_000_000
+
+private func directActivityWire() -> [String:Any] {
+    ["schema":"djc_activity_playback/1","presentation_id":directActivityPresentation,
+     "presentation_generation":directActivityGeneration,"revision":17,
+     "source_observed_at_ms":directActivitySample,"source_expires_at_ms":directActivitySample+60_000,
+     "playback":["item_id":"aabbccddeeffaabbccddeeff","title":"Fixture track","artist":"Fixture artist",
+                 "position_ms":42_000,"duration_ms":180_000,"is_playing":true]]
+}
+
+private func decodeDirectActivityWire(_ wire: [String:Any]) throws -> DJConnectSessionSurfaceSnapshot {
+    try JSONDecoder().decode(DJConnectSessionSurfaceSnapshot.self, from:JSONSerialization.data(withJSONObject:wire))
+}
+
+@Test func directActivityPlaybackOnlyRendersExactStatusPermissionAndOriginalWindow() throws {
+    let snapshot = try decodeDirectActivityWire(directActivityWire())
+    let frame = try #require(snapshot.directActivityPlayback)
+    let time = Date(timeIntervalSince1970:Double(directActivitySample+1_000)/1000)
+    let receipt = DJConnectOrdinaryLiveActivityRegistration(operationID:"fixture",
+        expiresAtMilliseconds:directActivitySample+90_000, updateScope:.privateExistingActivityPlayback)
+    let permission = try #require(DJConnectDirectActivityPlaybackPermission(presentationID:directActivityPresentation,
+        generation:directActivityGeneration,receipt:receipt,at:time))
+    #expect(frame.render(for:directActivityPresentation,permission:permission,at:time,systemStale:false)?.title == "Fixture track")
+    #expect(frame.render(for:directActivityPresentation,permission:nil,at:time,systemStale:false) == nil)
+    #expect(frame.render(for:directActivityPresentation,permission:permission,at:time,systemStale:true) == nil)
+    #expect(frame.render(for:directActivityPresentation.lowercased(),permission:permission,at:time,systemStale:false) == nil)
+    #expect(frame.render(for:directActivityPresentation,permission:permission,at:frame.expiresAt,systemStale:false) == nil)
+    #expect(frame.render(for:directActivityPresentation,permission:permission,at:frame.observedAt.addingTimeInterval(-0.1),systemStale:false) == nil)
+    let wrong = DJConnectDirectActivityPlaybackPermission(presentationID:directActivityPresentation,
+        generation:UUID().uuidString,receipt:receipt,at:time)
+    #expect(frame.render(for:directActivityPresentation,permission:wrong,at:time,systemStale:false) == nil)
+    let shorter = DJConnectOrdinaryLiveActivityRegistration(operationID:"shorter",
+        expiresAtMilliseconds:directActivitySample+55_000,updateScope:.privateExistingActivityPlayback)
+    let shortPermission = DJConnectDirectActivityPlaybackPermission(presentationID:directActivityPresentation,
+        generation:directActivityGeneration,receipt:shorter,at:time)
+    #expect(frame.render(for:directActivityPresentation,permission:shortPermission,at:time,systemStale:false) == nil)
+    let neutral = DJConnectOrdinaryLiveActivityRegistration(operationID:"neutral",
+        expiresAtMilliseconds:directActivitySample+90_000,updateScope:.neutralExistingActivity)
+    #expect(DJConnectDirectActivityPlaybackPermission(presentationID:directActivityPresentation,
+        generation:directActivityGeneration,receipt:neutral,at:time) == nil)
+    #expect(snapshot.neutralActivityFreshness(at:time,systemStale:false) == nil)
+    #expect(snapshot.neutral(at:time) == nil)
+    #expect(frame.trackTimer?.lowerBound == frame.observedAt.addingTimeInterval(-42))
+    #expect(frame.trackTimer?.upperBound == frame.observedAt.addingTimeInterval(138))
+    #expect(try JSONDecoder().decode(DJConnectSessionSurfaceSnapshot.self, from:JSONEncoder().encode(snapshot)) == snapshot)
+}
+
+@Test func directActivityPlaybackRejectsOtherSchemasExtraFieldsAndImpossibleProgress() throws {
+    let valid = directActivityWire()
+    for (field, value) in [("schema","djc_activity_playback/2" as Any),("owner", "hidden"),("artwork_url","https://invalid.invalid"),
+                           ("source_expires_at_ms",directActivitySample+120_001),("revision",false),
+                           ("presentation_generation","other")] {
+        var mutated = valid; mutated[field] = value
+        #expect(throws: (any Error).self) { try decodeDirectActivityWire(mutated) }
+    }
+    let base = try #require(valid["playback"] as? [String:Any])
+    for (field, value) in [("artwork","some pixels" as Any),("position_ms",-1),("duration_ms",0),("position_ms",180_001),
+                           ("is_playing",1),("title","hidden\u{202E}"),("title",String(repeating:"é",count:129)),
+                           ("item_id","legacy-id")] {
+        var mutated = valid, track = base; track[field] = value; mutated["playback"] = track
+        #expect(throws: (any Error).self) { try decodeDirectActivityWire(mutated) }
+    }
+    var paused = valid, track = base; track["is_playing"] = false; paused["playback"] = track
+    #expect(try decodeDirectActivityWire(paused).directActivityPlayback?.trackTimer == nil)
+    var maximum = valid; track["title"] = String(repeating:"\"",count:256)
+    track["artist"] = String(repeating:"é",count:128); maximum["playback"] = track
+    let snapshot = try decodeDirectActivityWire(maximum)
+    #expect(try JSONEncoder().encode(snapshot).count < 2_048)
+}
+
+@Test func directActivityPlaybackCannotBecomeWidgetOrCachedStatusAndClearClosesRendering() throws {
+    let snapshot = try decodeDirectActivityWire(directActivityWire())
+    let frame = try #require(snapshot.directActivityPlayback)
+    let now = frame.observedAt
+    let suite = "test.activity-playback." + UUID().uuidString
+    let shared = try #require(UserDefaults(suiteName:suite))
+    defer { shared.removePersistentDomain(forName:suite) }
+    #expect(throws: (any Error).self) { try DJConnectSessionSurfaceSnapshot.replace(snapshot,in:shared) }
+    shared.set(try JSONEncoder().encode(snapshot),forKey:DJConnectSessionSurfaceSnapshot.storageKey)
+    #expect(DJConnectSessionSurfaceSnapshot.load(from:shared,at:now) == nil)
+    let receipt = DJConnectOrdinaryLiveActivityRegistration(operationID:"fixture",
+        expiresAtMilliseconds:directActivitySample+90_000,updateScope:.privateExistingActivityPlayback)
+    let permit = try #require(DJConnectDirectActivityPlaybackPermission(presentationID:directActivityPresentation,
+        generation:directActivityGeneration,receipt:receipt,at:now))
+    DJConnectDirectActivityPlaybackPermission.replace(permit,in:shared)
+    #expect(DJConnectDirectActivityPlaybackPermission.load(from:shared,at:now) == permit)
+    DJConnectDirectActivityPlaybackPermission.replace(nil,in:shared)
+    #expect(DJConnectDirectActivityPlaybackPermission.load(from:shared,at:now) == nil)
+    let baseline = DJConnectSessionSurfaceSnapshot(observedAt:now)
+    #expect(baseline.neutralActivityFreshness(at:now,systemStale:false) == now)
 }

@@ -2443,7 +2443,8 @@ private struct DJConnectWatchSettingsSection<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(watchListItemPadding)
+        // The enclosing native list already owns horizontal insets for flat rows.
+        .padding(showsPanel ? .all : .vertical, watchListItemPadding)
         .background {
             if showsPanel { DJConnectWatchPanel(cornerRadius: 12) }
         }
@@ -3854,6 +3855,18 @@ private struct AskDJWatchActionPopover: View {
                         }
                     }
                     .watchStandardBackground()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(role: .cancel) {
+                                isPresented = false
+                            } label: {
+                                Image(systemName: "xmark")
+                            }
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
+                            .accessibilityLabel(watchLocalizedKey(model.language, "ui.close"))
+                        }
+                    }
                 }
             }
         }
@@ -4511,6 +4524,8 @@ private struct DJConnectWatchCompanionPages: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var crownFocused: Bool
+    @Namespace private var crownFocusScope
+    @Environment(\.resetFocus) private var resetCrownFocus
     @State private var flowPosition = 0.0
     @State private var crownPosition = 0.0
     @State private var unseenFlowID: String?
@@ -4680,6 +4695,7 @@ private struct DJConnectWatchCompanionPages: View {
             }
             .environment(\.layoutDirection, .leftToRight)
             .tabViewStyle(.page(indexDisplayMode: .never))
+            .focusScope(crownFocusScope)
             .disabled(state.isResuming || isRetainingMain)
             .allowsHitTesting(!state.isResuming && !isRetainingMain)
             .overlay {
@@ -4791,6 +4807,9 @@ private struct DJConnectWatchCompanionPages: View {
                         Image(systemName: "chevron.left")
                             .foregroundStyle(.white)
                     }
+                    // Override the inherited list-row style for this toolbar control.
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
                     .accessibilityLabel(text("ui.session.intro.back"))
                 }
             }
@@ -4813,8 +4832,6 @@ private struct DJConnectWatchCompanionPages: View {
             if scenePhase == .active && state.isResuming && isRetainingMain {
                 ProgressView()
                     .tint(.white)
-                    .padding(10)
-                    .background(.regularMaterial, in: Circle())
                     .accessibilityLabel(text("watch.session.loading"))
                     .accessibilityIdentifier("watch-session-resuming")
                     .allowsHitTesting(false)
@@ -5136,8 +5153,18 @@ private struct DJConnectWatchCompanionPages: View {
         }
     }
 
+    private static func crownFocusOrder(page: Int, presenting: Bool, active: Bool,
+                                        readbackPending: Bool, rowCount: Int, pageOrder: [Int]) -> [Int]? {
+        guard page == 0, !presenting, active, !readbackPending, rowCount > 0 else { return nil }
+        return pageOrder
+    }
+
     private var crownHome: some View {
-        let acceptsCrown = page == 0 && destination == nil && scenePhase == .active && !isLoadingSession && !currentFlowRows.isEmpty
+        let focusOrder = Self.crownFocusOrder(page: page, presenting: destination != nil || pushSetupSession != nil,
+                                            active: scenePhase == .active,
+                                            readbackPending: state.isResuming || isRetainingMain || isLoadingSession,
+                                            rowCount: currentFlowRows.count, pageOrder: mainPageOrder)
+        let acceptsCrown = focusOrder != nil
         return TimelineView(.explicit([Date()] + (flowRows ?? []).map(\.expiresAt).sorted())) { _ in
             let rows = currentFlowRows
             let index = min(Int(flowPosition.rounded()), rows.count)
@@ -5194,11 +5221,14 @@ private struct DJConnectWatchCompanionPages: View {
         .onChange(of: crownPosition) { _, value in
             if acceptsCrown { moveFlow(to: value, count: currentFlowRows.count) }
         }
-        .defaultFocus($crownFocused, acceptsCrown)
-        .task(id: acceptsCrown) {
-            guard acceptsCrown else { crownFocused = false; return }
-            // Tab and navigation focus settle after the page becomes visible.
+        .prefersDefaultFocus(acceptsCrown, in: crownFocusScope)
+        .task(id: focusOrder) {
+            guard focusOrder != nil else { crownFocused = false; return }
+            // Let the confirmed tabs replace the one-page resume shell before
+            // re-electing the Crown target in its native focus scope.
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard !Task.isCancelled else { return }
+            resetCrownFocus(in: crownFocusScope)
             crownFocused = true
         }
     }

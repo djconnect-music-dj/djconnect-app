@@ -1752,6 +1752,8 @@
 "ui.surface.push.widget.detail" = "Houd je sessie actueel zodra je de DJConnect-widget plaatst.";
 "ui.surface.push.activity" = "Live Activity";
 "ui.surface.push.activity.detail" = "Toon je sessie op het toegangsscherm en in het Dynamic Island. Houdt een bestaande Live Activity waar ondersteund bij met statusupdates.";
+"ui.surface.push.activity_private_playback" = "Nummer en voortgang zonder de app te openen";
+"ui.surface.push.activity_private_playback.detail" = "Stuur titel, artiest en voortgang via Apple naar je volgende Live Activiteit. Ook zichtbaar op het toegangsscherm; geen DJ-tekst of hoes.";
 
 "ui.vibecast.destinations.choose_screen" = "Kies je scherm";
 "ui.vibecast.destinations.description" = "Met VibeCast toon je je DJ-sessie op een tv of ander scherm.";

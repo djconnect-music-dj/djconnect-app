@@ -1752,6 +1752,8 @@
 "ui.surface.push.widget.detail" = "Keep your session up to date when you add the DJConnect widget.";
 "ui.surface.push.activity" = "Live Activity";
 "ui.surface.push.activity.detail" = "Show your session on the Lock Screen and in the Dynamic Island. Keeps an existing Live Activity current where supported.";
+"ui.surface.push.activity_private_playback" = "Track and progress without opening the app";
+"ui.surface.push.activity_private_playback.detail" = "Send the title, artist and progress through Apple to your next Live Activity, including the Lock Screen. No DJ text or artwork.";
 
 "ui.vibecast.destinations.choose_screen" = "Choose your screen";
 "ui.vibecast.destinations.description" = "VibeCast shows your DJ session on a TV or other display.";

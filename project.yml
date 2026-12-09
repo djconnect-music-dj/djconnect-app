@@ -113,6 +113,7 @@ targets:
       path: Apps/DJConnectIOS/Info.plist
       properties:
         DJConnectOrdinaryActivityKitUpdateScope: neutral_existing_activity_v1
+        DJConnectOrdinaryActivityPlaybackUpdateScope: private_existing_activity_playback_v1
         DJConnectInternalAPNSEnvironment: $(DJCONNECT_APNS_SIGNING_ENVIRONMENT)
         DJConnectTrustedPairingIssuerBaseURL: https://api.djconnect.dev
         CFBundleDisplayName: DJConnect

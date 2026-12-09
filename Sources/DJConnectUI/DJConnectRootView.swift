@@ -18644,6 +18644,14 @@ struct SettingsView: View {
                         nativePushConsentToggle(.widget, title: "ui.surface.push.widget")
                         #if os(iOS)
                         nativePushConsentToggle(.liveActivityUpdate, title: "ui.surface.push.activity")
+                        if model.canChoosePrivateActivityPlaybackUpdates || model.privateActivityPlaybackUpdatesSelected {
+                            pushSettingsToggle(title: "ui.surface.push.activity_private_playback", isOn: Binding(
+                                get: { model.privateActivityPlaybackUpdatesSelected },
+                                set: { model.setPrivateActivityPlaybackUpdatesAllowed($0) }
+                            ))
+                            .accessibilityIdentifier("settings-surface-private-activity-playback")
+                            .djCompactSettingsListRow()
+                        }
                         #endif
                     }
                     PermissionStatusRow(

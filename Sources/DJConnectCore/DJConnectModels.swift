@@ -3,7 +3,7 @@ import CoreFoundation
 
 public enum DJConnectApplicationVersion {
     /// Public app version declared by the Apple project. The protocol is versioned independently.
-    public static let publicReleaseIdentity = "4.1.20"
+    public static let publicReleaseIdentity = "4.1.21"
 
     public static var releaseVersion: String {
         bundleValue(for: "CFBundleShortVersionString")
@@ -171,6 +171,15 @@ public struct DJConnectPushChannelReadiness: Equatable, Sendable {
         case readyToVerify = "ready_to_verify"
 
         public var labelKey: String { "ui.push.readiness." + rawValue }
+    }
+
+    /// The native Watch Moments callback is deliberately armed only after a
+    /// confirmed Watch ON receipt. An ordinary Watch APNs token is not that proof.
+    public static func watchMomentsPrerequisite(hasRoute: Bool, confirmedOn: Bool,
+                                                hasScopedToken: Bool) -> State? {
+        guard hasRoute else { return .route }
+        guard confirmedOn else { return .awaitingConfirmation }
+        return hasScopedToken ? nil : .token
     }
 
     public static func evaluate(channel: DJConnectPushChannel, client: DJConnectClientType,
@@ -8250,6 +8259,7 @@ public struct DJConnectEnvelope<T: Codable & Sendable>: Codable, Sendable {
     public var data: T?
     public var pushSupported: Bool?
     public var pushRegistered: Bool?
+    public var watchAskDJOwnerReady: Bool?
     public var pushRegistrationID: String?
     public var pushRevokedRegistrationID: String?
     public var pushRevokedCategories: [String]?
@@ -8288,6 +8298,7 @@ public struct DJConnectEnvelope<T: Codable & Sendable>: Codable, Sendable {
         case data
         case pushSupported = "push_supported"
         case pushRegistered = "push_registered"
+        case watchAskDJOwnerReady = "watch_ask_dj_owner_ready"
         case pushRegistrationID = "push_registration_id"
         case pushRevokedRegistrationID = "push_revoked_registration_id"
         case pushRevokedCategories = "push_revoked_categories"
@@ -8331,6 +8342,7 @@ public extension DJConnectEnvelope {
         data = try values.decodeIfPresent(T.self, forKey: .data)
         pushSupported = try values.decodeIfPresent(Bool.self, forKey: .pushSupported)
         pushRegistered = try values.decodeIfPresent(Bool.self, forKey: .pushRegistered)
+        watchAskDJOwnerReady = try? values.decodeIfPresent(Bool.self, forKey: .watchAskDJOwnerReady)
         pushRegistrationID = try? values.decodeIfPresent(String.self, forKey: .pushRegistrationID)
         pushRevokedRegistrationID = try? values.decodeIfPresent(String.self, forKey: .pushRevokedRegistrationID)
         pushRevokedCategories = try? values.decodeIfPresent([String].self, forKey: .pushRevokedCategories)
