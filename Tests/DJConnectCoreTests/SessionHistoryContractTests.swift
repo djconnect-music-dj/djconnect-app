@@ -6485,6 +6485,55 @@ func protectedArtworkCannotPopulateTheSharedBorderTint(cacheControl: String) asy
     #expect(first.byteCost >= 8 * 8 * 4)
 }
 
+@Test(.isolatedClientResources, arguments: ["public, max-age=60", "no-store", "no-cache", "public, max-age=0"])
+@MainActor func concurrentArtworkDownloadsShareTheExactHTTPLease(cacheControl: String) async throws {
+    let bytes = Data("Same response bytes".utf8)
+    let fixture = HistoryWireFixture(cacheControl: cacheControl) { _ in (200, bytes, 0) }
+    defer { fixture.close() }
+    let source = DJConnectArtworkDataCache(session: fixture.session())
+    let url = fixture.baseURL.appendingPathComponent("concurrent-artwork")
+    let results = (0..<12).map { _ in
+        Task { try await source.decodedInput(for: url) }
+    }
+    let first = try await results[0].value
+    for task in results {
+        let result = try await task.value
+        #expect(result.0 == bytes)
+        #expect(result.1 == first.1)
+    }
+    let cacheable = cacheControl == "public, max-age=60"
+    #expect((first.1 != nil) == cacheable)
+    #expect(await source.cachedExpiry(for: url) == first.1)
+    let requestCount = fixture.requests.count
+    _ = try await source.decodedInput(for: url)
+    #expect(fixture.requests.count == requestCount + (cacheable ? 0 : 1))
+    if cacheable { #expect(requestCount == 1) }
+}
+
+@Test(.isolatedClientResources) @MainActor func cancelledArtworkRowDoesNotCancelOtherRows() async throws {
+    let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII="))
+    let fixture = HistoryWireFixture(cacheControl: "public, max-age=60") { _ in (200, png, 0) }
+    defer { fixture.close() }
+    let source = DJConnectArtworkDataCache(session: fixture.session())
+    let decoded = DJConnectDecodedArtworkCache()
+    let url = fixture.baseURL.appendingPathComponent("artwork-row-cancel")
+    // Warm the HTTP body, not the decoded presentation.
+    _ = try await source.data(for: url)
+    let departing = Task { @MainActor in try await loadDecodedArtwork(for: url, using: source, decoded: decoded) }
+    let remaining = (0..<8).map { _ in
+        Task { @MainActor in try await loadDecodedArtwork(for: url, using: source, decoded: decoded) }
+    }
+    departing.cancel()
+    await #expect(throws: CancellationError.self) { try await departing.value }
+    let first = try await remaining[0].value
+    for task in remaining {
+        let result = try await task.value
+        #expect(result === first)
+    }
+    #expect(fixture.requests.count == 1)
+    #expect(decoded.value(for: url, expiresAt: first.expiresAt) === first)
+}
+
 @Test(.isolatedClientResources) func historyTimestampParserPreservesFractionalWholeOffsetAndConcurrentResults() async {
     let samples = ["2026-10-18T00:00:00Z", "2026-10-18T00:00:00.123Z", "2026-10-18T02:00:00+02:00", "", "not-a-date"]
     let expected = samples.map { text in

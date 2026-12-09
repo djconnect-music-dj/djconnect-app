@@ -4065,6 +4065,12 @@ func makeArtworkImage(from data: Data) -> Image? {
 @MainActor final class DJConnectDecodedArtworkCache {
     static let shared = DJConnectDecodedArtworkCache()
     private let entries = NSCache<NSURL, DJConnectDecodedArtwork>()
+    private struct DecodeKey: Hashable {
+        let url: URL
+        let expiresAt: Date
+        let source: ObjectIdentifier
+    }
+    private var inFlight: [DecodeKey: Task<PreparedArtworkPixels?, Never>] = [:]
     init() { entries.countLimit = 60; entries.totalCostLimit = 32 * 1024 * 1024 }
     func value(for url: URL, expiresAt: Date, at now: Date = Date()) -> DJConnectDecodedArtwork? {
         guard let entry = entries.object(forKey: url as NSURL) else { return nil }
@@ -4078,6 +4084,21 @@ func makeArtworkImage(from data: Data) -> Image? {
         entries.setObject(entry, forKey: url as NSURL, cost: entry.byteCost)
     }
     func remove(_ url: URL) { entries.removeObject(forKey: url as NSURL) }
+
+    fileprivate func prepare(_ data: Data, for url: URL, expiresAt: Date?,
+                             from source: DJConnectArtworkDataCache) async -> PreparedArtworkPixels? {
+        guard let expiresAt, expiresAt > Date() else {
+            // Persist and coalesce only genuinely HTTP-cacheable artwork.
+            return await Task.detached(priority: .utility) { prepareArtworkPixels(data) }.value
+        }
+        let key = DecodeKey(url: url, expiresAt: expiresAt, source: ObjectIdentifier(source))
+        if let pending = inFlight[key] { return await pending.value }
+        let pending = Task.detached(priority: .utility) { prepareArtworkPixels(data) }
+        inFlight[key] = pending
+        // Cancelling a row never cancels shared work needed by another row.
+        defer { inFlight.removeValue(forKey: key) }
+        return await pending.value
+    }
 }
 
 private struct PreparedArtworkPixels: @unchecked Sendable { let image: CGImage }
@@ -4100,12 +4121,11 @@ private func prepareArtworkPixels(_ data: Data) -> PreparedArtworkPixels? {
 
 @MainActor func loadDecodedArtwork(for url: URL, using cache: DJConnectArtworkDataCache = .shared,
                                   decoded: DJConnectDecodedArtworkCache = .shared) async throws -> DJConnectDecodedArtwork {
-    let data = try await cache.data(for: url)
-    let deadline = await cache.cachedExpiry(for: url)
+    let (data, deadline) = try await cache.decodedInput(for: url)
     // Recheck after the await: concurrent row loads share the first decoded result.
     if let deadline, let ready = decoded.value(for: url, expiresAt: deadline) { return ready }
     try Task.checkCancellation()
-    let prepared = await Task.detached(priority: .utility) { prepareArtworkPixels(data) }.value
+    let prepared = await decoded.prepare(data, for: url, expiresAt: deadline, from: cache)
     try Task.checkCancellation()
     guard let prepared else { throw DJConnectError.invalidResponse }
     // Another row may have completed the same first load while decoding ran.
@@ -4163,25 +4183,34 @@ actor DJConnectArtworkDataCache {
     private let session: URLSession
     private struct Download: Sendable {
         let data: Data
-        let cacheLifetime: TimeInterval
+        let expiresAt: Date?
     }
     private var inFlight: [URL: Task<Download, Error>] = [:]
 
     init(session: URLSession = .shared) { self.session = session }
 
     func data(for url: URL) async throws -> Data {
+        try await decodedInput(for: url).0
+    }
+
+    // Hand the bytes and their HTTP lease to UI preparation together. A
+    // waiter may resume before the download owner has inserted the cache row.
+    func decodedInput(for url: URL) async throws -> (Data, Date?) {
         let now = Date()
         if let entry = entries[url], entry.expiresAt > now {
-            return entry.data
+            return (entry.data, entry.expiresAt)
         }
         if let retryAt = failedUntil[url], retryAt > now {
             throw URLError(.cannotConnectToHost)
         }
 
-        if let pending = inFlight[url] { return try await pending.value.data }
+        if let pending = inFlight[url] {
+            let download = try await pending.value
+            return (download.data, download.expiresAt)
+        }
         // A SwiftUI row can disappear while another row needs the same image.
         // Keep the shared download independent of an individual view task.
-        let pending = Task { [session] in
+        let pending = Task { [session, ttl] in
             var request = URLRequest(url: url)
             request.cachePolicy = .useProtocolCachePolicy
             request.timeoutInterval = 10
@@ -4197,19 +4226,20 @@ actor DJConnectArtworkDataCache {
             if directives.contains("no-store") || directives.contains("no-cache") { lifetime = 0 }
             if let maxAge = directives.first(where: { $0.hasPrefix("max-age=") }),
                let seconds = Double(maxAge.dropFirst(8)) { lifetime = min(lifetime, max(0, seconds)) }
-            return Download(data: data, cacheLifetime: lifetime)
+            return Download(data: data, expiresAt: lifetime > 0
+                ? Date().addingTimeInterval(min(ttl, lifetime)) : nil)
         }
         inFlight[url] = pending
         defer { inFlight[url] = nil }
         do {
             let download = try await pending.value
             let data = download.data
-            if download.cacheLifetime > 0 {
-                entries[url] = Entry(data: data, tint: nil, expiresAt: Date().addingTimeInterval(min(ttl, download.cacheLifetime)))
+            if let deadline = download.expiresAt, deadline > Date() {
+                entries[url] = Entry(data: data, tint: nil, expiresAt: deadline)
             }
             failedUntil.removeValue(forKey: url)
             trimIfNeeded()
-            return data
+            return (data, download.expiresAt)
         } catch {
             if !(error is CancellationError), (error as? URLError)?.code != .cancelled {
                 failedUntil[url] = Date().addingTimeInterval(failureTTL)
