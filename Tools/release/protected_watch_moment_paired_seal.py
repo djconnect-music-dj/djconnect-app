@@ -1,5 +1,6 @@
 """One exact protected Watch install: seal private bytes, later verify and claim. No signing or device commands."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -15,7 +16,9 @@ from private_apple_artifact import verify_binding
 from protected_watch_moment_evidence import read_candidate, signing_requirement, PHONE
 from protected_watch_moment_relay import MANIFEST_ID, WORKFLOW_REF, app_targets, metadata, unchanged_phone
 from protected_watch_moment_signing_plan import PRIVATE_REPOSITORY_ID, _read_regular, _unique_pairs
-from signed_iphone_host_receipt import REPOSITORY, bounded_file_sha256, canonical, read_signed_host, require, signed_tree_sha256, valid
+from signed_iphone_host_receipt import (
+    InvalidReceipt, REPOSITORY, bounded_file_sha256, canonical, read_signed_host, require, signed_tree_sha256, valid,
+)
 
 INSTALL_ID = "release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install"
 INSTALL_ROLE = "watch_moment_paired_install_v1"
@@ -32,6 +35,28 @@ SEAL_FIELDS = {"version","kind","repository","candidate_sha","qualification_mani
                "qualification_run_attempt","original_asset_id","original_asset_sha256","archive_sha256",
                "archive_bytes","phone_tree_sha256","watch_tree_sha256","watch_profile_sha256","signing_leaf_sha1",
                "watch_receipt_sha256","issued_at_ms","expires_at_ms"}
+
+
+_EXPECTED_FAILURES = (OSError, ValueError, TypeError, KeyError, AttributeError,
+                      RuntimeError, BadZipFile, subprocess.SubprocessError)
+_INSTALL_STAGES = frozenset({"manifest", "hosted-evidence", "local-binding-archive",
+                             "snapshot", "extract", "apple-trust-signed-match", "claim"})
+
+
+class InstallStageFailure(InvalidReceipt):
+    def __init__(self, stage):
+        # Log only an allowlisted constant. Never carry the caught exception,
+        # since it may contain a private path, certificate, or device value.
+        code = stage if isinstance(stage, str) and stage in _INSTALL_STAGES else "unknown"
+        super().__init__(f"Protected paired Watch seal unavailable (stage: {code})")
+
+
+@contextmanager
+def install_stage(stage):
+    try:
+        yield
+    except _EXPECTED_FAILURES:
+        raise InstallStageFailure(stage) from None
 
 
 def read_json(raw):
@@ -240,35 +265,43 @@ def verify_local_seal(p, remote_bytes, grant, facts, env, now):
 
 
 def prepare_install(p, evidence, output, env, home):
-    facts,grant=install_manifest(_read_regular(p,64*1024),env["WATCH_CORE_MANIFEST_SHA256"],env)
-    read=lambda name,limit: _read_regular(evidence/name,limit)
-    remote=prior_seal_output(grant,facts,read_json(read("run.json",128*1024)),read_json(read("jobs.json",512*1024)),
-                            read_json(read("artifact.json",32*1024)),read("seal.zip",32*1024))
-    slot=local_slot(home,grant["qualification_run_id"],grant["qualification_run_attempt"])
-    seal,archive,receipt=verify_local_seal(slot,remote,grant,facts,env,now_ms())
-    require(not (slot/"install.claim").exists())
-    output.mkdir(mode=0o700)
-    # Install only the immutable snapshot that was checked, not a path that
-    # could be replaced between inspection and extraction.
-    snapshot=output/"signed-pair.zip"
-    with os.fdopen(os.open(archive,os.O_RDONLY | os.O_NOFOLLOW),"rb") as src, snapshot.open("xb") as dst:
-        size=0
-        while chunk:=src.read(1024*1024):
-            size+=len(chunk)
-            require(size<=seal["archive_bytes"])
-            dst.write(chunk)
-    require(size==seal["archive_bytes"] and bounded_file_sha256(snapshot,MAX_ARCHIVE)==seal["archive_sha256"])
-    check_archive_members(snapshot)
-    subprocess.run(["/usr/bin/ditto","-x","-k","--norsrc",str(snapshot),str(output)],
-                   check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=300)
-    phone,watch=verify_signed_pair(output/"DJConnect.app",dict(facts,run_id=seal["qualification_run_id"],
-        run_attempt=seal["qualification_run_attempt"]),seal["watch_profile_sha256"],seal["signing_leaf_sha1"],receipt)
-    require(phone==seal["phone_tree_sha256"] and watch==seal["watch_tree_sha256"])
-    check_seal(seal,now_ms())
-    # One claim before any device command; no uncertain/partial automatic retry.
-    put(slot/"install.claim",canonical({"version":1,"deploy_run_id":facts["run_id"],
-        "deploy_run_attempt":facts["run_attempt"],"seal_sha256":grant["qualification_seal_sha256"]})+b"\n")
-    sync_directory(slot)
+    with install_stage("manifest"):
+        facts,grant=install_manifest(_read_regular(p,64*1024),env["WATCH_CORE_MANIFEST_SHA256"],env)
+    with install_stage("hosted-evidence"):
+        read=lambda name,limit: _read_regular(evidence/name,limit)
+        remote=prior_seal_output(grant,facts,read_json(read("run.json",128*1024)),read_json(read("jobs.json",512*1024)),
+                                read_json(read("artifact.json",32*1024)),read("seal.zip",32*1024))
+    with install_stage("local-binding-archive"):
+        slot=local_slot(home,grant["qualification_run_id"],grant["qualification_run_attempt"])
+        seal,archive,receipt=verify_local_seal(slot,remote,grant,facts,env,now_ms())
+    with install_stage("claim"):
+        require(not (slot/"install.claim").exists())
+    with install_stage("snapshot"):
+        output.mkdir(mode=0o700)
+        # Install only the immutable snapshot that was checked, not a path that
+        # could be replaced between inspection and extraction.
+        snapshot=output/"signed-pair.zip"
+        with os.fdopen(os.open(archive,os.O_RDONLY | os.O_NOFOLLOW),"rb") as src, snapshot.open("xb") as dst:
+            size=0
+            while chunk:=src.read(1024*1024):
+                size+=len(chunk)
+                require(size<=seal["archive_bytes"])
+                dst.write(chunk)
+        require(size==seal["archive_bytes"] and bounded_file_sha256(snapshot,MAX_ARCHIVE)==seal["archive_sha256"])
+        check_archive_members(snapshot)
+    with install_stage("extract"):
+        subprocess.run(["/usr/bin/ditto","-x","-k","--norsrc",str(snapshot),str(output)],
+                       check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=300)
+    with install_stage("apple-trust-signed-match"):
+        phone,watch=verify_signed_pair(output/"DJConnect.app",dict(facts,run_id=seal["qualification_run_id"],
+            run_attempt=seal["qualification_run_attempt"]),seal["watch_profile_sha256"],seal["signing_leaf_sha1"],receipt)
+        require(phone==seal["phone_tree_sha256"] and watch==seal["watch_tree_sha256"])
+        check_seal(seal,now_ms())
+    with install_stage("claim"):
+        # One claim before any device command; no uncertain/partial automatic retry.
+        put(slot/"install.claim",canonical({"version":1,"deploy_run_id":facts["run_id"],
+            "deploy_run_attempt":facts["run_attempt"],"seal_sha256":grant["qualification_seal_sha256"]})+b"\n")
+        sync_directory(slot)
 
 
 def main():
@@ -287,5 +320,7 @@ def main():
 if __name__=="__main__":
     try:
         main()
-    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,BadZipFile,subprocess.SubprocessError):
+    except InstallStageFailure as error:
+        raise SystemExit(str(error)) from None
+    except _EXPECTED_FAILURES:
         raise SystemExit("Protected paired Watch seal unavailable") from None
