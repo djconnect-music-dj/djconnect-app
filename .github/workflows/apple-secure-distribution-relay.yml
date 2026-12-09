@@ -85,6 +85,7 @@ jobs:
           TARGET_DEVICE: ${{ inputs.target_device }}
           PAIRED_WATCH_VALIDATION: ${{ inputs.paired_watch_validation }}
           RELEASE_PROFILE: ${{ inputs.release_profile }}
+          PLATFORM_VERSION: ${{ inputs.platform_version }}
         run: |
           set -euo pipefail
           manifest="$(mktemp)"
@@ -222,6 +223,13 @@ jobs:
               test "$CANDIDATE_SHA" = 467977331240b9002848d53b0dae17621bf5e498
               manifest_file=PLATFORM_4_1_APPLE_40584_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.16 ;;
+            release-apple-internal-4.1.21-40589-mac-mini)
+              test "$GITHUB_REF" = refs/heads/main && test "$PLATFORM_VERSION" = 4.1
+              test "$TARGET_DEVICE" = macmini
+              test "$CANDIDATE_SHA" = 545deabe87b5f4714ac77fa3209c4d38ef6c0957
+              test "$ARTIFACT_SHA256" = d8394a2a6f353e37b215a7cf87b8de86e72185aa8de128dd40e43ad041e3663e
+              manifest_file=PLATFORM_4_1_APPLE_40589_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.21 ;;
             release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook)
               test "$GITHUB_REF" = refs/heads/main
               test "$TARGET_DEVICE" = macbook
@@ -234,8 +242,13 @@ jobs:
               manifest_version=4.1.19 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
+          core_manifest_ref=main
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]]; then
+            core_manifest_ref="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
+            printf '%s' "$core_manifest_ref" | grep -Eq '^[0-9a-f]{40}$'
+          fi
           curl --fail --silent --show-error --location \
-            "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/main/docs/release/$manifest_file" \
+            "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$core_manifest_ref/docs/release/$manifest_file" \
             --output "$manifest"
           manifest_status="$(jq -r '.status' "$manifest")"
           case "$manifest_status" in
@@ -271,6 +284,9 @@ jobs:
           release_version="$(jq -r --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg version "$manifest_version" '.repositories[] | select(.repository == $repo and .source_sha == $sha and .version == $version) | .version' "$manifest")"
           printf '%s' "$release_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
           /usr/bin/python3 Tools/release/private_apple_artifact.py "$manifest" "$TARGET_DEVICE"
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]]; then
+            printf 'macmini_core_manifest_sha256=%s\n' "$(shasum -a 256 "$manifest" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          fi
           printf 'release_version=%s\n' "$release_version" >> "$GITHUB_OUTPUT"
       - name: Validate the configured Mac mini and any selected MacBook
         env:
@@ -370,6 +386,10 @@ jobs:
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40584
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.19-40587-push-devices ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40587
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]; then
+            test "$TARGET_DEVICE" = macmini
+            test "$RELEASE_VERSION" = 4.1.21
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40589
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]; then
             test "$TARGET_DEVICE" = macbook
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40589
@@ -391,6 +411,16 @@ jobs:
             test "$TARGET_DEVICE" = macbook
             test -s "$alert_receipt"
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40589
+          fi
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]]; then
+            test "$TARGET_DEVICE" = macmini
+            test -s "$alert_receipt" && test -s "$widget_receipt"
+            if [[ "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only ]]; then exit 0; fi
+            test "$DJC_APPLE_RELAY_OPERATION" = deploy
+            mini_uuid="$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/{print $4; exit}')"
+            test -n "$mini_uuid" && test "$mini_uuid" != "$EXPECTED_MACBOOK_UUID"
+            bash Tools/release/install_signed_macos_archive.sh "$signed_archive" "$signed_sha" "$RELEASE_VERSION" "$mini_uuid" "$GITHUB_RUN_ID"
+            exit 0
           fi
           if [[ "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only ]]; then exit 0; fi
           mini_uuid="$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/{print $4; exit}')"
@@ -419,17 +449,24 @@ jobs:
           PLATFORM_VERSION: ${{ inputs.platform_version }}
           RELEASE_PROFILE: ${{ inputs.release_profile }}
           RELEASE_VERSION: ${{ steps.manifest.outputs.release_version }}
+          MACMINI_CORE_MANIFEST_SHA256: ${{ steps.manifest.outputs.macmini_core_manifest_sha256 }}
         run: |
           python3 - <<'PY'
           from datetime import UTC, datetime
           import json, os
           with open("apple-macbook-deployment-evidence.json", "w", encoding="utf-8") as file:
               json.dump({"schema_version": 1, "kind": "apple_private_" + os.environ["TARGET_DEVICE"] + "_deployment", "repository": os.environ["GITHUB_REPOSITORY"], "candidate_sha": os.environ["CANDIDATE_SHA"], "manifest_id": os.environ["MANIFEST_ID"], "artifact_id": os.environ["ARTIFACT_ID"], "artifact_sha256": os.environ["ARTIFACT_SHA256"], "target": os.environ["TARGET"], "target_device": os.environ["TARGET_DEVICE"], "paired_watch_validation": os.environ["PAIRED_WATCH_VALIDATION"], "platform_version": os.environ["PLATFORM_VERSION"], "release_profile": os.environ["RELEASE_PROFILE"], "release_version": os.environ["RELEASE_VERSION"], "installed_bundle_identifier": "dev.djconnect.mac", "installed_hosts": [os.environ["TARGET_DEVICE"]] if os.environ["MANIFEST_ID"] in {"release-apple-internal-4.1.19-40587-push-devices", "release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook"} else ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.1-40569-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.2-40570-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.4-40572-macbook" else (["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]), "signing_scope": "runner_local_apple_development_identity", "deployment_result": "DEPLOYED_PENDING_SMOKE", "timestamp": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")}, file, sort_keys=True)
+          if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.21-40589-mac-mini":
+              with open("apple-macbook-deployment-evidence.json", encoding="utf-8") as file:
+                  evidence = json.load(file)
+              evidence["core_manifest_sha256"] = os.environ["MACMINI_CORE_MANIFEST_SHA256"]
+              with open("apple-macbook-deployment-evidence.json", "w", encoding="utf-8") as file:
+                  json.dump(evidence, file, sort_keys=True)
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.operation == 'deploy'
         with:
-          name: apple-macbook-deployment-evidence
+          name: ${{ inputs.manifest_id == 'release-apple-internal-4.1.21-40589-mac-mini' && 'apple-macmini-40589-deployment-evidence' || 'apple-macbook-deployment-evidence' }}
           path: apple-macbook-deployment-evidence.json
           if-no-files-found: error
       - name: Publish protected WidgetKit signing evidence

@@ -57,6 +57,7 @@ jobs:
           TARGET: ${{ inputs.target }}
           TARGET_DEVICE: ${{ inputs.target_device }}
           RELEASE_PROFILE: ${{ inputs.release_profile }}
+          PLATFORM_VERSION: ${{ inputs.platform_version }}
         run: |
           set -euo pipefail
           manifest="$(mktemp)"
@@ -175,6 +176,13 @@ jobs:
               test "$CANDIDATE_SHA" = 467977331240b9002848d53b0dae17621bf5e498
               manifest_file=PLATFORM_4_1_APPLE_40584_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.16 ;;
+            release-apple-internal-4.1.21-40589-mac-mini)
+              test "$GITHUB_REF" = refs/heads/main && test "$PLATFORM_VERSION" = 4.1
+              test "$TARGET_DEVICE" = macmini
+              test "$CANDIDATE_SHA" = 545deabe87b5f4714ac77fa3209c4d38ef6c0957
+              test "$ARTIFACT_SHA256" = d8394a2a6f353e37b215a7cf87b8de86e72185aa8de128dd40e43ad041e3663e
+              manifest_file=PLATFORM_4_1_APPLE_40589_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.21 ;;
             release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook)
               test "$GITHUB_REF" = refs/heads/main
               test "$TARGET_DEVICE" = macbook
@@ -187,7 +195,12 @@ jobs:
               manifest_version=4.1.19 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
-          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/main/docs/release/$manifest_file" --output "$manifest"
+          core_manifest_ref=main
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]]; then
+            core_manifest_ref="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
+            printf '%s' "$core_manifest_ref" | grep -Eq '^[0-9a-f]{40}$'
+          fi
+          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$core_manifest_ref/docs/release/$manifest_file" --output "$manifest"
           manifest_status="$(jq -r '.status' "$manifest")"
           case "$manifest_status" in
             APPROVED_DEPLOYMENT_DISPATCH_PENDING|APPROVED_PARTIAL_DEPLOYMENT_OPERATIONAL) ;;
@@ -195,6 +208,20 @@ jobs:
           esac
           test "$(jq -r '.approval.state' "$manifest")" = APPROVED
           test "$(jq -r '.manifest_id' "$manifest")" = "$MANIFEST_ID"
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]]; then
+            jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .platform_version == "4.1" and .release_profile == "INTERNAL_RELEASE" and
+              (.deployment_constraints | .dispatch_now == ["macmini"] and .signing_receipt_only == [] and
+               .watch_action == "none" and .macmini_action == "deploy") and
+              ([.repositories[] | select(.repository == $repo or .repository == "pcvantol/djconnect-app")] |
+               . as $source | ($source | length) == 1 and
+               ($source[0] | .repository == $repo and .source_sha == $sha and .version == "4.1.21"
+               and (.build_number | tostring) == "40589")) and
+              (.artifact_bindings | length == 1 and .[0].target == "apple_private_device"
+               and .[0].target_device == "macmini" and .[0].paired_watch_validation == "disabled"
+               and .[0].signing == "local_developer_provisioning_required")
+            ' "$manifest" >/dev/null
+          fi
           if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
             jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg target "macbook" --arg op deploy '
               def bounded($allowed): type == "array" and length == (unique | length) and all(.[]; . as $d | $allowed | index($d) != null);
@@ -229,11 +256,14 @@ jobs:
           release_version="$(jq -r --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg version "$manifest_version" '.repositories[] | select(.repository == $repo and .source_sha == $sha and .version == $version) | .version' "$manifest")"
           printf '%s' "$release_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
           jq -e --arg target "$TARGET" --arg device "$TARGET_DEVICE" --arg artifact "$ARTIFACT_ID" --arg sha "$ARTIFACT_SHA256" '.artifact_bindings[] | select(.target == $target and .target_device == $device and .artifact_id == $artifact and .artifact_sha256 == $sha and .signing == "local_developer_provisioning_required")' "$manifest" >/dev/null
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]]; then
+            printf 'macmini_core_manifest_sha256=%s\n' "$(shasum -a 256 "$manifest" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          fi
           printf 'release_version=%s\n' "$release_version" >> "$GITHUB_OUTPUT"
       - name: Download deployment evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: apple-macbook-deployment-evidence
+          name: ${{ inputs.manifest_id == 'release-apple-internal-4.1.21-40589-mac-mini' && 'apple-macmini-40589-deployment-evidence' || 'apple-macbook-deployment-evidence' }}
           github-token: ${{ github.token }}
           run-id: ${{ inputs.deployment_workflow_run }}
           path: deployment-evidence
@@ -246,6 +276,9 @@ jobs:
           TARGET: ${{ inputs.target }}
           TARGET_DEVICE: ${{ inputs.target_device }}
           PAIRED_WATCH_VALIDATION: ${{ inputs.paired_watch_validation }}
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_WORKFLOW_RUN: ${{ inputs.deployment_workflow_run }}
+          MACMINI_CORE_MANIFEST_SHA256: ${{ steps.manifest.outputs.macmini_core_manifest_sha256 }}
         run: |
           set -euo pipefail
           evidence=deployment-evidence/apple-macbook-deployment-evidence.json
@@ -257,6 +290,19 @@ jobs:
           test "$(jq -r '.target_device' "$evidence")" = "$TARGET_DEVICE"
           test "$(jq -r '.paired_watch_validation' "$evidence")" = "$PAIRED_WATCH_VALIDATION"
           test "$(jq -r '.deployment_result' "$evidence")" = DEPLOYED_PENDING_SMOKE
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]]; then
+            test "$TARGET_DEVICE" = macmini
+            printf '%s' "$MACMINI_CORE_MANIFEST_SHA256" | grep -Eq '^[0-9a-f]{64}$'
+            jq -e --arg digest "$MACMINI_CORE_MANIFEST_SHA256" '
+              .installed_hosts == ["macmini"] and .core_manifest_sha256 == $digest
+              and .installed_bundle_identifier == "dev.djconnect.mac" and .release_version == "4.1.21"
+            ' "$evidence" >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DEPLOYMENT_WORKFLOW_RUN" | jq -e '
+              .head_repository.id == 1264041589 and .event == "workflow_dispatch" and .head_branch == "main"
+              and .path == ".github/workflows/apple-secure-distribution-relay.yml"
+              and .status == "completed" and .conclusion == "success"
+            ' >/dev/null
+          fi
           if [[ "$MANIFEST_ID" = release-apple-internal-4.1.19-40587-push-devices || "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
             jq -e --arg device "$TARGET_DEVICE" '.installed_hosts == [$device]' "$evidence" >/dev/null
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40568-macbook ] || [ "$MANIFEST_ID" = release-apple-internal-4.1.1-40569-macbook ] || [ "$MANIFEST_ID" = release-apple-internal-4.1.2-40570-macbook ] || [ "$MANIFEST_ID" = release-apple-internal-4.1.4-40572-macbook ]; then
@@ -324,6 +370,11 @@ jobs:
             expected_build=40584
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.19-40587-push-devices ]; then
             expected_build=40587
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]; then
+            test "$TARGET_DEVICE" = macmini
+            test "$RELEASE_VERSION" = 4.1.21
+            bash Tools/release/smoke_installed_macos_app.sh "$RELEASE_VERSION" "$mini_uuid" 40589
+            exit 0
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]; then
             test "$TARGET_DEVICE" = macbook
             expected_build=40589
