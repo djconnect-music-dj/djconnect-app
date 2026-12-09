@@ -18,7 +18,10 @@ watch_udid="${4:-}"
 protected_watch_inputs="${5:-}"
 if test "$#" -eq 5; then
   test -n "$protected_watch_inputs" && test "${OPERATION:-}" = signed_host_receipt_only
-  test "${MANIFEST_ID:-}" = release-apple-internal-4.1.20-40588-iphone-watch-moment-attest
+  case "${MANIFEST_ID:-}" in
+    release-apple-internal-4.1.20-40588-iphone-watch-moment-attest|release-apple-internal-4.1.22-40590-iphone-watch-moment-attest) ;;
+    *) exit 64 ;;
+  esac
   test "${GITHUB_REF:-}" = refs/heads/main
   test "$protected_watch_inputs" = "$(dirname "$app_bundle")/watch-signing-inputs"
   test -n "$watch_udid" && test -d "$protected_watch_inputs" && test ! -L "$protected_watch_inputs"

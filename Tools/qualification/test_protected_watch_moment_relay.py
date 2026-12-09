@@ -55,6 +55,65 @@ class ProtectedWatchMomentRelayTests(unittest.TestCase):
                 with self.assertRaises(InvalidReceipt):
                     relay.metadata(dict(self.env(), **{key:wrong}))
 
+    def test_successor_requirements_are_independent_of_the_original_pair(self):
+        new = relay.SUCCESSOR_MANIFEST_ID
+        env = dict(self.env(), MANIFEST_ID=new)
+        self.assertEqual(relay.metadata(env)["manifest_id"], new)
+        for kwargs in ({"CANDIDATE_SHA": "z"*40}, {"GITHUB_SHA": "0"*40},
+                       {"OPERATION": "deploy"}, {"MANIFEST_ID": new.replace("40590", "40591")}):
+            with self.assertRaises(InvalidReceipt):
+                relay.metadata(dict(env, **kwargs))
+        phone = dict(CFBundleIdentifier=relay.PHONE, CFBundleVersion="40590",
+                     CFBundleShortVersionString="4.1.22", CFBundleSupportedPlatforms=["iPhoneOS"])
+        self.assertTrue(relay.unchanged_phone(phone, new))
+        self.assertFalse(relay.unchanged_phone(phone, relay.MANIFEST_ID))
+        self.assertFalse(relay.unchanged_phone(dict(phone, CFBundleVersion="40588"), new))
+        with tempfile.TemporaryDirectory() as work:
+            home = Path(work)
+            data = b"synthetic staged bytes"
+            digest = hashlib.sha256(data).hexdigest()
+            for name in (".djc-watch-receipt-only.abc12345", ".djc-watch-receipt-only.40590.abc12345"):
+                path = home / name / "watch-development.mobileprovision"
+                path.parent.mkdir(mode=0o700)
+                path.write_bytes(data)
+                path.chmod(0o600)
+            self.assertEqual(relay.selected_staged_profile(digest, home)[0].parent.name,
+                             ".djc-watch-receipt-only.abc12345")
+            self.assertEqual(relay.selected_staged_profile(digest, home, new)[0].parent.name,
+                             ".djc-watch-receipt-only.40590.abc12345")
+
+    def test_successor_receipt_only_profile_plan_binds_new_watch_and_artifact(self):
+        new = relay.SUCCESSOR_MANIFEST_ID
+        manifest, fixture = plan_fixture.ProtectedWatchMomentPlanTests().fixtures()
+        profile_blob = b"synthetic qualified successor; not a signing grant"
+        manifest["manifest_id"] = new
+        manifest["repositories"][0].update(version="4.1.22", build_number="40590")
+        role = manifest["deployment_constraints"][relay.ROLE_KEY]
+        role.update(signed_build="40590", selected_watch_profile_sha256=hashlib.sha256(profile_blob).hexdigest())
+        facts = relay.metadata(dict(self.env(), MANIFEST_ID=new))
+        original = dict(fixture["nested_watch_info"])
+        info = dict(original, CFBundleShortVersionString="4.1.22", CFBundleVersion="40590")
+        params = dict(profile=fixture["selected_profile"], facts=facts,
+                      watch_udid=fixture["expected_watch_udid"], leaf=fixture["signing_identity_sha1"], now=fixture["now"])
+
+        def prepare(candidate, revised=manifest, **overrides):
+            raw = json.dumps(revised).encode()
+            return relay.protected_inputs(raw, hashlib.sha256(raw).hexdigest(), candidate,
+                                          profile_blob, **dict(params, **overrides))
+
+        _, marked_watch, signed_grants = prepare(info)
+        self.assertEqual(marked_watch["CFBundleVersion"], "40590")
+        self.assertEqual(marked_watch[relay.CAPABILITY], "watch_moment_app_attest_v1")
+        self.assertEqual(signed_grants[relay.APP_ATTEST], "development")
+        with self.assertRaises(ValueError):
+            prepare(original)
+        with self.assertRaises(ValueError):
+            prepare(info, facts=dict(facts, artifact_sha256="7"*64))
+        with self.assertRaises(ValueError):
+            prepare(info, revised=dict(manifest, approval={"state": "PROPOSED"}))
+        with self.assertRaises(ValueError):
+            prepare(info, facts=dict(facts, manifest_id=relay.MANIFEST_ID))
+
     def test_prepared_info_and_grants_are_only_exact_development_values(self):
         (digest, info, grants), original, profile, _, _ = self.preflight()
         self.assertEqual(set(info) - set(original), {relay.APS, relay.CAPABILITY, relay.ATTEST_REALM})
@@ -156,6 +215,7 @@ class ProtectedWatchMomentRelayTests(unittest.TestCase):
     def test_workflow_new_lane_never_calls_install_and_legacy_source_is_distinct(self):
         workflow = (ROOT / ".github/workflows/apple-iphone-secure-distribution-relay.yml").read_text()
         branch = re.search(r'if \[\[ "\$MANIFEST_ID" = '+relay.MANIFEST_ID+
+                           r' \|\| "\$MANIFEST_ID" = '+relay.SUCCESSOR_MANIFEST_ID+
                            r' \]\]; then\n            test "\$OPERATION" = signed_host_receipt_only.*?\n          fi',
                            workflow, re.S).group()
         self.assertIn("protected_watch_moment_relay.py prepare", branch)
@@ -165,7 +225,7 @@ class ProtectedWatchMomentRelayTests(unittest.TestCase):
         self.assertNotIn("archive", workflow.split("name: Retain redacted receipt-only Watch Moment signed distribution")[1])
         signer = ROOT / "Tools/release/resign_internal_ios_bundle.sh"
         for manifest, op in (("release-apple-internal-4.1.19-40587-push-devices", "signed_host_receipt_only"),
-                             (relay.MANIFEST_ID, "deploy")):
+                             (relay.MANIFEST_ID, "deploy"), (relay.SUCCESSOR_MANIFEST_ID, "deploy")):
             reply = subprocess.run(["/bin/bash", str(signer), "/no-app", "fixture", "fixture", "fixture", "/no-plan"],
                                    env={"GITHUB_REF":"refs/heads/main","MANIFEST_ID":manifest,"OPERATION":op},
                                    capture_output=True)

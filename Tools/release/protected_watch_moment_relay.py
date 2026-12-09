@@ -21,6 +21,15 @@ from protected_watch_moment_signing_plan import ROLE_KEY, _read_regular, _unique
 from signed_iphone_host_receipt import REPOSITORY, bounded_file_sha256, canonical, read_signed_host, require, valid
 
 MANIFEST_ID = "release-apple-internal-4.1.20-40588-iphone-watch-moment-attest"
+SUCCESSOR_MANIFEST_ID = "release-apple-internal-4.1.22-40590-iphone-watch-moment-attest"
+PAIRED_RELEASES = {MANIFEST_ID: ("4.1.20", "40588"), SUCCESSOR_MANIFEST_ID: ("4.1.22", "40590")}
+
+
+def paired_release(manifest_id):
+    require(manifest_id in PAIRED_RELEASES)
+    return PAIRED_RELEASES[manifest_id]
+
+
 WORKFLOW_REF = REPOSITORY + "/.github/workflows/apple-iphone-secure-distribution-relay.yml@refs/heads/main"
 APS = "DJConnectInternalAPNSEnvironment"
 DIGEST = r"[0-9a-f]{64}"
@@ -34,7 +43,7 @@ def metadata(env):
             and env.get("GITHUB_REPOSITORY") == REPOSITORY and env.get("GITHUB_REPOSITORY_ID") == "1264041589"
             and env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF
             and env.get("RUNNER_NAME") == "djconnect-apple-macos-macmini"
-            and env.get("OPERATION") == "signed_host_receipt_only" and env.get("MANIFEST_ID") == MANIFEST_ID
+            and env.get("OPERATION") == "signed_host_receipt_only" and env.get("MANIFEST_ID") in PAIRED_RELEASES
             and env.get("CANDIDATE_SHA") == env.get("GITHUB_SHA")
             and valid(r"[0-9a-f]{40}", env.get("CANDIDATE_SHA"))
             and valid(r"[1-9][0-9]{0,15}", env.get("ARTIFACT_ID"))
@@ -42,13 +51,14 @@ def metadata(env):
             and valid(r"[1-9][0-9]{0,15}", env.get("GITHUB_RUN_ID"))
             and valid(r"[1-9][0-9]{0,15}", env.get("GITHUB_RUN_ATTEMPT")))
     return {"repository": REPOSITORY, "candidate_sha": env["CANDIDATE_SHA"], "relay_source_sha": env["GITHUB_SHA"],
-            "run_id": env["GITHUB_RUN_ID"], "run_attempt": env["GITHUB_RUN_ATTEMPT"], "manifest_id": MANIFEST_ID,
+            "run_id": env["GITHUB_RUN_ID"], "run_attempt": env["GITHUB_RUN_ATTEMPT"], "manifest_id": env["MANIFEST_ID"],
             "artifact_id": env["ARTIFACT_ID"], "artifact_sha256": env["ARTIFACT_SHA256"]}
 
 
-def unchanged_phone(info):
-    return (info.get("CFBundleIdentifier") == PHONE and info.get("CFBundleShortVersionString") == "4.1.20"
-            and info.get("CFBundleVersion") == "40588" and info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"]
+def unchanged_phone(info, manifest_id=MANIFEST_ID):
+    version, build = paired_release(manifest_id)
+    return (info.get("CFBundleIdentifier") == PHONE and info.get("CFBundleShortVersionString") == version
+            and info.get("CFBundleVersion") == build and info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"]
             and CAPABILITY not in info and ATTEST_REALM not in info)
 
 
@@ -71,7 +81,7 @@ def app_targets(phone):
     return watch, result
 
 
-def archive_inputs(archive_path, expected_sha, phone, *, exact_unsigned_executables=False):
+def archive_inputs(archive_path, expected_sha, phone, *, exact_unsigned_executables=False, manifest_id=MANIFEST_ID):
     require(archive_path.is_file() and not archive_path.is_symlink())
     required = [("DJConnect.app/Info.plist", phone / "Info.plist"),
                 ("DJConnect.app/Watch/DJConnect.app/Info.plist", phone / WATCH_REL / "Info.plist")]
@@ -90,7 +100,7 @@ def archive_inputs(archive_path, expected_sha, phone, *, exact_unsigned_executab
                 if name == required[0][0]:
                     candidate = plistlib.loads(data)
                     signed = plistlib.loads(_read_regular(staged, 128 * 1024))
-                    require(unchanged_phone(candidate) and unchanged_phone(signed)
+                    require(unchanged_phone(candidate, manifest_id) and unchanged_phone(signed, manifest_id)
                             and all(signed.get(k) == v for k, v in candidate.items() if k != APS))
                 values.append(plistlib.loads(data))
                 if exact_unsigned_executables:
@@ -121,14 +131,16 @@ def verified_cms(blob):
     return plistlib.loads(decoded)
 
 
-def selected_staged_profile(pinned_sha, home):
+def selected_staged_profile(pinned_sha, home, manifest_id=MANIFEST_ID):
     # The receipt-only transfer creates a private owner-only directory and a
     # single profile file. Ordinary provisioning roots are never candidates.
-    folders = list(home.glob(".djc-watch-receipt-only.*"))
+    _, build = paired_release(manifest_id)
+    staging_prefix = ".djc-watch-receipt-only." if manifest_id == MANIFEST_ID else f".djc-watch-receipt-only.{build}."
+    folders = list(home.glob(staging_prefix + "????????"))
     require(len(folders) <= 16)
     matches = []
     for folder in folders:
-        if not re.fullmatch(r"\.djc-watch-receipt-only\.[A-Za-z0-9]{8}", folder.name):
+        if not re.fullmatch(re.escape(staging_prefix) + r"[A-Za-z0-9]{8}", folder.name):
             continue
         attributes = folder.lstat()
         if not (stat.S_ISDIR(attributes.st_mode) and stat.S_IMODE(attributes.st_mode) == 0o700
@@ -163,13 +175,14 @@ def protected_inputs(manifest_bytes, manifest_sha, original_watch, profile_blob,
 
 
 def post_verify(phone, watch, widgets, profile_sha, info, grants, facts, leaf):
+    version, build = paired_release(facts["manifest_id"])
     signed_info, signed_grants = read_signed_host(watch, signing_requirement=signing_requirement(WATCH, leaf))
     require(signed_info == info and signed_grants == grants)
     for path, identifier in ((phone, PHONE), *widgets):
         other, entitlements = read_signed_host(path, signing_requirement=signing_requirement(identifier, leaf))
         require(other.get("CFBundleIdentifier") == identifier
-                and other.get("CFBundleVersion") == "40588"
-                and other.get("CFBundleShortVersionString") == "4.1.20"
+                and other.get("CFBundleVersion") == build
+                and other.get("CFBundleShortVersionString") == version
                 and CAPABILITY not in other and ATTEST_REALM not in other
                 and ATTEST_OPT_IN not in entitlements
                 and entitlements.get("application-identifier") == TEAM + "." + identifier
@@ -197,12 +210,12 @@ def main():
     constraint = json.loads(manifest_bytes, object_pairs_hook=_unique_pairs)["deployment_constraints"][ROLE_KEY]
     pinned_sha = constraint["selected_watch_profile_sha256"]
     require(valid(DIGEST, pinned_sha))
-    profile_path, profile_blob = selected_staged_profile(pinned_sha, Path.home())
+    profile_path, profile_blob = selected_staged_profile(pinned_sha, Path.home(), facts["manifest_id"])
     profile = verified_cms(profile_blob)
     leaf = os.environ["SIGNING_IDENTITY"].lower()
     require(valid(r"[A-Fa-f0-9-]{18,54}", os.environ.get("WATCH_UDID")))
     original = archive_inputs(args.verified_archive, facts["artifact_sha256"], args.phone_app,
-                              exact_unsigned_executables=args.phase == "prepare")
+                              exact_unsigned_executables=args.phase == "prepare", manifest_id=facts["manifest_id"])
     profile_sha, info, grants = protected_inputs(manifest_bytes, args.approved_manifest_sha256, original,
                                                 profile_blob, profile=profile, facts=facts,
                                                 watch_udid=os.environ["WATCH_UDID"], leaf=leaf,

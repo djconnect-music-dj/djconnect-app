@@ -125,6 +125,26 @@ the independently approved immutable paired candidate and private artifact.
    evidence or the exact retained owned Moments route. No qualification
    workflow stage configures the public API or starts App Attest on a device.
 
+### 4.1.22 / 40590 successor qualification
+
+The protected successor recognizes strictly two new operations, not a generic
+Watch build range. Its receipt-only ID ends in `40590-iphone-watch-moment-attest`;
+the separate install ID ends in `40590-iphone-watch-moment-protected-install`.
+The corresponding Core manifest filenames use `40590`. Neither the 40588
+approval/receipt/seal nor the 40589 host-only manifest qualifies this package.
+The candidate and the workflow must be the same protected Apple main commit.
+
+Stage only the approved CMS in a private runner directory matching
+`~/.djc-watch-receipt-only.40590.XXXXXXXX/watch-development.mobileprovision`
+(eight alphanumeric characters; directory mode 0700, file 0600). The approved
+manifest pins the exact CMS digest and signing leaf. The old 40588 staging
+prefix cannot satisfy a 40590 request. Build, run/attempt, private asset digest,
+manifest digest, Apple entitlements, original paired scope, and the signed
+archive are verified independently. The deploy selector consumes only the
+unaltered locally retained pair; both 40590 installs must be independently read
+back by smoke. Neither signing nor smoke activates native Watch Moments:
+the runtime and release catalog must qualify the exact signed successor.
+
 The Apple paired Core adapter implements three inert candidate POST paths at
 `/api/djconnect/v1/push/native/watch-moments/{challenge,register,status}`. It
 uses only the native Watch pair's exact HTTPS origin and bearer, denies
