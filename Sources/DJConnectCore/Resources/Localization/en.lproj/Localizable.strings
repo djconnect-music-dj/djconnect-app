@@ -1785,6 +1785,7 @@
 "ui.ask_moments.cancel" = "Cancel";
 "ui.ask_moments.loading_inventory" = "Loading available Moments…";
 "ui.ask_moments.unavailable" = "Moments are not available here yet.";
+"ui.moments.notification_unavailable" = "This Moments notification is no longer available.";
 "ui.ask_moments.subject" = "Subject";
 "ui.ask_moments.choose" = "Choose another Moment";
 "ui.ask_moments.no_result" = "I could not find a well-supported Moment about this subject.";

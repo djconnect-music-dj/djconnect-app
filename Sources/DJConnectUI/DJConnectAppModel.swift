@@ -775,9 +775,15 @@ public struct DJConnectPushStartupBuffer {
             return true
         }
         if kind == "dj_moment_published" {
-            if openedFromTap, let moment = try? DJConnectWatchMomentOpenIntent(notification: userInfo) {
-                deliveries.removeAll { $0.eventType == kind }
-                deliveries.append(Delivery(eventType: kind, openedFromTap: true, moment: moment))
+            if openedFromTap {
+                if let moment = try? DJConnectWatchMomentOpenIntent(notification: userInfo) {
+                    deliveries.removeAll { $0.eventType == kind }
+                    deliveries.append(Delivery(eventType: kind, openedFromTap: true, moment: moment))
+                } else if !deliveries.contains(where: { $0.eventType == kind }) {
+                    // Preserve only that the user tapped an unavailable alert,
+                    // not expired coordinates, titles, or the payload itself.
+                    deliveries.append(Delivery(eventType: kind, openedFromTap: true))
+                }
             }
             return true
         }
@@ -3186,7 +3192,7 @@ public final class DJConnectAppModel: ObservableObject {
         askDJTextTasks.values.forEach { $0.cancel() }; askDJTextTasks = [:]
         isSendingAskDJText = false; playingAskDJActionID = nil
     }
-    private var isAppInForeground = true
+    @Published private var isAppInForeground = true
     private var demoWidgetRenewalTask: Task<Void, Never>?
     var isAskDJPresentationActive: Bool { isAppInForeground }
     private var speechAutoplayAdmission = SessionSpeechAutoplayAdmission()
@@ -13580,7 +13586,9 @@ public final class DJConnectAppModel: ObservableObject {
         pushChannelReadbackFence.accept(status, attempt: attempt, origin: origin, pairing: pairing)
     }
 
-    func pushChannelReadiness(_ channel: DJConnectPushChannel) -> DJConnectPushChannelReadiness.State {
+    func pushChannelReadiness(_ channel: DJConnectPushChannel) -> (
+        state: DJConnectPushChannelReadiness.State, liveActivity: DJConnectLiveActivityAboutEvidence?
+    ) {
         let pairing = nativePushConsentPairing
         let remote: DJConnectPushChannelStatus? = authenticatedStatusOrigin.flatMap { origin in
             guard pushDiagnosticOriginStillConfigured(origin) else { return nil }
@@ -13589,6 +13597,7 @@ public final class DJConnectAppModel: ObservableObject {
         let enabled: Bool
         let blockers: [DJConnectPushChannelReadiness.State?]
         let confirmed: Bool
+        var liveActivity: DJConnectLiveActivityAboutEvidence?
         switch channel {
         case .askDJ, .moments:
             enabled = channel == .askDJ ? askDJNotificationsEnabled : momentNotificationsEnabled
@@ -13644,6 +13653,25 @@ public final class DJConnectAppModel: ObservableObject {
                     registration.target.matchesDeliveryTarget(activityToken) &&
                     registration.receipt.isCurrent(updateScope: neutralActivityUpdatesEnabled ? .neutralExistingActivity : nil)
             } else { false }
+            if enabled, let pairing, supportsLiveActivityStatusUpdates {
+                let consent = nativePushConsentGeneration(.liveActivityUpdate)
+                let consentConfirmed = if let intent = liveActivityConsentIntent {
+                    intent.pairing == pairing && intent.enabled && intent.operationID == consent &&
+                        (intent.confirmedRevision ?? 0) > 0
+                } else { false }
+                let hasRichPrerequisites = native != nil && activityOrigin != nil &&
+                    activeDJSession?.runtimeState == "active" && profileDJSettings.active &&
+                    profileDJSettings.response?.isValid == true && hostWakeOriginalAPNSToken != nil &&
+                    liveActivityEnrollmentOwner?.acceptsPairedLiveActivityOptIn == true && !privateSurfaceFallbackSuppressed
+                let scopedRichReceipt = if let wake = directActivityWake, let native {
+                    wake.target === native && directSessionSelected[DJConnectPassiveSurface.liveActivity.rawValue] === wake.runtime &&
+                        wake.consent.retains(consent) && wake.runtime.observedRegisteredHostWakeReceipt
+                } else { false }
+                liveActivity = .init(statusSelected: defaults.string(forKey: Self.neutralActivityUpdatePairingKey) == pairing,
+                    statusPermittedNow: neutralActivityUpdatesEnabled, currentStatusReceipt: confirmed,
+                    consentConfirmed: consentConfirmed, richPrerequisitesPresent: hasRichPrerequisites,
+                    scopedRichReceiptObserved: scopedRichReceipt)
+            }
             #else
             blockers = [.signing]
             confirmed = false
@@ -13651,9 +13679,9 @@ public final class DJConnectAppModel: ObservableObject {
         case .watchSmartStack:
             enabled = false; blockers = []; confirmed = false
         }
-        return DJConnectPushChannelReadiness.evaluate(channel: channel, client: identity.clientType,
+        return (DJConnectPushChannelReadiness.evaluate(channel: channel, client: identity.clientType,
             paired: pairing != nil, optedIn: enabled, blockers: blockers,
-            locallyConfirmed: confirmed, core: remote)
+            locallyConfirmed: confirmed, core: remote), liveActivity)
     }
 
     private var ordinaryAlertRecipientID: String? {
@@ -17682,30 +17710,55 @@ public final class DJConnectAppModel: ObservableObject {
         }
     }
 
+    private var canHandleMomentNotificationTap: Bool {
+        momentNotificationsEnabled && pairingStatus == .paired && !isDemoMode
+    }
+
+    private func reportUnavailableMomentNotification() {
+        guard canHandleMomentNotificationTap, pendingMomentOpen == nil else { return }
+        sessionHistory.reportMomentNotificationUnavailable()
+    }
+
     public func queueMomentOpen(_ intent: DJConnectWatchMomentOpenIntent) {
-        guard momentNotificationsEnabled, pairingStatus == .paired, !isDemoMode, intent.isPending(),
+        guard canHandleMomentNotificationTap,
               pendingMomentOpen != intent, lastOpenedMoment != intent else { return }
+        guard intent.isPending() else {
+            reportUnavailableMomentNotification()
+            return
+        }
         pendingMomentPairing = pairingTaskGeneration
         pendingMomentOpen = intent
     }
 
     func openPendingMoment(_ intent: DJConnectWatchMomentOpenIntent) async {
-        func isCurrent() -> Bool {
+        func sameTapScope() -> Bool {
             !Task.isCancelled && momentNotificationsEnabled && canRefreshSessionHistory &&
-                pendingMomentPairing == pairingTaskGeneration && pendingMomentOpen == intent && intent.isPending()
+                pendingMomentPairing == pairingTaskGeneration && pendingMomentOpen == intent
         }
-        guard canRefreshSessionHistory, pendingMomentOpen == intent else { return }
+        func isCurrent() -> Bool {
+            sameTapScope() && intent.isPending()
+        }
+        guard sameTapScope() else { return }
         defer {
             if !Task.isCancelled, pendingMomentOpen == intent {
                 pendingMomentOpen = nil
                 pendingMomentPairing = nil
             }
         }
-        guard isCurrent() else { return }
+        guard isCurrent() else {
+            sessionHistory.reportMomentNotificationUnavailable()
+            return
+        }
         if !sessionHistory.hasAuthorizedOwner { await sessionHistory.prepare() }
-        guard isCurrent() else { return }
+        guard sameTapScope() else { return }
+        guard isCurrent() else {
+            sessionHistory.reportMomentNotificationUnavailable()
+            return
+        }
         if await sessionHistory.openNotificationMoment(intent, isCurrent: isCurrent) {
             lastOpenedMoment = intent
+        } else if sameTapScope() {
+            sessionHistory.reportMomentNotificationUnavailable()
         }
     }
 
@@ -17752,9 +17805,13 @@ public final class DJConnectAppModel: ObservableObject {
             return true
         }
         if event == "dj_moment_published" {
-            // Consume invalid or withdrawn Moment alerts without falling back to Ask DJ.
-            guard momentNotificationsEnabled, pairingStatus == .paired, !isDemoMode,
-                  let intent = try? DJConnectWatchMomentOpenIntent(notification: userInfo) else { return true }
+            // A recognized but unavailable Moment tap must never open Ask
+            // DJ, fetch an expired locator, or appear to have done nothing.
+            guard canHandleMomentNotificationTap else { return true }
+            guard let intent = try? DJConnectWatchMomentOpenIntent(notification: userInfo) else {
+                if openedFromTap { reportUnavailableMomentNotification() }
+                return true
+            }
             if openedFromTap {
                 queueMomentOpen(intent)
             } else if isAppInForeground, canRefreshSessionHistory, activeDJSession?.id == intent.sessionID {

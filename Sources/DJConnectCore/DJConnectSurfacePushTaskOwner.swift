@@ -1,11 +1,14 @@
 import Foundation
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 /// Process-local task custody. Native tokens/paired status are candidates, not
 /// consent or a qualified original-purpose/clock witness. The public initializer
 /// has NO admission factory, so acquisition remains closed in production.
 @MainActor public final class DJConnectSurfacePushTaskOwner {
     public enum Role: String, Sendable { case widget, liveActivityUpdate = "live_activity_update" }
-    public enum Phase: Equatable { case idle, admissionUnavailable, profileUnavailable, preparing, registering, registered, uncertain, withdrawn }
+    public enum Phase: Equatable { case idle, admissionUnavailable, profileUnavailable, preparing, registering, registeredWithoutReadCustody, registered, uncertain, withdrawn }
     public struct Scope: Equatable, Sendable {
         public let installation: String
         public let binding: String
@@ -191,8 +194,8 @@ import Foundation
                                       request: request, operation: operation, started: started, captured: captured, expected: expected)
         }
     }
-    /// A prepared Widget registers under Core's live authority. Its response is
-    /// status metadata, so this path never sets the original read custody.
+    /// Core acknowledges registration independently of issuing the extension's
+    /// read credential. Only installed local custody may authorize a timeline.
     public func registerOnline(using client: DJConnectClient, observationGeneration: UUID, lockedDisplay: Bool,
                                authorityIsCurrent: @escaping @MainActor @Sendable () -> Bool) {
         guard role == .widget, !Task.isCancelled, authorityIsCurrent(), observationGeneration == epoch,
@@ -222,14 +225,20 @@ import Foundation
                 let receipt = try await client.registerPreparedWidgetOnline(request, isCurrent: current)
                 guard current() else { throw CancellationError() }
                 coordinate = receipt.coordinate; onlineTarget = candidate.target
-                uncertainOperationID = nil; phase = .registered
+                uncertainOperationID = nil; phase = .registeredWithoutReadCustody
                 guard let environment = DJConnectPushEnvironment(rawValue: environment) else { return }
                 let reader = try await client.authorizeOnlineWidgetRead(request, receipt: receipt, isCurrent: current)
                 guard current() else { return }
                 try DJConnectWidgetOnlineRead.retain(.init(origin: scope.origin, sessionID: scope.sessionID,
                     environment: environment, authorization: reader))
+                phase = .registered
+                #if canImport(WidgetKit)
+                if !DJConnectLocalization.isQualificationProcess {
+                    WidgetCenter.shared.reloadTimelines(ofKind: DJConnectSessionSurfaceSnapshot.widgetKind)
+                }
+                #endif
             } catch {
-                guard epoch == captured, phase != .registered else { return }
+                guard epoch == captured, phase != .registeredWithoutReadCustody else { return }
                 // A failed registration can include a committed Core write.
                 // Keep the original operation and wait for an explicit new scope.
                 phase = .uncertain

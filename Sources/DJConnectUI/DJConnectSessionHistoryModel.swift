@@ -1930,6 +1930,11 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
     private func currentContext() -> DJConnectConversationContext {
         .init(sessionID: host?.activeDJSession?.sessionID, selectedEntry: selectedEntry)
     }
+    func reportMomentNotificationUnavailable() {
+        // Keep any more specific authorized read failure already shown.
+        if navigationErrorKey == nil { navigationErrorKey = "ui.moments.notification_unavailable" }
+    }
+
     public func clearNavigationError() { navigationErrorKey = nil }
     private func reconcilePending(with response: DJConnectAskDJHistoryResponse) {
         let completed = Set(response.messages.filter { $0.role != .user && $0.messageKind != .system }.compactMap(\.clientMessageID))

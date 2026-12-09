@@ -16,6 +16,48 @@ APPROVED_STATES = {
 WATCH_REQUIREMENTS = {"macbook": "disabled", "macmini": "disabled", "iphone": "required", "ipad": None, "ipad-mini": None}
 PUSH_40587_MANIFEST = "release-apple-internal-4.1.19-40587-push-devices"
 
+SELECTIVE_40589_MANIFEST = "release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook"
+SELECTIVE_DEVICES = {"iphone", "ipad-mini", "macbook"}
+
+
+def _verify_selective_scope(manifest, source_sha, source_repository, device, operation):
+    constraints = manifest.get("deployment_constraints", {})
+    if not isinstance(constraints, dict):
+        raise ValueError("Invalid 40589 action scope")
+    dispatch = constraints.get("dispatch_now")
+    receipt_only = constraints.get("signing_receipt_only")
+
+    def bounded(targets):
+        return (isinstance(targets, list)
+                and all(isinstance(value, str) and value in SELECTIVE_DEVICES for value in targets)
+                and len(set(targets)) == len(targets))
+
+    if (device not in SELECTIVE_DEVICES or not bounded(dispatch) or not bounded(receipt_only)
+            or constraints.get("watch_action") != "none" or constraints.get("macmini_action") != "none"
+            or operation not in {"deploy", "signed_host_receipt_only"}
+            or device not in (dispatch if operation == "deploy" else receipt_only)):
+        raise ValueError("40589 action or target is not approved")
+    if device == "iphone" and operation == "deploy":
+        evidence = constraints.get("standalone_iphone_watch_evidence_sha256")
+        if (constraints.get("standalone_iphone_watch_compatibility") != "VERIFIED_SAME_PAIRED_WATCH_PRESERVED"
+                or not isinstance(evidence, str) or not re.fullmatch(r"[0-9a-f]{64}", evidence)):
+            raise ValueError("Standalone iPhone deployment still lacks paired Watch preservation evidence")
+    bindings = manifest.get("artifact_bindings", [])
+    if (not isinstance(bindings, list) or len(bindings) != 3
+            or not all(isinstance(row, dict) and isinstance(row.get("target_device"), str) for row in bindings)
+            or {row["target_device"] for row in bindings} != SELECTIVE_DEVICES
+            or not all(row.get("target") == "apple_private_device"
+                       and row.get("signing") == "local_developer_provisioning_required"
+                       and ("paired_watch_validation" not in row if row["target_device"] == "ipad-mini"
+                            else row.get("paired_watch_validation") == "disabled") for row in bindings)):
+        raise ValueError("40589 requires exactly the three standalone bindings")
+    apple = [row for row in manifest.get("repositories", [])
+             if row.get("repository") in {"pcvantol/djconnect-app", "djconnect-music-dj/djconnect-app"}]
+    if (source_repository != "djconnect-music-dj/djconnect-app" or len(apple) != 1
+            or apple[0].get("source_sha") != source_sha or apple[0].get("version") != "4.1.21"
+            or str(apple[0].get("build_number")) != "40589"):
+        raise ValueError("Expected the unique approved 4.1.21/40589 Apple source")
+
 
 def verify_binding(manifest, *, manifest_id, source_sha, source_repository, device, repository_id, asset_id,
                    checksum, operation="deploy"):
@@ -54,7 +96,9 @@ def verify_binding(manifest, *, manifest_id, source_sha, source_repository, devi
         dispatch_targets = constraints.get("dispatch_now")
         if not isinstance(dispatch_targets, list) or device not in dispatch_targets:
             raise ValueError("Manifest does not approve dispatch for the requested 40587 device")
-    if operation == "signed_host_receipt_only":
+    if manifest_id == SELECTIVE_40589_MANIFEST:
+        _verify_selective_scope(manifest, source_sha, source_repository, device, operation)
+    elif operation == "signed_host_receipt_only":
         if constraints.get("signing_receipt_only") != [device]:
             raise ValueError("Manifest does not approve signing evidence for the requested device")
     elif operation != "deploy" or (
@@ -63,7 +107,9 @@ def verify_binding(manifest, *, manifest_id, source_sha, source_repository, devi
         raise ValueError("Manifest does not approve installing on the requested device")
     binding = matches[0]
     watch_requirement = WATCH_REQUIREMENTS[device]
-    if device == "iphone" and manifest_id in {
+    if device == "iphone" and manifest_id == SELECTIVE_40589_MANIFEST:
+        watch_requirement = "disabled"  # Checked exact binding and compatibility above.
+    elif device == "iphone" and manifest_id in {
         "release-apple-internal-4.1.0-40546-iphone-only",
         "release-apple-internal-4.1.0-40555-iphone-ipads",
         "release-apple-internal-4.1.0-40558-iphone-only",

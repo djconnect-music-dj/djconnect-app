@@ -777,6 +777,34 @@ widget render. A v3 track Live Activity omits unrendered contribution text and
 retains the original outer lease, while each track/cover/progress deadline still
 applies. This does not extend a contribution's shorter publication lease.
 
+#### Live Activity About evidence and physical acceptance
+
+On iPhone and iPad, the Live Activity detail in About shows two independent,
+fixed diagnostic codes alongside the normal readiness line. A neutral-update
+choice can be local-only, deferred past an existing Session/presentation,
+awaiting a receipt, or have a current receipt for that exact Activity. This
+neutral ActivityKit channel can update a clock or end an Activity; it cannot
+carry title, cover, or progress. A retained rich-wake receipt records that an
+eligible warm app enrolled for that specific Activity. It does not assert that
+the original grant is still live or that a rich update was delivered. A rich
+enrollment without a receipt cannot identify a catalog failure on Apple alone:
+the paired exchange intentionally does not expose a server rejection detail.
+No setting is changed when About is read.
+
+Verify on a physical iPhone and iPad independently, paired to the test HA. With
+the app open, confirm the owned Activity has admitted current track, artwork,
+and progress. Lock/background without force-quitting and observe two distinct
+track transitions without bringing the app forward. Both must update the same
+Activity with the correct track, granted cover and coherent progress for that
+track (a track transition resets its own position). Compare with the backend's
+redacted dispatch/acceptance evidence for each
+transition; a changed clock, a generic active Activity, an app foreground
+refresh, or an APNs acceptance alone is not rich delivery. Observe the Lock
+Screen on both devices and Dynamic Island where hardware supports it. Then end
+the confirmed Session and verify terminal behavior separately. Mac and the
+Watch app are not native DJConnect Live Activity targets; their other passive
+surfaces are not substitutes for this test.
+
 Watch Smart Stack uses the separate `paired_watch_widget_v1` projection1 with
 the paired Watch identity and bearer through the existing typed companion
 broker. A foreground Watch configuration read must show a rectangular DJConnect

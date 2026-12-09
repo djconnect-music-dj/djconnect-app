@@ -1785,6 +1785,7 @@
 "ui.ask_moments.cancel" = "Annuleren";
 "ui.ask_moments.loading_inventory" = "Beschikbare Moments ophalen…";
 "ui.ask_moments.unavailable" = "Moments zijn hier nog niet beschikbaar.";
+"ui.moments.notification_unavailable" = "Deze Moments-melding is niet meer beschikbaar.";
 "ui.ask_moments.subject" = "Onderwerp";
 "ui.ask_moments.choose" = "Kies ander Moment";
 "ui.ask_moments.no_result" = "Ik kon geen goed onderbouwd Moment over dit onderwerp vinden.";

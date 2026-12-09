@@ -194,6 +194,48 @@ public struct DJConnectPushChannelReadiness: Equatable, Sendable {
     }
 }
 
+/// Bounded About evidence for two independent Live Activity lanes. The warm
+/// receipt is historical for this retained target; it is not a liveness or
+/// delivery assertion. Core deliberately does not disclose catalog denials.
+public struct DJConnectLiveActivityAboutEvidence: Equatable, Sendable {
+    public enum Status: String, Sendable {
+        case localOnly = "status_local_only"
+        case deferred = "status_deferred"
+        case pending = "status_receipt_pending"
+        case confirmed = "status_receipt_confirmed"
+    }
+
+    public enum Rich: String, Sendable {
+        case consentPending = "rich_consent_pending"
+        case preflightPending = "rich_preflight_pending"
+        case enrollmentPending = "rich_enrollment_pending"
+        case receiptObserved = "rich_receipt_observed"
+    }
+
+    public let status: Status
+    public let rich: Rich
+
+    public init(statusSelected: Bool, statusPermittedNow: Bool, currentStatusReceipt: Bool,
+                consentConfirmed: Bool, richPrerequisitesPresent: Bool, scopedRichReceiptObserved: Bool) {
+        if !statusSelected {
+            status = .localOnly
+        } else if !statusPermittedNow {
+            status = .deferred
+        } else {
+            status = currentStatusReceipt ? .confirmed : .pending
+        }
+        if !consentConfirmed {
+            rich = .consentPending
+        } else if !richPrerequisitesPresent {
+            rich = .preflightPending
+        } else {
+            rich = scopedRichReceiptObserved ? .receiptObserved : .enrollmentPending
+        }
+    }
+
+    public var diagnosticCodes: [String] { [status.rawValue, rich.rawValue] }
+}
+
 /// Read-only comparison DATA from the currently paired Core. Absence, excess
 /// bytes, schema drift and unknown reason strings cannot start a side effect.
 public struct DJConnectPushChannelStatus: Equatable, Codable, Sendable {
