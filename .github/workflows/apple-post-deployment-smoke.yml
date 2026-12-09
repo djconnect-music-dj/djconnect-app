@@ -175,6 +175,11 @@ jobs:
               test "$CANDIDATE_SHA" = 467977331240b9002848d53b0dae17621bf5e498
               manifest_file=PLATFORM_4_1_APPLE_40584_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.16 ;;
+            release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook)
+              test "$GITHUB_REF" = refs/heads/main
+              test "$TARGET_DEVICE" = macbook
+              manifest_file=PLATFORM_4_1_APPLE_40589_IPHONE_IPAD_MINI_MACBOOK_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.21 ;;
             release-apple-internal-4.1.19-40587-push-devices)
               test "$GITHUB_REF" = refs/heads/main
               [[ "$TARGET_DEVICE" = macmini || "$TARGET_DEVICE" = macbook ]]
@@ -190,6 +195,29 @@ jobs:
           esac
           test "$(jq -r '.approval.state' "$manifest")" = APPROVED
           test "$(jq -r '.manifest_id' "$manifest")" = "$MANIFEST_ID"
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
+            jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg target "macbook" --arg op deploy '
+              def bounded($allowed): type == "array" and length == (unique | length) and all(.[]; . as $d | $allowed | index($d) != null);
+              ["iphone","ipad-mini","macbook"] as $allowed |
+              .release_profile == "INTERNAL_RELEASE" and
+              (.deployment_constraints as $c |
+                ($c.dispatch_now | bounded($allowed)) and ($c.signing_receipt_only | bounded($allowed)) and
+                $c.watch_action == "none" and $c.macmini_action == "none" and
+                (if $op == "deploy" then ($c.dispatch_now | index($target) != null)
+                  elif $op == "signed_host_receipt_only" then ($c.signing_receipt_only | index($target) != null)
+                  else false end) and
+                (if $target == "iphone" and $op == "deploy" then
+                  $c.standalone_iphone_watch_compatibility == "VERIFIED_SAME_PAIRED_WATCH_PRESERVED"
+                  and ($c.standalone_iphone_watch_evidence_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+                else true end)) and
+              ([.repositories[] | select(.repository == $repo and .source_sha == $sha and .version == "4.1.21"
+                and (.build_number | tostring) == "40589")] | length == 1) and
+              (.artifact_bindings | length == 3 and ([.[].target_device] | sort) == ($allowed | sort)
+                and all(.[]; .target == "apple_private_device" and .signing == "local_developer_provisioning_required"
+                  and (if .target_device == "ipad-mini" then has("paired_watch_validation") | not
+                       else .paired_watch_validation == "disabled" end)))
+            ' "$manifest" >/dev/null
+          fi
           if [ "$MANIFEST_ID" = release-apple-internal-4.1.19-40587-push-devices ]; then
             test "$(jq -r '.release_profile' "$manifest")" = INTERNAL_RELEASE
             jq -e --arg device "$TARGET_DEVICE" '.deployment_constraints.dispatch_now | type == "array" and index($device) != null' "$manifest" >/dev/null
@@ -229,7 +257,7 @@ jobs:
           test "$(jq -r '.target_device' "$evidence")" = "$TARGET_DEVICE"
           test "$(jq -r '.paired_watch_validation' "$evidence")" = "$PAIRED_WATCH_VALIDATION"
           test "$(jq -r '.deployment_result' "$evidence")" = DEPLOYED_PENDING_SMOKE
-          if [ "$MANIFEST_ID" = release-apple-internal-4.1.19-40587-push-devices ]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.19-40587-push-devices || "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
             jq -e --arg device "$TARGET_DEVICE" '.installed_hosts == [$device]' "$evidence" >/dev/null
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40568-macbook ] || [ "$MANIFEST_ID" = release-apple-internal-4.1.1-40569-macbook ] || [ "$MANIFEST_ID" = release-apple-internal-4.1.2-40570-macbook ] || [ "$MANIFEST_ID" = release-apple-internal-4.1.4-40572-macbook ]; then
             jq -e '.installed_hosts == ["macbook"]' "$evidence" >/dev/null
@@ -296,10 +324,13 @@ jobs:
             expected_build=40584
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.19-40587-push-devices ]; then
             expected_build=40587
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]; then
+            test "$TARGET_DEVICE" = macbook
+            expected_build=40589
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
             expected_build=40553
           fi
-          if [ "$MANIFEST_ID" != release-apple-internal-4.1.0-40568-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.1-40569-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.2-40570-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.4-40572-macbook ] && { [ "$MANIFEST_ID" != release-apple-internal-4.1.19-40587-push-devices ] || [ "$TARGET_DEVICE" = macmini ]; }; then
+          if [ "$MANIFEST_ID" != release-apple-internal-4.1.0-40568-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.1-40569-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.2-40570-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.4-40572-macbook ] && [ "$MANIFEST_ID" != release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ] && { [ "$MANIFEST_ID" != release-apple-internal-4.1.19-40587-push-devices ] || [ "$TARGET_DEVICE" = macmini ]; }; then
             bash Tools/release/smoke_installed_macos_app.sh "$RELEASE_VERSION" "$mini_uuid" "$expected_build"
           fi
           if [ "$TARGET_DEVICE" = macmini ]; then exit 0; fi
@@ -324,7 +355,7 @@ jobs:
           import json, os
           with open("apple-macbook-smoke-evidence.json", "w", encoding="utf-8") as file:
               timestamp = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-              json.dump({"schema_version": 1, "kind": "apple_private_" + os.environ["TARGET_DEVICE"] + "_smoke", "repository": os.environ["GITHUB_REPOSITORY"], "candidate_sha": os.environ["CANDIDATE_SHA"], "manifest_id": os.environ["MANIFEST_ID"], "artifact_id": os.environ["ARTIFACT_ID"], "artifact_sha256": os.environ["ARTIFACT_SHA256"], "target": os.environ["TARGET"], "target_device": os.environ["TARGET_DEVICE"], "paired_watch_validation": os.environ["PAIRED_WATCH_VALIDATION"], "platform_version": os.environ["PLATFORM_VERSION"], "release_profile": os.environ["RELEASE_PROFILE"], "release_version": os.environ["RELEASE_VERSION"], "deployment_workflow_run": os.environ["DEPLOYMENT_WORKFLOW_RUN"], "smoke_workflow_run": os.environ["SMOKE_WORKFLOW_RUN"], "runner_identity": "self-hosted-macos-apple-secure-distribution", "smoked_hosts": [os.environ["TARGET_DEVICE"]] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.19-40587-push-devices" else ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.1-40569-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.2-40570-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.4-40572-macbook" else (["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]), "signing_result": "PASS", "install_result": "PASS", "safe_launch_result": "PASS", "paired_watch_result": "NOT_APPLICABLE", "final_result": "SMOKE_PASSED", "timestamp": timestamp}, file, sort_keys=True)
+              json.dump({"schema_version": 1, "kind": "apple_private_" + os.environ["TARGET_DEVICE"] + "_smoke", "repository": os.environ["GITHUB_REPOSITORY"], "candidate_sha": os.environ["CANDIDATE_SHA"], "manifest_id": os.environ["MANIFEST_ID"], "artifact_id": os.environ["ARTIFACT_ID"], "artifact_sha256": os.environ["ARTIFACT_SHA256"], "target": os.environ["TARGET"], "target_device": os.environ["TARGET_DEVICE"], "paired_watch_validation": os.environ["PAIRED_WATCH_VALIDATION"], "platform_version": os.environ["PLATFORM_VERSION"], "release_profile": os.environ["RELEASE_PROFILE"], "release_version": os.environ["RELEASE_VERSION"], "deployment_workflow_run": os.environ["DEPLOYMENT_WORKFLOW_RUN"], "smoke_workflow_run": os.environ["SMOKE_WORKFLOW_RUN"], "runner_identity": "self-hosted-macos-apple-secure-distribution", "smoked_hosts": [os.environ["TARGET_DEVICE"]] if os.environ["MANIFEST_ID"] in {"release-apple-internal-4.1.19-40587-push-devices", "release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook"} else ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.1-40569-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.2-40570-macbook" or os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.4-40572-macbook" else (["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]), "signing_result": "PASS", "install_result": "PASS", "safe_launch_result": "PASS", "paired_watch_result": "NOT_APPLICABLE", "final_result": "SMOKE_PASSED", "timestamp": timestamp}, file, sort_keys=True)
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

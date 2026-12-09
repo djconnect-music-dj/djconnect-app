@@ -1095,8 +1095,8 @@ public struct DJConnectRootView: View {
         .task(id: scenePhase == .active ? model.vibeCastStatusScope : nil) {
             await model.pollVibeCastDisplays(scope: scenePhase == .active ? model.vibeCastStatusScope : nil)
         }
-        .task(id: scenePhase == .active && model.pairingStatus == .paired ? model.pendingMomentOpen : nil) {
-            guard scenePhase == .active, let intent = model.pendingMomentOpen else { return }
+        .task(id: scenePhase == .active && model.canRefreshSessionHistory ? model.pendingMomentOpen : nil) {
+            guard scenePhase == .active, model.canRefreshSessionHistory, let intent = model.pendingMomentOpen else { return }
             await model.openPendingMoment(intent)
         }
         .djStatusToastOverlay(text: history.navigationErrorKey.map { localizedKey(model.language, $0) },
@@ -18644,6 +18644,14 @@ struct SettingsView: View {
                         nativePushConsentToggle(.widget, title: "ui.surface.push.widget")
                         #if os(iOS)
                         nativePushConsentToggle(.liveActivityUpdate, title: "ui.surface.push.activity")
+                        if model.canChoosePrivateActivityPlaybackUpdates || model.privateActivityPlaybackUpdatesSelected {
+                            pushSettingsToggle(title: "ui.surface.push.activity_private_playback", isOn: Binding(
+                                get: { model.privateActivityPlaybackUpdatesSelected },
+                                set: { model.setPrivateActivityPlaybackUpdatesAllowed($0) }
+                            ))
+                            .accessibilityIdentifier("settings-surface-private-activity-playback")
+                            .djCompactSettingsListRow()
+                        }
                         #endif
                     }
                     PermissionStatusRow(
@@ -20250,10 +20258,16 @@ private struct PushRegistrationDetailsView: View {
             if !model.isDemoMode {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(DJConnectPushChannel.allCases) { channel in
+                        let readiness = model.pushChannelReadiness(channel)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(text(channel.labelKey)).font(.caption.bold())
-                            Text(text(model.pushChannelReadiness(channel).labelKey))
+                            Text(text(readiness.state.labelKey))
                                 .font(.caption).foregroundStyle(.secondary)
+                            if let evidence = readiness.liveActivity {
+                                ForEach(evidence.diagnosticCodes, id: \.self) { code in
+                                    Text(verbatim: code).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                }
+                            }
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("push-readiness-" + channel.rawValue)

@@ -94,6 +94,12 @@ import UIKit
         try custody.retainRegisteredRead(from: child, parent: parent)
         registeredTokenIsCurrent = originalTokenIsCurrent
     }
+    /// Historical receipt for an About diagnostic. Do not evaluate the
+    /// authoritative liveness getter here: its negative check can retire custody.
+    public var observedRegisteredHostWakeReceipt: Bool {
+        registeredTokenIsCurrent != nil && !registeredReadRetired
+    }
+
     public var hasRegisteredHostWakeRead: Bool {
         guard let registeredTokenIsCurrent else { return false }
         guard !registeredReadRetired, registeredTokenIsCurrent(), custody.hasRegisteredRead else {

@@ -899,6 +899,12 @@ public struct DJConnectOrdinaryLiveActivityTarget: Sendable {
 
 public enum DJConnectOrdinaryLiveActivityUpdateScope: String, Sendable {
     case neutralExistingActivity = "neutral_existing_activity_v1"
+    case privateExistingActivityPlayback = "private_existing_activity_playback_v1"
+
+    public static var privatePlaybackDeclaredByHost: Bool {
+        Bundle.main.object(forInfoDictionaryKey:"DJConnectOrdinaryActivityPlaybackUpdateScope") as? String ==
+            Self.privateExistingActivityPlayback.rawValue
+    }
 
     public static var declaredByHost: Bool {
         Bundle.main.object(forInfoDictionaryKey: "DJConnectOrdinaryActivityKitUpdateScope") as? String ==

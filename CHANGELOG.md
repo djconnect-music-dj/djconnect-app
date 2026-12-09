@@ -4,6 +4,12 @@ All notable changes to DJConnect App are documented here.
 
 ## Unreleased
 
+- Open a fresh Moments notification once the app is active. Explain when an old
+  alert is unavailable without opening stale private content.
+- Confirm widget authorization only after storing it securely, then refresh
+  the widget. Distinguish the neutral Live Activity receipt from the warm-app
+  receipt for track details in About.
+
 - Diagnose Ask DJ replies, Moments, WidgetKit, Live Activities and Watch Smart Stack independently,
   without treating registration or provider acceptance as delivery.
 - Use the signed APNs environment for each host and extension. Reconcile native alerts against the

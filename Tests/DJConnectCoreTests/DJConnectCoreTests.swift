@@ -11351,7 +11351,8 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
     #expect(model.contains("client == .watchos, channel == .askDJ, channel.isSupported(on: client)"))
     #expect(model.contains("remote?.channels.first(where: { $0.channel == channel })?.state == .unsupported"))
     #expect(model.contains("locallyConfirmed: confirmed, core: channelRemote"))
-    #expect(model.contains("confirmed = channel == .askDJ && permission == true && pushNotificationStatus.state == .registered"))
+    #expect(model.contains("let currentOwnerProof = watchAskDJOwnerReadiness?.isCurrent(for: scope, now: .now) == true"))
+    #expect(model.contains("confirmed = channel == .askDJ && permission == true &&\n                pushNotificationStatus.state == .registered && currentOwnerProof"))
     #expect(about.contains("pushNotificationStatusTitle")) // Keep the connection/transport diagnostic.
     #expect(!privacy.contains("ui.privacy.full-statement"))
     for copy in ["connection", "home-assistant", "choices", "push", "diagnostics"] {
@@ -11390,10 +11391,14 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
     #expect(source.contains("destination: nil, isGalleryPreview: context.isPreview"))
     #expect(source.contains("completion(placeholder(in: context))"))
     let previewGate = try #require(source.range(of: "guard !context.isPreview else {"))
-    let productionRead = try #require(source.range(of: "let confirmed = confirmedEntry(at: now)"))
+    let localProductionRead = try #require(source.range(of: "confirmed: confirmedEntry(at: now)"))
+    let onlineProductionRead = try #require(source.range(of: "Self.resolvePlayback(online: DJConnectWidgetOnlineRead.read,"))
     let noReload = try #require(source.range(of: "policy: .never"))
-    #expect(previewGate.lowerBound < noReload.lowerBound && noReload.lowerBound < productionRead.lowerBound)
-    #expect(source.contains("DJConnectWidgetOnlineRead.read()"))
+    try #require(previewGate.lowerBound < noReload.lowerBound && noReload.lowerBound < localProductionRead.lowerBound)
+    let previewExit = source[previewGate.lowerBound..<localProductionRead.lowerBound]
+    #expect(noReload.lowerBound < onlineProductionRead.lowerBound)
+    #expect(previewExit.contains("policy: .never))\n            return"))
+    #expect(!previewExit.contains("DJConnectWatchWidgetTimelineStore") && !previewExit.contains("DJConnectWidgetOnlineRead.read"))
     #expect(view.contains("if entry.isGalleryPreview {"))
     #expect(view.contains("WatchWidgetGalleryBrandPreview(family: family)"))
     #expect(view.contains("entry.isGalleryPreview, family == .accessoryRectangular"))
@@ -13782,10 +13787,10 @@ func gamesKeepRoundSpritesAndMapTouchesIntoCenteredBoard(_ size: CGSize) {
     #expect(deployment.contains("StrictHostKeyChecking=yes"))
     #expect(deployment.contains("bash Tools/release/install_signed_macos_archive.sh"))
     #expect(deployment.contains(#"["macmini"] if os.environ["TARGET_DEVICE"] == "macmini" else ["macmini", "macbook"]"#))
-    let selected40587 = #"[os.environ["TARGET_DEVICE"]] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.19-40587-push-devices""#
+    let selectiveManifestHosts = #"[os.environ["TARGET_DEVICE"]] if os.environ["MANIFEST_ID"] in {"release-apple-internal-4.1.19-40587-push-devices", "release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook"}"#
     let historic40568 = #"else ["macbook"] if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.0-40568-macbook""#
-    #expect(deployment.contains(#""installed_hosts": "# + selected40587 + " " + historic40568))
-    #expect(smoke.contains(#""smoked_hosts": "# + selected40587 + " " + historic40568))
+    #expect(deployment.contains(#""installed_hosts": "# + selectiveManifestHosts + " " + historic40568))
+    #expect(smoke.contains(#""smoked_hosts": "# + selectiveManifestHosts + " " + historic40568))
     #expect(smoke.contains(#".installed_hosts == [$device]"#))
     #expect(smoke.contains(#".installed_hosts == ["macbook"]"#))
     #expect(installer.contains("signed archive checksum mismatch"))
@@ -16149,6 +16154,41 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
         blockers: [], locallyConfirmed: true) == .unsupported)
 }
 
+@Test func liveActivityAboutSeparatesPrivacyChoiceAndBackgroundReceipts() {
+    func evidence(selected: Bool = false, permitted: Bool = false, status: Bool = false,
+                  consent: Bool = false, prerequisites: Bool = false, rich: Bool = false)
+        -> DJConnectLiveActivityAboutEvidence {
+        .init(statusSelected: selected, statusPermittedNow: permitted, currentStatusReceipt: status,
+              consentConfirmed: consent, richPrerequisitesPresent: prerequisites, scopedRichReceiptObserved: rich)
+    }
+    #expect(evidence(status: true).diagnosticCodes == ["status_local_only", "rich_consent_pending"])
+    #expect(evidence(selected: true, status: true, consent: true).diagnosticCodes ==
+            ["status_deferred", "rich_preflight_pending"])
+    #expect(evidence(selected: true, permitted: true, consent: true, prerequisites: true).diagnosticCodes ==
+            ["status_receipt_pending", "rich_enrollment_pending"])
+    #expect(evidence(selected: true, permitted: true, status: true, consent: true, prerequisites: true).diagnosticCodes ==
+            ["status_receipt_confirmed", "rich_enrollment_pending"])
+    #expect(evidence(consent: true, prerequisites: true, rich: true).diagnosticCodes ==
+            ["status_local_only", "rich_receipt_observed"])
+    #expect(evidence(selected: true, permitted: true, consent: true, rich: true).diagnosticCodes ==
+            ["status_receipt_pending", "rich_preflight_pending"])
+    #expect(evidence(consent: false, prerequisites: true, rich: true).rich == .consentPending)
+    #expect(!DJConnectPushChannel.liveActivity.isSupported(on: .macos))
+    #expect(!DJConnectPushChannel.liveActivity.isSupported(on: .watchos))
+}
+
+@Test func nativeWatchMomentsReadinessNeverBlamesAppleBeforeConfirmedWatchConsent() {
+    typealias Readiness = DJConnectPushChannelReadiness
+    #expect(Readiness.watchMomentsPrerequisite(hasRoute: false, confirmedOn: false, hasScopedToken: false) == .route)
+    #expect(Readiness.watchMomentsPrerequisite(hasRoute: true, confirmedOn: false, hasScopedToken: false) == .awaitingConfirmation)
+    // An unrelated/stale positive input doesn't replace an acknowledged Watch ON.
+    #expect(Readiness.watchMomentsPrerequisite(hasRoute: true, confirmedOn: false, hasScopedToken: true) == .awaitingConfirmation)
+    #expect(Readiness.watchMomentsPrerequisite(hasRoute: true, confirmedOn: true, hasScopedToken: false) == .token)
+    #expect(Readiness.watchMomentsPrerequisite(hasRoute: true, confirmedOn: true, hasScopedToken: true) == nil)
+    #expect(Readiness.evaluate(channel: .moments, client: .watchos, paired: true, optedIn: false,
+        blockers: [.awaitingConfirmation], locallyConfirmed: false) == .consentOff)
+}
+
 @Test(.isolatedClientResources) func fivePushStatusUsesOnlyPairedGETCoordinates() throws {
     let identity = DJConnectIdentity(deviceID: "djconnect-macos-8F3A2C91B45D", deviceName: "Local Mac",
                                      clientType: .macos, firmware: "4.1.0", platform: .macos)
@@ -16265,4 +16305,76 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
     #expect(returned != oldRequest)
     fence.accept(oldStatus, attempt: oldRequest, origin: old, pairing: pair, now: clock)
     #expect(fence.status(origin: old, pairing: pair, now: clock) == nil)
+}
+
+@MainActor @Test(.isolatedClientResources) func expiredMomentStartupTapKeepsOnlyRedactedUnavailableHint() throws {
+    let expired: [AnyHashable: Any] = [
+        "version": "djc-watch-moment/1", "event_type": "dj_moment_published",
+        "open_target": "dj_moment", "event_id": "expired-event", "session_id": "expired-session",
+        "moment_id": "expired-moment", "transport_expires_at_ms": NSNumber(value: 0),
+        "aps": ["category": "DJCONNECT_MOMENT_V1", "alert": "must not be retained"]
+    ]
+    var buffer = DJConnectPushStartupBuffer()
+    let received = buffer.enqueue(expired)
+    let background = buffer.drain()
+    let tapped = buffer.enqueue(expired, openedFromTap: true)
+    let repeated = buffer.enqueue(expired, openedFromTap: true)
+    #expect(received && tapped && repeated)
+    #expect(background.deliveries.isEmpty)
+    let batch = buffer.drain()
+    #expect(batch.deliveries.count == 1)
+    let tap = try #require(batch.deliveries.first)
+    #expect(tap.openedFromTap)
+    #expect(tap.moment == nil)
+    #expect(tap.userInfo.count == 1)
+    #expect(tap.userInfo["event_type"] as? String == "dj_moment_published")
+    #expect(throws: DJConnectError.self) { try DJConnectWatchMomentOpenIntent(notification: expired) }
+}
+
+@Test(.isolatedClientResources) func recognizedMomentTapNeverRoutesToAskDJAndWaitsForActiveModel() throws {
+    let root = URL(fileURLWithPath:#filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    func source(_ name: String) throws -> String {
+        try String(contentsOf:root.appendingPathComponent(name),encoding:.utf8)
+    }
+    let app = try source("Apps/DJConnectIOS/DJConnectIOSApp.swift")
+    let model = try source("Sources/DJConnectUI/DJConnectAppModel.swift")
+    let rootView = try source("Sources/DJConnectUI/DJConnectRootView.swift")
+    #expect(app.contains("guard payload[\"event_type\"] as? String == \"dj_moment_published\" else { return }"))
+    #expect(model.contains("if openedFromTap { reportUnavailableMomentNotification() }"))
+    #expect(model.contains("sameTapScope() && intent.isPending()"))
+    #expect(model.contains("@Published private var isAppInForeground = true"))
+    #expect(rootView.contains("scenePhase == .active && model.canRefreshSessionHistory ? model.pendingMomentOpen : nil"))
+    for locale in ["nl", "en", "de", "fr", "es"] {
+        let path = "Sources/DJConnectCore/Resources/Localization/\(locale).lproj/Localizable.strings"
+        #expect(try source(path).contains("\"ui.moments.notification_unavailable\" = "))
+    }
+}
+
+@MainActor @Test(.isolatedClientResources) func expiredMomentTapInPairedAppReportsUnavailableWithoutAnyRead() async throws {
+    let defaults = try visiblePushOptInDefaults()
+    defaults.set(true, forKey:"DJConnectMomentNotificationsEnabled")
+    let host = "isolated-moment-tap.local"
+    let count = RequestCounter()
+    let session = mockSession(host:host) { request in
+        count.increment()
+        return (try httpResponse(for:request,statusCode:403),Data(#"{"success":false}"#.utf8))
+    }
+    let model = makePairedMusicDNAModel(defaults:defaults,host:host,session:session)
+    var payload: [AnyHashable:Any] = [
+        "version":"djc-watch-moment/1", "event_type":"dj_moment_published", "open_target":"dj_moment",
+        "event_id":"fixture-event", "session_id":"fixture-session", "moment_id":"fixture-moment",
+        "transport_expires_at_ms":NSNumber(value:0), "aps":["category":"DJCONNECT_MOMENT_V1"]
+    ]
+    #expect(await model.handleRemoteNotificationPayload(payload,openedFromTap:false))
+    #expect(model.sessionHistory.navigationErrorKey == nil)
+    #expect(await model.handleRemoteNotificationPayload(payload,openedFromTap:true))
+    #expect(model.sessionHistory.navigationErrorKey == "ui.moments.notification_unavailable")
+    #expect(model.pendingMomentOpen == nil)
+    #expect(count.count == 0)
+
+    payload["transport_expires_at_ms"] = NSNumber(value:Int64(Date().addingTimeInterval(60).timeIntervalSince1970*1_000))
+    #expect(await model.handleRemoteNotificationPayload(payload,openedFromTap:true))
+    #expect(model.pendingMomentOpen?.momentID == "fixture-moment")
+    #expect(count.count == 0)
 }

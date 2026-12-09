@@ -171,6 +171,143 @@ public struct DJConnectWidgetPaletteSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// Closed ActivityKit-only push rendering. The notification service does
+/// not send URLs, cache references, credentials, or owner contribution text.
+public struct DJConnectDirectActivityPlayback: Codable, Equatable, Hashable, Sendable {
+    public static let schema = "djc_activity_playback/1"
+    public static let maximumLifetimeMilliseconds: Int64 = 120_000
+    public struct Playback: Codable, Equatable, Hashable, Sendable {
+        public let itemID: String
+        public let title: String
+        public let artist: String
+        public let positionMS: Int64
+        public let durationMS: Int64
+        public let isPlaying: Bool
+        private enum CodingKeys: String, CodingKey {
+            case itemID = "item_id", title, artist, positionMS = "position_ms", durationMS = "duration_ms", isPlaying = "is_playing"
+        }
+        public init(from decoder: any Decoder) throws {
+            try DJConnectDirectActivityPlayback.requireKeys(decoder,
+                ["item_id","title","artist","position_ms","duration_ms","is_playing"])
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            itemID = try c.decode(String.self, forKey: .itemID)
+            title = try c.decode(String.self, forKey: .title); artist = try c.decode(String.self, forKey: .artist)
+            positionMS = try c.decode(Int64.self, forKey: .positionMS)
+            durationMS = try c.decode(Int64.self, forKey: .durationMS)
+            isPlaying = try c.decode(Bool.self, forKey: .isPlaying)
+            guard itemID.range(of: #"\A[a-f0-9]{24}\z"#, options: .regularExpression) != nil,
+                  Self.safe(title), Self.safe(artist), (1...86_400_000).contains(durationMS),
+                  (0...durationMS).contains(positionMS) else { throw DJConnectError.invalidResponse }
+        }
+        private static func safe(_ value: String) -> Bool {
+            !value.isEmpty && value.utf8.count <= 256 && value == value.trimmingCharacters(in: .whitespacesAndNewlines) &&
+                !value.unicodeScalars.contains {
+                    [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+                }
+        }
+    }
+
+    private let schema: String
+    public let presentationID: String
+    public let presentationGeneration: String
+    public let revision: Int64
+    public let observedAtMS: Int64
+    public let expiresAtMS: Int64
+    public let playback: Playback
+    public var observedAt: Date { Date(timeIntervalSince1970: Double(observedAtMS) / 1000) }
+    public var expiresAt: Date { Date(timeIntervalSince1970: Double(expiresAtMS) / 1000) }
+    private enum CodingKeys: String, CodingKey {
+        case schema, presentationID = "presentation_id", presentationGeneration = "presentation_generation"
+        case revision, observedAtMS = "source_observed_at_ms", expiresAtMS = "source_expires_at_ms", playback
+    }
+
+    public init(from decoder: any Decoder) throws {
+        try Self.requireKeys(decoder,
+            ["schema","presentation_id","presentation_generation","revision","source_observed_at_ms","source_expires_at_ms","playback"])
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try c.decode(String.self, forKey: .schema)
+        presentationID = try c.decode(String.self, forKey: .presentationID)
+        presentationGeneration = try c.decode(String.self, forKey: .presentationGeneration)
+        revision = try c.decode(Int64.self, forKey: .revision)
+        observedAtMS = try c.decode(Int64.self, forKey: .observedAtMS)
+        expiresAtMS = try c.decode(Int64.self, forKey: .expiresAtMS)
+        playback = try c.decode(Playback.self, forKey: .playback)
+        guard schema == Self.schema, UUID(uuidString: presentationID) != nil,
+              UUID(uuidString: presentationGeneration) != nil,
+              (1...9_007_199_254_740_991).contains(revision),
+              (1...253_402_300_799_999).contains(observedAtMS),
+              (1...253_402_300_799_999).contains(expiresAtMS),
+              expiresAtMS > observedAtMS, expiresAtMS - observedAtMS <= Self.maximumLifetimeMilliseconds
+        else { throw DJConnectError.invalidResponse }
+    }
+
+    private static func requireKeys(_ decoder: any Decoder, _ expected: Set<String>) throws {
+        let c = try decoder.container(keyedBy: ObservationKey.self)
+        guard Set(c.allKeys.map(\.stringValue)) == expected else { throw DJConnectError.invalidResponse }
+    }
+
+    /// The local affirmative ceiling AND this exact retained presentation are
+    /// necessary. An APNs frame by itself cannot opt in or renew a read lease.
+    public func render(for presentation: String, permission: DJConnectDirectActivityPlaybackPermission?,
+        at now: Date, systemStale: Bool) -> Playback? {
+        guard !systemStale, let permission, presentationID == presentation,
+              permission.retains(self, at: now), observedAt <= now, now < expiresAt else { return nil }
+        return playback
+    }
+
+    public var trackTimer: ClosedRange<Date>? {
+        guard playback.isPlaying, playback.positionMS < playback.durationMS else { return nil }
+        let start = observedAt.addingTimeInterval(-Double(playback.positionMS) / 1000)
+        return start...start.addingTimeInterval(Double(playback.durationMS) / 1000)
+    }
+}
+
+/// A renderer permission persisted only after the owning, current native
+/// target returns the exact private-mode registration receipt. It is not a
+/// user preference, Profile identifier, bearer, relay grant, or artwork cache.
+public struct DJConnectDirectActivityPlaybackPermission: Codable, Equatable, Sendable {
+    private static let key = "DJConnectDirectActivityPlaybackPermission.v1"
+    private let presentationID: String
+    private let presentationGeneration: String
+    private let expiresAtMS: Int64
+
+    public init?(presentationID: String, generation: String, receipt: DJConnectOrdinaryLiveActivityRegistration,
+        at now: Date = Date()) {
+        guard UUID(uuidString: presentationID) != nil, UUID(uuidString: generation) != nil,
+              receipt.isCurrent(updateScope: .privateExistingActivityPlayback,
+                                nowMilliseconds: Int64(now.timeIntervalSince1970 * 1000)) else { return nil }
+        self.presentationID = presentationID; presentationGeneration = generation
+        expiresAtMS = receipt.expiresAtMilliseconds
+    }
+
+    fileprivate func retains(_ frame: DJConnectDirectActivityPlayback, at now: Date) -> Bool {
+        let nowMS = now.timeIntervalSince1970 * 1000
+        return frame.presentationID == presentationID && frame.presentationGeneration == presentationGeneration &&
+            nowMS < Double(expiresAtMS) && frame.expiresAtMS <= expiresAtMS
+    }
+
+    public static func load(from shared: UserDefaults, at now: Date = Date()) -> Self? {
+        guard let data = shared.data(forKey: key), data.count <= 512,
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              UUID(uuidString: value.presentationID) != nil, UUID(uuidString: value.presentationGeneration) != nil,
+              now.timeIntervalSince1970 * 1000 < Double(value.expiresAtMS) else { return nil }
+        return value
+    }
+
+    /// Negative-only cleanup for the one already admitted presentation. A
+    /// relaunched host may retire it; it cannot adopt or write it.
+    public static func withdraw(in shared: UserDefaults) -> String? {
+        let presentation = load(from: shared)?.presentationID
+        replace(nil, in: shared)
+        return presentation
+    }
+
+    public static func replace(_ value: Self?, in shared: UserDefaults) {
+        if let value, let data = try? JSONEncoder().encode(value) { shared.set(data, forKey: key) }
+        else { shared.removeObject(forKey: key) }
+    }
+}
+
 /// Passive surfaces carry neutral runtime status and closed UI styling until
 /// an independently qualified passive grant supplies explicit rich content. Owner Moments and
 /// authenticated no-store artwork must never be copied into this store.
@@ -185,6 +322,7 @@ public struct DJConnectSessionSurfaceSnapshot: Codable, Equatable, Hashable, Sen
     public let theme: DJConnectSessionMoodTheme?
     public let rich: DJConnectPassiveActivityContent?
     public let playbackObservation: DJConnectSessionPlaybackObservation?
+    public let directActivityPlayback: DJConnectDirectActivityPlayback?
     /// Negative-only privacy latch. It cannot establish an OS choice, native
     /// target, original grant or publication authority.
     public static let statusPrivacyLatchKey = "DJConnectSessionSurfaceSnapshot.suppressPrivateFallback.v1"
@@ -194,23 +332,32 @@ public struct DJConnectSessionSurfaceSnapshot: Codable, Equatable, Hashable, Sen
         self.expiresAt = min(observedAt.addingTimeInterval(Self.maximumLifetime), rich?.expiresAt ?? .distantFuture)
         self.theme = theme
         self.rich = rich
-        playbackObservation = nil
+        playbackObservation = nil; directActivityPlayback = nil
     }
 
     init(playbackObservation: DJConnectSessionPlaybackObservation) {
-        self.playbackObservation = playbackObservation
+        self.playbackObservation = playbackObservation; directActivityPlayback = nil
         observedAt = playbackObservation.observedAt; expiresAt = observedAt
         theme = nil; rich = nil // No invented field/window expiry or private fallback.
+    }
+    private init(directActivityPlayback: DJConnectDirectActivityPlayback) {
+        self.directActivityPlayback = directActivityPlayback
+        observedAt = directActivityPlayback.observedAt; expiresAt = directActivityPlayback.expiresAt
+        theme = nil; rich = nil; playbackObservation = nil
     }
     private enum CodingKeys: String, CodingKey { case observedAt, expiresAt, theme, rich }
     private init(decodedObservedAt: Date, decodedExpiresAt: Date,
         theme: DJConnectSessionMoodTheme?, rich: DJConnectPassiveActivityContent?) {
         observedAt = decodedObservedAt; expiresAt = decodedExpiresAt
-        self.theme = theme; self.rich = rich; playbackObservation = nil
+        self.theme = theme; self.rich = rich; playbackObservation = nil; directActivityPlayback = nil
     }
     public init(from decoder: any Decoder) throws {
         let probe = try decoder.container(keyedBy: ObservationKey.self)
         let keys = Set(probe.allKeys.map(\.stringValue))
+        if keys.contains("schema") || keys.contains("playback") || keys.contains("source_observed_at_ms") {
+            self.init(directActivityPlayback: try DJConnectDirectActivityPlayback(from: decoder))
+            return
+        }
         if keys.contains("playback_state") || keys.contains("observed_at_ms") {
             self.init(playbackObservation: try DJConnectSessionPlaybackObservation(from: decoder))
             return
@@ -222,6 +369,7 @@ public struct DJConnectSessionSurfaceSnapshot: Codable, Equatable, Hashable, Sen
             rich: try c.decodeIfPresent(DJConnectPassiveActivityContent.self, forKey: .rich))
     }
     public func encode(to encoder: any Encoder) throws {
+        if let directActivityPlayback { try directActivityPlayback.encode(to: encoder); return }
         if let playbackObservation { try playbackObservation.encode(to: encoder); return }
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(observedAt, forKey: .observedAt); try c.encode(expiresAt, forKey: .expiresAt)
@@ -230,10 +378,19 @@ public struct DJConnectSessionSurfaceSnapshot: Codable, Equatable, Hashable, Sen
     /// Content-free freshness cannot authorize artwork, playback commands, or
     /// reopening an earlier private frame across this ActivityKit replacement.
     public func neutralActivityFreshness(at now: Date, systemStale: Bool) -> Date? {
-        guard !systemStale, theme == nil, rich == nil, playbackObservation == nil,
+        guard !systemStale, theme == nil, rich == nil, playbackObservation == nil, directActivityPlayback == nil,
               expiresAt > observedAt, expiresAt.timeIntervalSince(observedAt) <= Self.maximumLifetime,
               isCurrent(at: now) else { return nil }
         return observedAt
+    }
+
+    /// Local expiry must not end an exact owned Activity over a newer neutral
+    /// status. This compares diagnostics data only; the app must independently
+    /// prove current registration and native ownership before preserving it.
+    public func hasNewerNeutralActivityStatus(than priorObservation: Date, at now: Date,
+                                              systemStale: Bool) -> Bool {
+        guard let status = neutralActivityFreshness(at: now, systemStale: systemStale) else { return false }
+        return priorObservation < status
     }
 
     public static func privateCacheFallbackSuppressed(in defaults: UserDefaults) -> Bool {
@@ -247,9 +404,10 @@ public struct DJConnectSessionSurfaceSnapshot: Codable, Equatable, Hashable, Sen
     /// expiry. Internal local-v2 data assembly; never original permission.
     init(preserving original: Self, replacingRich rich: DJConnectPassiveActivityContent) {
         observedAt = original.observedAt; expiresAt = original.expiresAt
-        theme = original.playbackObservation == nil ? original.theme : nil
-        self.rich = original.playbackObservation == nil ? rich : nil
-        playbackObservation = original.playbackObservation
+        let permitsRich = original.playbackObservation == nil && original.directActivityPlayback == nil
+        theme = permitsRich ? original.theme : nil
+        self.rich = permitsRich ? rich : nil
+        playbackObservation = original.playbackObservation; directActivityPlayback = original.directActivityPlayback
     }
 
     public static func observe(runtimeState: String?, authorized: Bool, isDemo: Bool,
@@ -292,6 +450,7 @@ public struct DJConnectSessionSurfaceSnapshot: Codable, Equatable, Hashable, Sen
     /// Rich fields may expire earlier than the independently observed Session.
     /// Removing them preserves its original observation, never a sliding lease.
     public func neutral(at now: Date) -> Self? {
+        if directActivityPlayback != nil { return nil }
         if playbackObservation != nil { return self }
         let value = Self(observedAt: observedAt, theme: theme)
         return value.isCurrent(at: now) ? value : nil
@@ -300,6 +459,7 @@ public struct DJConnectSessionSurfaceSnapshot: Codable, Equatable, Hashable, Sen
     public static func load(from defaults: UserDefaults, at now: Date = Date()) -> Self? {
         guard let data = defaults.data(forKey: storageKey),
               let snapshot = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        if snapshot.directActivityPlayback != nil { return nil } // Never admit APNs playback to WidgetKit cache.
         if snapshot.playbackObservation != nil { return snapshot } // Accepted stale OS observation DATA only.
         guard !privateCacheFallbackSuppressed(in: defaults), snapshot.isCurrent(at: now) else { return nil }
         return snapshot
@@ -312,7 +472,7 @@ public struct DJConnectSessionSurfaceSnapshot: Codable, Equatable, Hashable, Sen
     @discardableResult
     static func replace(_ snapshot: Self?, in defaults: UserDefaults,
                         now: () -> Date, uptime: () -> TimeInterval) throws -> Bool {
-        guard snapshot?.playbackObservation == nil, !privateCacheFallbackSuppressed(in: defaults) else {
+        guard snapshot?.playbackObservation == nil, snapshot?.directActivityPlayback == nil, !privateCacheFallbackSuppressed(in: defaults) else {
             throw DJConnectError.invalidResponse // DATA/legacy work cannot replace the owned status projection.
         }
         let encoder = JSONEncoder()
@@ -469,6 +629,24 @@ public struct DJConnectWidgetPushToken: Codable, Equatable, Sendable {
 
 /// Watch extension-local delivery candidate. It grants neither enrollment nor a
 /// background read; it cannot be loaded as an iPhone widget token.
+/// Separate backward-compatible cached presentation from canonical push placement.
+public struct DJConnectWatchWidgetPlacement: Equatable, Sendable {
+    private static let migrationKinds: Set<String> = [
+        "DJConnectNowPlayingComplication", "DJConnectQueueComplication",
+        "DJConnectPlaylistsComplication", "DJConnectTrackInsightComplication",
+        "DJConnectAskDJComplication",
+    ]
+    public let canonical: Bool
+    public let passive: Bool
+
+    /// Caller supplies accessoryRectangular configurations only.
+    public init(rectangularKinds: [String]) {
+        let kinds = Set(rectangularKinds)
+        canonical = kinds.contains(DJConnectWatchWidgetPushToken.widgetKind)
+        passive = canonical || !Self.migrationKinds.isDisjoint(with: kinds)
+    }
+}
+
 public struct DJConnectWatchWidgetPushToken: Codable, Equatable, Sendable {
     public static let storageKey = "DJConnectWatchWidgetPushToken.pending.v1"
     public static let extensionBundleID = "dev.djconnect.ios.watch.complications"
@@ -491,6 +669,34 @@ public struct DJConnectWatchWidgetPushToken: Codable, Equatable, Sendable {
               let value = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
         return Self(token: value.token, extensionBundleID: extensionBundleID,
                     widgetKinds: [widgetKind], at: value.observedAt, signedEnvironment: value.signedEnvironment)
+    }
+
+    /// Ignore stale or unattested entries without rewriting the extension-local store.
+    public static func load(from defaults: UserDefaults, matching environment: DJConnectPushEnvironment) -> Self? {
+        guard let value = load(from: defaults), value.signedEnvironment == environment else { return nil }
+        return value
+    }
+
+    /// Prefer a newly arrived matching callback. Do not relabel identical bytes
+    /// already seen via a stale or unsigned callback as a new framework token.
+    public static func registrationCandidate(from defaults: UserDefaults,
+        matching environment: DJConnectPushEnvironment, framework: Self?) -> (token: Self, fromCallback: Bool)? {
+        let callback = load(from: defaults)
+        if let callback, callback.signedEnvironment == environment { return (callback, true) }
+        guard let framework, framework.signedEnvironment == environment,
+              callback?.token != framework.token else { return nil }
+        return (framework, false)
+    }
+
+    /// The matching callback also fences any later async work. If it carried
+    /// the original candidate, its disappearance invalidates that candidate.
+    public func matchesCurrentCallback(in defaults: UserDefaults, fromCallback: Bool) -> Bool {
+        guard let signedEnvironment else { return false }
+        if let latest = Self.load(from: defaults) {
+            if latest.signedEnvironment == signedEnvironment { return latest.token == token }
+            if latest.token == token { return false }
+        }
+        return !fromCallback
     }
 }
 

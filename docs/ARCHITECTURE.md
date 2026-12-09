@@ -777,6 +777,34 @@ widget render. A v3 track Live Activity omits unrendered contribution text and
 retains the original outer lease, while each track/cover/progress deadline still
 applies. This does not extend a contribution's shorter publication lease.
 
+#### Live Activity About evidence and physical acceptance
+
+On iPhone and iPad, the Live Activity detail in About shows two independent,
+fixed diagnostic codes alongside the normal readiness line. A neutral-update
+choice can be local-only, deferred past an existing Session/presentation,
+awaiting a receipt, or have a current receipt for that exact Activity. This
+neutral ActivityKit channel can update a clock or end an Activity; it cannot
+carry title, cover, or progress. A retained rich-wake receipt records that an
+eligible warm app enrolled for that specific Activity. It does not assert that
+the original grant is still live or that a rich update was delivered. A rich
+enrollment without a receipt cannot identify a catalog failure on Apple alone:
+the paired exchange intentionally does not expose a server rejection detail.
+No setting is changed when About is read.
+
+Verify on a physical iPhone and iPad independently, paired to the test HA. With
+the app open, confirm the owned Activity has admitted current track, artwork,
+and progress. Lock/background without force-quitting and observe two distinct
+track transitions without bringing the app forward. Both must update the same
+Activity with the correct track, granted cover and coherent progress for that
+track (a track transition resets its own position). Compare with the backend's
+redacted dispatch/acceptance evidence for each
+transition; a changed clock, a generic active Activity, an app foreground
+refresh, or an APNs acceptance alone is not rich delivery. Observe the Lock
+Screen on both devices and Dynamic Island where hardware supports it. Then end
+the confirmed Session and verify terminal behavior separately. Mac and the
+Watch app are not native DJConnect Live Activity targets; their other passive
+surfaces are not substitutes for this test.
+
 Watch Smart Stack uses the separate `paired_watch_widget_v1` projection1 with
 the paired Watch identity and bearer through the existing typed companion
 broker. A foreground Watch configuration read must show a rectangular DJConnect
@@ -799,3 +827,45 @@ Rectangular Smart Stack displays no artist, album, progress or DJ prose.
 ## Music Canvas
 
 The [native Canvas consumer](MUSIC_CANVAS_V1.md) renders versioned Core-owned Profile preferences, target descriptors and observed delivery. The Apple client owns no cadence, device secrets, image generation or screen discovery. Existing Session menu, paired HTTP authority and bounded artwork decoding are reused.
+
+### Private existing Live Activity playback update (source qualification)
+
+The optional `private_existing_activity_playback_v1` target scope is separate
+from neutral status/terminal and warm host-read routes. Older or unchanged
+settings never select it. A paired owner must explicitly opt in to sharing
+only track title, artist and structured progress through Apple, including
+the Lock Screen. The setting is scoped to the current pair and defers until
+a new local session/activity. It never requests an Activity or installs a
+background route by itself.
+
+The registered existing Activity decodes only `djc_activity_playback/1`:
+`schema`, `presentation_id`, `presentation_generation`, `revision`,
+`source_observed_at_ms`, `source_expires_at_ms`, and `playback` containing
+exactly `item_id`, `title`, `artist`, `position_ms`, `duration_ms`,
+and `is_playing`. The two presentation values must match the same retained
+native target and its scoped, still-current signed registration. The
+extension stores no APNs frame in the WidgetKit cache and makes no network
+request. The source window is at most 120 seconds, and the renderer declines
+missing ownership, elapsed dates, stale ActivityKit state, unsupported schema,
+extra fields, or broader lock-screen policy. Only the original sampled clock
+advances playback; neither the renderer nor APNs re-roots it. Neutral and
+terminal projections retain their existing formats. The opted-in compatible
+Activity is not rewritten by the alternate host writer. The paired-Watch small
+mirror does not render these new playback fields.
+
+No DJ text, image, URL, credentials, new Activity, or command is authorized
+by this route. ActivityKit cannot fetch a cover in the extension and bounds
+its attributes plus dynamic state to 4 KB. This v1 format deliberately includes
+no cover reference. Existing local cache formats do not independently bind
+this wire's opaque track key to this private scope, so a safe icon replaces
+all art rather than reusing a previous track's cover. A separately qualified
+matching cache contract would be needed to change that. Turning the specific
+choice off clears the renderer permission and retires only that exact direct
+Activity/token, not playback or the owning DJ session. Rotating the general
+ON consent to a new signed epoch closes the previous direct registration
+without turning the original Live Activity preference off.
+
+Source/decoder qualification is not deployment or visible delivery. Actual
+installation ownership, protected Core/API activation, both parts of the
+authorization, APNs sandbox acceptance, and an observed title/progress
+transition on a suspended app must be verified separately.

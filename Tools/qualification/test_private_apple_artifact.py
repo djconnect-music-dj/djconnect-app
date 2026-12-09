@@ -304,3 +304,73 @@ class PrivateAppleArtifactTests(unittest.TestCase):
                         ])
             finally:
                 os.chdir(original)
+
+class Selective40589ArtifactTests(unittest.TestCase):
+    fixture = PrivateAppleArtifactTests.fixture
+
+    def selective(self, device):
+        from private_apple_artifact import SELECTIVE_40589_MANIFEST
+
+        data = self.fixture(device)
+        repo = "djconnect-music-dj/djconnect-app"
+        data.update(manifest_id=SELECTIVE_40589_MANIFEST, source_repository=repo)
+        targets = ["iphone", "ipad-mini", "macbook"]
+        matches = []
+        for i, target in enumerate(targets):
+            binding = dict(self.fixture(target)["manifest"]["artifact_bindings"][0])
+            if target == "iphone":
+                binding["paired_watch_validation"] = "disabled"
+            if target != device:
+                binding.update(github_release_asset_id=500+i, artifact_id=str(500+i))
+            matches.append(binding)
+        data["manifest"].update(
+            manifest_id=SELECTIVE_40589_MANIFEST,
+            repositories=[dict(repository=repo,source_sha=data["source_sha"],version="4.1.21",build_number="40589")],
+            artifact_bindings=matches,
+            deployment_constraints=dict(dispatch_now=[],signing_receipt_only=targets,
+                                        watch_action="none",macmini_action="none"),
+        )
+        return data
+
+    def test_selective_receipts_each_use_their_own_binding(self):
+        for device in ["iphone", "ipad-mini", "macbook"]:
+            with self.subTest(device=device):
+                data = self.selective(device)
+                self.assertEqual(verified_asset(**data, operation="signed_host_receipt_only"),456)
+                with self.assertRaises(ValueError):
+                    verified_asset(**self.selective(device))
+
+    def test_new_standalone_phone_requires_watch_preservation_before_deploy(self):
+        data = self.selective("iphone")
+        scope = data["manifest"]["deployment_constraints"]
+        scope.update(dispatch_now=["iphone"], signing_receipt_only=[])
+        with self.assertRaises(ValueError):
+            verified_asset(**data)
+        scope.update(standalone_iphone_watch_compatibility="VERIFIED_SAME_PAIRED_WATCH_PRESERVED",
+                     standalone_iphone_watch_evidence_sha256="b"*64)
+        self.assertEqual(verified_asset(**data),456)
+
+    def test_other_or_alias_targets_and_old_build_cannot_use_40589(self):
+        for mutation in ["mini", "watch", "ipad-alias", "duplicate", "old-build", "paired"]:
+            with self.subTest(mutation=mutation):
+                data = self.selective("macbook")
+                manifest = data["manifest"]
+                scope = manifest["deployment_constraints"]
+                scope.update(dispatch_now=["macbook"], signing_receipt_only=[])
+                if mutation == "mini":
+                    scope["dispatch_now"].append("macmini")
+                elif mutation == "watch":
+                    scope["watch_action"] = "install"
+                elif mutation == "ipad-alias":
+                    manifest["artifact_bindings"][1]["target_device"] = "ipad"
+                elif mutation == "duplicate":
+                    scope["dispatch_now"].append("macbook")
+                elif mutation == "old-build":
+                    manifest["repositories"][0]["build_number"] = "40588"
+                elif mutation == "paired":
+                    manifest["artifact_bindings"][0]["paired_watch_validation"] = "required"
+                with self.assertRaises(ValueError):
+                    verified_asset(**data)
+        data = self.selective("macbook")
+        data["manifest"]["deployment_constraints"].update(dispatch_now=["macbook"], signing_receipt_only=[])
+        self.assertEqual(verified_asset(**data),456)

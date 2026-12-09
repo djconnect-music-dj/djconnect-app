@@ -15,6 +15,7 @@
 		014F32729A21A749CA35D56B /* LaunchAvatar.png in Resources */ = {isa = PBXBuildFile; fileRef = 4140DB2CAE8F89EDA2F2EB1E /* LaunchAvatar.png */; };
 		01BAE3D32FE180BB369D540F /* SessionPlaybackObservationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EFD074C80F1268A2EF7C182 /* SessionPlaybackObservationView.swift */; };
 		02728ED16B38EB509A6F7EC4 /* DJConnectSessionForecast.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09C1794533D40F34FA9FB3E4 /* DJConnectSessionForecast.swift */; };
+		02C89A1AD9A025475821E306 /* WidgetReadCompletionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DE1A8819D87E2A0DA49C644 /* WidgetReadCompletionTests.swift */; };
 		0358B74BE44A17F99AB358A0 /* DJConnectWatchProxyRequests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB9CA48949CC3F1C66897A37 /* DJConnectWatchProxyRequests.swift */; };
 		038B1CBA5DB72E7CBE76E846 /* DJConnectPersonaReaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = E46A82EE92B8DEF4D63698AC /* DJConnectPersonaReaction.swift */; };
 		03BF78487C5FC4474DD5AA87 /* DJConnectGuestInvitation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5F13842086E21F1FACABC83 /* DJConnectGuestInvitation.swift */; };
@@ -1272,6 +1273,7 @@
 		8BF3FC42E010DBFBD6EACBDE /* DJConnectDisplayConsentSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJConnectDisplayConsentSession.swift; sourceTree = "<group>"; };
 		8C0689FB90D79D5E68CDD116 /* DJConnectLiveGuestModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJConnectLiveGuestModel.swift; sourceTree = "<group>"; };
 		8D087A44DEDC32B57C1F4A55 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		8DE1A8819D87E2A0DA49C644 /* WidgetReadCompletionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetReadCompletionTests.swift; sourceTree = "<group>"; };
 		8E22F43354EE27FC237C0C0C /* host-wake-core-proxy-reply-v5.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "host-wake-core-proxy-reply-v5.json"; sourceTree = "<group>"; };
 		8EFD074C80F1268A2EF7C182 /* SessionPlaybackObservationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionPlaybackObservationView.swift; sourceTree = "<group>"; };
 		8F0251944CAC3B0BAF17E08B /* DJConnectWatchRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJConnectWatchRootView.swift; sourceTree = "<group>"; };
@@ -1962,6 +1964,7 @@
 				FA957BFACA0180B09F8EB71E /* WatchSessionSpeechTests.swift */,
 				2A731C5D2092E1C72BF10DB0 /* WebSocketNativeConcurrencyTests.swift */,
 				705289CE02E05A0DA8DD9D59 /* WidgetFirstKeyOperationTests.swift */,
+				8DE1A8819D87E2A0DA49C644 /* WidgetReadCompletionTests.swift */,
 			);
 			path = DJConnectCoreTests;
 			sourceTree = "<group>";
@@ -2830,6 +2833,7 @@
 				E9D87CC9B77A30F8A683E5F9 /* WatchSessionSpeechTests.swift in Sources */,
 				48C22A02D09295F3C4E63567 /* WebSocketNativeConcurrencyTests.swift in Sources */,
 				BABDD9315A068D4DA39C8041 /* WidgetFirstKeyOperationTests.swift in Sources */,
+				02C89A1AD9A025475821E306 /* WidgetReadCompletionTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -3890,7 +3894,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 40588;
+				CURRENT_PROJECT_VERSION = 40589;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = "";
 				DJCONNECT_APNS_SIGNING_ENVIRONMENT = development;
@@ -3912,7 +3916,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 4.1.20;
+				MARKETING_VERSION = 4.1.21;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -4041,7 +4045,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 40588;
+				CURRENT_PROJECT_VERSION = 40589;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = "";
 				DJCONNECT_APNS_SIGNING_ENVIRONMENT = development;
@@ -4057,7 +4061,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 4.1.20;
+				MARKETING_VERSION = 4.1.21;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

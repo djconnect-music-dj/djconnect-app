@@ -100,6 +100,10 @@ jobs:
               test "$CANDIDATE_SHA" = 467977331240b9002848d53b0dae17621bf5e498
               manifest_file=PLATFORM_4_1_APPLE_40584_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.16 ;;
+            release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook)
+              test "$GITHUB_REF" = refs/heads/main
+              manifest_file=PLATFORM_4_1_APPLE_40589_IPHONE_IPAD_MINI_MACBOOK_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.21 ;;
             release-apple-internal-4.1.19-40587-push-devices)
               test "$GITHUB_REF" = refs/heads/main
               export DJC_APPLE_RELAY_OPERATION="$OPERATION"
@@ -143,10 +147,37 @@ jobs:
           esac
           test "$(jq -r '.approval.state' "$manifest")" = APPROVED
           test "$(jq -r '.manifest_id' "$manifest")" = "$MANIFEST_ID"
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
+            jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg target "iphone" --arg op "$OPERATION" '
+              def bounded($allowed): type == "array" and length == (unique | length) and all(.[]; . as $d | $allowed | index($d) != null);
+              ["iphone","ipad-mini","macbook"] as $allowed |
+              .release_profile == "INTERNAL_RELEASE" and
+              (.deployment_constraints as $c |
+                ($c.dispatch_now | bounded($allowed)) and ($c.signing_receipt_only | bounded($allowed)) and
+                $c.watch_action == "none" and $c.macmini_action == "none" and
+                (if $op == "deploy" then ($c.dispatch_now | index($target) != null)
+                  elif $op == "signed_host_receipt_only" then ($c.signing_receipt_only | index($target) != null)
+                  else false end) and
+                (if $target == "iphone" and $op == "deploy" then
+                  $c.standalone_iphone_watch_compatibility == "VERIFIED_SAME_PAIRED_WATCH_PRESERVED"
+                  and ($c.standalone_iphone_watch_evidence_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+                else true end)) and
+              ([.repositories[] | select(.repository == $repo and .source_sha == $sha and .version == "4.1.21"
+                and (.build_number | tostring) == "40589")] | length == 1) and
+              (.artifact_bindings | length == 3 and ([.[].target_device] | sort) == ($allowed | sort)
+                and all(.[]; .target == "apple_private_device" and .signing == "local_developer_provisioning_required"
+                  and (if .target_device == "ipad-mini" then has("paired_watch_validation") | not
+                       else .paired_watch_validation == "disabled" end)))
+            ' "$manifest" >/dev/null
+          fi
           test "$(jq -r '.release_profile' "$manifest")" = "$RELEASE_PROFILE"
           jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg version "$manifest_version" '.repositories[] | select(.repository == $repo and .source_sha == $sha and .version == $version)' "$manifest" >/dev/null
           if [[ "$MANIFEST_ID" != release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install ]]; then
-            /usr/bin/python3 Tools/release/private_apple_artifact.py "$manifest" iphone
+            if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
+              DJC_APPLE_RELAY_OPERATION="$OPERATION" /usr/bin/python3 Tools/release/private_apple_artifact.py "$manifest" iphone
+            else
+              /usr/bin/python3 Tools/release/private_apple_artifact.py "$manifest" iphone
+            fi
           fi
       - name: Validate artifact credential selection
         if: inputs.manifest_id != 'release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install'
@@ -176,7 +207,7 @@ jobs:
           esac
           xcrun devicectl list devices --json-output devices.json >/dev/null
           jq -e --arg udid "$IPHONE_UDID" '[.result.devices[] | select(.hardwareProperties.udid == $udid and .hardwareProperties.deviceType == "iPhone" and .hardwareProperties.reality == "physical" and .deviceProperties.developerModeStatus == "enabled")] | length == 1' devices.json >/dev/null
-          if [[ "$MANIFEST_ID" != release-apple-internal-4.1.0-40546-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40555-iphone-ipads && "$MANIFEST_ID" != release-apple-internal-4.1.0-40558-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40559-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40560-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40566-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.2-40570-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.4-40572-iphone-only ]]; then
+          if [[ "$MANIFEST_ID" != release-apple-internal-4.1.0-40546-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40555-iphone-ipads && "$MANIFEST_ID" != release-apple-internal-4.1.0-40558-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40559-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40560-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.0-40566-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.2-40570-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.4-40572-iphone-only && "$MANIFEST_ID" != release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
             test -n "$WATCH_UDID"
             jq -e --arg udid "$WATCH_UDID" '[.result.devices[] | select(.hardwareProperties.udid == $udid and .hardwareProperties.deviceType == "appleWatch" and .hardwareProperties.reality == "physical" and .deviceProperties.developerModeStatus == "enabled")] | length == 1' devices.json >/dev/null
           fi
@@ -209,7 +240,7 @@ jobs:
               echo "signed_host_receipt=$receipt" >> "$GITHUB_OUTPUT"
             else
               echo 'No independently qualified signed-host receipt for this install.'
-              test "$OPERATION" = deploy
+              test "$MANIFEST_ID" != release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook && test "$OPERATION" = deploy
             fi
           }
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_bundle/Info.plist")" = dev.djconnect.ios
@@ -237,7 +268,7 @@ jobs:
             echo "paired_watch_seal=$seal" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads || "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40559-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40560-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40566-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.2-40570-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.4-40572-iphone-only ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.0-40546-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads || "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40559-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40560-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.0-40566-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.2-40570-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.4-40572-iphone-only || "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
             expected_build=40546
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40555-iphone-ipads ]; then expected_build=40555; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40558-iphone-only ]; then expected_build=40558; fi
@@ -246,6 +277,7 @@ jobs:
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40566-iphone-only ]; then expected_build=40566; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.2-40570-iphone-only ]; then expected_build=40570; fi
             if [ "$MANIFEST_ID" = release-apple-internal-4.1.4-40572-iphone-only ]; then expected_build=40572; fi
+            if [ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]; then expected_build=40589; fi
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Info.plist")" = "$expected_build"
             Tools/release/resign_internal_ios_bundle.sh "$app_bundle" "$SIGNING_IDENTITY" "$IPHONE_UDID"
             test ! -e "$app_bundle/Watch"
@@ -339,7 +371,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os
-          standalone = os.environ["MANIFEST_ID"] in {"release-apple-internal-4.1.0-40546-iphone-only", "release-apple-internal-4.1.0-40555-iphone-ipads", "release-apple-internal-4.1.0-40558-iphone-only", "release-apple-internal-4.1.0-40559-iphone-only", "release-apple-internal-4.1.0-40560-iphone-only", "release-apple-internal-4.1.0-40566-iphone-only", "release-apple-internal-4.1.2-40570-iphone-only", "release-apple-internal-4.1.4-40572-iphone-only"}
+          standalone = os.environ["MANIFEST_ID"] in {"release-apple-internal-4.1.0-40546-iphone-only", "release-apple-internal-4.1.0-40555-iphone-ipads", "release-apple-internal-4.1.0-40558-iphone-only", "release-apple-internal-4.1.0-40559-iphone-only", "release-apple-internal-4.1.0-40560-iphone-only", "release-apple-internal-4.1.0-40566-iphone-only", "release-apple-internal-4.1.2-40570-iphone-only", "release-apple-internal-4.1.4-40572-iphone-only", "release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook"}
           evidence = {"kind":"apple_private_iphone_deployment","candidate_sha":os.environ["CANDIDATE_SHA"],"manifest_id":os.environ["MANIFEST_ID"],"artifact_id":os.environ["ARTIFACT_ID"],"artifact_sha256":os.environ["ARTIFACT_SHA256"],"target":"apple_private_device","target_device":"iphone","paired_watch_validation":"disabled" if standalone else "required","paired_watch_installation":"skipped" if standalone else "completed","deployment_result":"DEPLOYED_PENDING_SMOKE"}
           if os.environ["MANIFEST_ID"] == "release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install":
               evidence.update(protected_watch_seal_sha256=os.environ["PAIRED_WATCH_SEAL_SHA256"],

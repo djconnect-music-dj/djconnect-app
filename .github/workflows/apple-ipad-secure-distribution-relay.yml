@@ -208,6 +208,11 @@ jobs:
               test "$CANDIDATE_SHA" = ac7b58b4e6d362aacf16477756ba394fa805f240
               manifest_file=PLATFORM_4_1_APPLE_40586_IPAD_MINI_RENEWAL_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.18 ;;
+            release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook)
+              test "$GITHUB_REF" = refs/heads/main
+              test "$TARGET_DEVICE" = ipad-mini
+              manifest_file=PLATFORM_4_1_APPLE_40589_IPHONE_IPAD_MINI_MACBOOK_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.21 ;;
             release-apple-internal-4.1.19-40587-push-devices)
               test "$GITHUB_REF" = refs/heads/main
               [[ "$TARGET_DEVICE" = ipad || "$TARGET_DEVICE" = ipad-mini ]]
@@ -223,6 +228,29 @@ jobs:
           esac
           test "$(jq -r '.approval.state' "$manifest")" = APPROVED
           test "$(jq -r '.manifest_id' "$manifest")" = "$MANIFEST_ID"
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
+            jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg target "ipad-mini" --arg op "$DJC_APPLE_RELAY_OPERATION" '
+              def bounded($allowed): type == "array" and length == (unique | length) and all(.[]; . as $d | $allowed | index($d) != null);
+              ["iphone","ipad-mini","macbook"] as $allowed |
+              .release_profile == "INTERNAL_RELEASE" and
+              (.deployment_constraints as $c |
+                ($c.dispatch_now | bounded($allowed)) and ($c.signing_receipt_only | bounded($allowed)) and
+                $c.watch_action == "none" and $c.macmini_action == "none" and
+                (if $op == "deploy" then ($c.dispatch_now | index($target) != null)
+                  elif $op == "signed_host_receipt_only" then ($c.signing_receipt_only | index($target) != null)
+                  else false end) and
+                (if $target == "iphone" and $op == "deploy" then
+                  $c.standalone_iphone_watch_compatibility == "VERIFIED_SAME_PAIRED_WATCH_PRESERVED"
+                  and ($c.standalone_iphone_watch_evidence_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+                else true end)) and
+              ([.repositories[] | select(.repository == $repo and .source_sha == $sha and .version == "4.1.21"
+                and (.build_number | tostring) == "40589")] | length == 1) and
+              (.artifact_bindings | length == 3 and ([.[].target_device] | sort) == ($allowed | sort)
+                and all(.[]; .target == "apple_private_device" and .signing == "local_developer_provisioning_required"
+                  and (if .target_device == "ipad-mini" then has("paired_watch_validation") | not
+                       else .paired_watch_validation == "disabled" end)))
+            ' "$manifest" >/dev/null
+          fi
           test "$(jq -r '.release_profile' "$manifest")" = "$RELEASE_PROFILE"
           release_identity="$(jq -r --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg version "$manifest_version" '.repositories[] | select(.repository == $repo and .source_sha == $sha and .version == $version) | [.version, .build_number] | @tsv' "$manifest")"
           [[ "$release_identity" != *$'\n'* ]]
@@ -247,6 +275,7 @@ jobs:
             release-apple-internal-4.1.16-40584-push-devices) test "$release_build" = 40584 ;;
             release-apple-internal-4.1.17-40585-ipad-mini-moments) test "$release_build" = 40585 ;;
             release-apple-internal-4.1.18-40586-ipad-mini-renewal) test "$release_build" = 40586 ;;
+            release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook) test "$release_build" = 40589 ;;
             release-apple-internal-4.1.19-40587-push-devices) test "$release_build" = 40587 ;;
             release-apple-internal-4.1.7-40575-ipad-mini) test "$release_build" = 40575 ;;
             release-apple-internal-4.1.9-40577-ipad-mini-mac-mini) test "$release_build" = 40577 ;;
@@ -313,7 +342,7 @@ jobs:
             if /usr/bin/python3 Tools/release/signed_iphone_host_receipt.py "$app_bundle" "$receipt" --target-device ipad-mini; then
               printf 'signed_host_receipt=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
             else
-              test "$DJC_APPLE_RELAY_OPERATION" = deploy
+              test "$MANIFEST_ID" != release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook && test "$DJC_APPLE_RELAY_OPERATION" = deploy
             fi
           fi
           if [[ "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only ]]; then exit 0; fi

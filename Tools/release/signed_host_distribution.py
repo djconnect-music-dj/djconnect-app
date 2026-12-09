@@ -43,6 +43,9 @@ def build_receipt(metadata, info, entitlements, artifact_sha256, executable_sha2
     activity_scope_key = "DJConnectOrdinaryActivityKitUpdateScope"
     activity_scope = info.get(activity_scope_key)
     require(activity_scope_key not in info or activity_scope == "neutral_existing_activity_v1")
+    playback_scope_key = "DJConnectOrdinaryActivityPlaybackUpdateScope"
+    playback_scope = info.get(playback_scope_key)
+    require(playback_scope_key not in info or playback_scope == "private_existing_activity_playback_v1")
 
     build = info.get("CFBundleVersion")
     require(valid(r"[1-9][0-9]{0,15}", build))
@@ -93,6 +96,8 @@ def build_receipt(metadata, info, entitlements, artifact_sha256, executable_sha2
     )
     if activity_scope is not None:
         payload["activitykit_update_scope"] = activity_scope
+    if playback_scope is not None:
+        payload["activitykit_playback_update_scope"] = playback_scope
     return {
         "payload": payload,
         "signed_environment_receipt_sha256": hashlib.sha256(

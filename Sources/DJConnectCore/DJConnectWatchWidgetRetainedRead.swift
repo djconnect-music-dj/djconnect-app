@@ -57,9 +57,13 @@ import Security
     /// shared device-only Keychain item. App, simulator and unavailable Keychain cannot dispatch.
     public static func read() async -> Result {
         #if os(watchOS) && !targetEnvironment(simulator)
-        guard let environment = signingEnvironment(bundleID: DJConnectWatchWidgetPushToken.extensionBundleID),
-              (try? load()) != nil else { return .unavailable }
+        guard let environment = signingEnvironment(bundleID: DJConnectWatchWidgetPushToken.extensionBundleID) else {
+            return .unavailable
+        }
         do {
+            // Only definitive absence permits the bounded local timeline.
+            // A Keychain error must not be mistaken for an absent grant.
+            guard try load() != nil else { return .unavailable }
             guard let snapshot = try await read(environment: environment, load: load, transport: {
                 try DJConnectSurfaceBackgroundHTTP(baseURL: $0)
             }) else { return .unconfirmed }

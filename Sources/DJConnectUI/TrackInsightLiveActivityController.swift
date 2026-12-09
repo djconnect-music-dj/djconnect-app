@@ -42,6 +42,12 @@ enum DJConnectSessionSurfaceActivityController {
             let snapshot = activity.content.state
             return isCurrent && snapshot.rich?.directFrameID != nil && snapshot.isCurrent(at: Date())
         }
+        func hasNewerNeutralStatus(than priorObservation: Date, at now: Date) -> Bool {
+            guard isCurrent, activity.activityState == .active else { return false }
+            let content = activity.content
+            guard let staleDate = content.staleDate, now < staleDate else { return false }
+            return content.state.hasNewerNeutralActivityStatus(than: priorObservation, at: now, systemStale: false)
+        }
         func update(_ content: ActivityContent<DJConnectSessionSurfaceSnapshot>,
                     publication: SessionSurfaceNativeCustody.Ticket) async {
             guard isCurrent, publication.canPublish() else { return }
@@ -63,6 +69,17 @@ enum DJConnectSessionSurfaceActivityController {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
         let matching = nativeTargets.values.filter { $0.presentationID == presentationID && $0.isCurrent }
         return matching.count == 1 ? matching[0] : nil
+    }
+
+    static func endForPrivatePlaybackWithdrawal(presentationID: String, activityID: String?) async {
+        let matches = Activity<DJConnectSessionLiveActivityAttributes>.activities.filter {
+            $0.attributes.presentationID == presentationID && (activityID == nil || $0.id == activityID)
+        }
+        guard matches.count == 1, let activity = matches.first else { return }
+        DJConnectSessionSurfacePresentation.applicationEnded(presentationID, wasDismissed: false,
+            activityID: activity.id, in: .standard)
+        withdrawPush(activity)
+        await activity.end(nil, dismissalPolicy: .immediate)
     }
 
     /// Negative cleanup only. No cold SDK object becomes a positive target.

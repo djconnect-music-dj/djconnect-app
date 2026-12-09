@@ -1752,6 +1752,8 @@
 "ui.surface.push.widget.detail" = "Halte deine Sitzung aktuell, sobald du das DJConnect-Widget hinzufügst.";
 "ui.surface.push.activity" = "Live-Aktivität";
 "ui.surface.push.activity.detail" = "Zeige deine Sitzung auf dem Sperrbildschirm und in der Dynamic Island an. Hält eine bestehende Live-Aktivität auf unterstützten Geräten aktuell.";
+"ui.surface.push.activity_private_playback" = "Titel und Fortschritt ohne Öffnen der App";
+"ui.surface.push.activity_private_playback.detail" = "Titel, Interpret und Fortschritt über Apple an die nächste Live-Aktivität senden, auch auf dem Sperrbildschirm. Ohne DJ-Text oder Cover.";
 
 "ui.vibecast.destinations.choose_screen" = "Wähle deinen Bildschirm";
 "ui.vibecast.destinations.description" = "Mit VibeCast zeigst du deine DJ-Session auf einem Fernseher oder einem anderen Bildschirm.";
@@ -1785,6 +1787,7 @@
 "ui.ask_moments.cancel" = "Abbrechen";
 "ui.ask_moments.loading_inventory" = "Verfügbare Moments werden geladen…";
 "ui.ask_moments.unavailable" = "Moments sind hier noch nicht verfügbar.";
+"ui.moments.notification_unavailable" = "Diese Moments-Mitteilung ist nicht mehr verfügbar.";
 "ui.ask_moments.subject" = "Thema";
 "ui.ask_moments.choose" = "Wähle einen anderen Moment";
 "ui.ask_moments.no_result" = "Ich konnte keinen gut belegten Moment zu diesem Thema finden.";

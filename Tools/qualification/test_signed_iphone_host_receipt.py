@@ -81,6 +81,24 @@ class SignedHostDistributionTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises((ValueError, RuntimeError)):
                 self.build(info={**self.info, key: invalid})
 
+    def test_private_activity_capability_has_its_own_exact_signed_key(self):
+        old = "DJConnectOrdinaryActivityKitUpdateScope"
+        new = "DJConnectOrdinaryActivityPlaybackUpdateScope"
+        neutral = "neutral_existing_activity_v1"
+        private = "private_existing_activity_playback_v1"
+        legacy = self.build(info={**self.info, old: neutral})
+        self.assertNotIn("activitykit_playback_update_scope", legacy["payload"])
+        separately_scoped = self.build(info={**self.info, old: neutral, new: private})
+        self.assertEqual(separately_scoped["payload"]["activitykit_update_scope"], neutral)
+        self.assertEqual(separately_scoped["payload"]["activitykit_playback_update_scope"], private)
+        self.assertNotEqual(separately_scoped["signed_environment_receipt_sha256"],
+                            legacy["signed_environment_receipt_sha256"])
+        injected = self.build(metadata={**self.metadata, "activitykit_playback_update_scope": private})
+        self.assertNotIn("activitykit_playback_update_scope", injected["payload"])
+        for invalid in (neutral, private.upper(), None, True, [], {"scope": private}):
+            with self.subTest(invalid=invalid), self.assertRaises((ValueError, RuntimeError)):
+                self.build(info={**self.info, new: invalid})
+
     def test_mac_alert_receipt_binds_host_rights_artifact_and_protected_run(self):
         evidence = {
             "schema_version": 1,

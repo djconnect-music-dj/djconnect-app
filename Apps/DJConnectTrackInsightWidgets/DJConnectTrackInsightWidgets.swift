@@ -307,7 +307,7 @@ struct DJConnectSessionWidget: Widget {
 struct DJConnectSessionActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DJConnectSessionLiveActivityAttributes.self) { context in
-            SessionActivityPresentation(snapshot: context.state, stale: context.isStale)
+            SessionActivityPresentation(snapshot: context.state, stale: context.isStale, presentationID: context.attributes.presentationID)
                 .activityBackgroundTint(activityTheme(context.state, stale: context.isStale).darkTint)
                 .activitySystemActionForegroundColor(.white)
                 .widgetURL(sessionURL)
@@ -328,10 +328,10 @@ struct DJConnectSessionActivityWidget: Widget {
                             NeutralActivityFreshnessView(updated: updated)
                         } else {
                             PassiveActivityBody(snapshot: context.state, stale: context.isStale,
-                                                showsSpotifyCredit: false, showsHeader: false)
+                                                presentationID: context.attributes.presentationID, showsSpotifyCredit: false, showsHeader: false)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        if !privateSurfaceFieldsSuppressed, context.state.playbackObservation == nil, updated == nil,
+                        if !privateSurfaceFieldsSuppressed, context.state.playbackObservation == nil, context.state.directActivityPlayback == nil, updated == nil,
                            !context.isStale, context.state.isCurrent(at: Date()) {
                             Button(intent: DJConnectSessionNextTrackIntent(presentationID: context.attributes.presentationID)) {
                                 Image(systemName: "forward.end.fill")
@@ -352,6 +352,10 @@ struct DJConnectSessionActivityWidget: Widget {
                 if context.state.neutralActivityFreshness(at: Date(), systemStale: context.isStale) != nil {
                     Image(systemName: "clock").foregroundStyle(.white)
                         .accessibilityLabel(text("ui.surface.push.activity_status_updated"))
+                } else if let (_, playback) = permittedDirectActivityPlayback(context.state,
+                    presentationID: context.attributes.presentationID, stale: context.isStale, at: Date()) {
+                    Image(systemName: playback.isPlaying ? "play.fill" : "pause.fill")
+                        .foregroundStyle(.white).privacySensitive()
                 } else {
                     Image(systemName: context.state.playbackObservation?.playbackState.symbolName ??
                           (context.isStale ? "arrow.up.forward" : "music.note")).foregroundStyle(.white)
@@ -430,9 +434,56 @@ private struct NeutralActivityFreshnessView: View {
     }
 }
 
+private struct DirectActivityPlaybackView: View {
+    let frame: DJConnectDirectActivityPlayback
+    let playback: DJConnectDirectActivityPlayback.Playback
+    let now: Date
+    var body: some View {
+        HStack(spacing: 10) {
+            // No trusted matching artwork descriptor is delivered by this v1
+            // lane. Never reuse the previous track's cover or fetch a new one.
+            SessionSurfaceAvatar(theme: .brand, side: 40).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(playback.title).font(.headline).lineLimit(2)
+                Text(playback.artist).font(.caption).lineLimit(1).foregroundStyle(.white.opacity(0.7))
+                if let timer = frame.trackTimer, timer.upperBound > now {
+                    ProgressView(timerInterval: timer, countsDown: false).labelsHidden().tint(.white)
+                    HStack {
+                        Text(.currentDate, format: .timer(countingUpIn: timer.lowerBound..<timer.upperBound, showsHours: false))
+                        Text("/ " + elapsed(playback.durationMS))
+                    }.font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
+                } else {
+                    let position = playback.isPlaying ? playback.durationMS : playback.positionMS
+                    ProgressView(value: Double(position) / Double(playback.durationMS)).labelsHidden().tint(.white)
+                    Text(elapsed(position) + " / " + elapsed(playback.durationMS))
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .foregroundStyle(.white)
+        .privacySensitive()
+    }
+    private func elapsed(_ milliseconds: Int64) -> String {
+        let seconds = milliseconds / 1000
+        return "\(seconds / 60):" + String(format: "%02lld", seconds % 60)
+    }
+}
+
+private func permittedDirectActivityPlayback(_ snapshot: DJConnectSessionSurfaceSnapshot,
+    presentationID: String, stale: Bool, at now: Date)
+    -> (DJConnectDirectActivityPlayback, DJConnectDirectActivityPlayback.Playback)? {
+    guard !privateSurfaceFieldsSuppressed, let frame = snapshot.directActivityPlayback,
+          let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
+          let posted = frame.render(for: presentationID,
+              permission: DJConnectDirectActivityPlaybackPermission.load(from: shared, at: now),
+              at: now, systemStale: stale) else { return nil }
+    return (frame, posted)
+}
+
 private struct SessionActivityPresentation: View {
     let snapshot: DJConnectSessionSurfaceSnapshot
     let stale: Bool
+    let presentationID: String
     @Environment(\.activityFamily) private var family
     var body: some View {
         let now = Date()
@@ -442,7 +493,9 @@ private struct SessionActivityPresentation: View {
             if let updated = snapshot.neutralActivityFreshness(at: now, systemStale: stale) {
                 NeutralActivityFreshnessView(updated: updated)
             } else if family == .small {
-                if let observation = snapshot.playbackObservation {
+                if snapshot.directActivityPlayback != nil {
+                    DJConnectSessionSurfaceView(isActive: false, compact: true, theme: .brand)
+                } else if let observation = snapshot.playbackObservation {
                     DJConnectSessionWatchObservationView(observation: observation)
                 } else if let playback {
                     HStack(spacing: 8) {
@@ -474,7 +527,7 @@ private struct SessionActivityPresentation: View {
                     .foregroundStyle(.white)
                 }
             } else {
-                PassiveActivityBody(snapshot: snapshot, stale: stale)
+                PassiveActivityBody(snapshot: snapshot, stale: stale, presentationID: presentationID)
             }
         }
         .padding(12)
@@ -909,11 +962,19 @@ private func decodeSurfaceCover(_ data: Data, side: CGFloat) -> CGImage? {
 private struct PassiveActivityBody: View {
     let snapshot: DJConnectSessionSurfaceSnapshot
     let stale: Bool
+    let presentationID: String
     var showsSpotifyCredit = true
     var showsHeader = true
     var body: some View {
         let now = Date()
-        if let observation = snapshot.playbackObservation {
+        if snapshot.directActivityPlayback != nil {
+            if let (frame, playback) = permittedDirectActivityPlayback(snapshot, presentationID: presentationID,
+                                                                      stale: stale, at: now) {
+                DirectActivityPlaybackView(frame: frame, playback: playback, now: now)
+            } else {
+                DJConnectSessionSurfaceView(isActive: false, compact: !showsHeader, theme: .brand)
+            }
+        } else if let observation = snapshot.playbackObservation {
             DJConnectSessionPlaybackObservationView(observation: observation, compact: !showsHeader, showsHeader: showsHeader)
         } else if privateSurfaceFieldsSuppressed {
             DJConnectSessionSurfaceView(isActive: false, compact: !showsHeader, theme: .brand)

@@ -304,9 +304,14 @@ final class DJConnectIOSAppDelegate: NSObject, UIApplicationDelegate, @preconcur
     func handleSceneNotification(_ response: UNNotificationResponse) {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         let payload = response.notification.request.content.userInfo
-        guard let moment = try? DJConnectWatchMomentOpenIntent(notification: payload) else { return }
-        if let model { model.queueMomentOpen(moment) }
-        else { pendingPush.enqueue(payload, openedFromTap: true) }
+        guard payload["event_type"] as? String == "dj_moment_published" else { return }
+        if let model {
+            Task { @MainActor in
+                _ = await model.handleRemoteNotificationPayload(payload, openedFromTap: true)
+            }
+        } else {
+            pendingPush.enqueue(payload, openedFromTap: true)
+        }
     }
 
     @discardableResult
