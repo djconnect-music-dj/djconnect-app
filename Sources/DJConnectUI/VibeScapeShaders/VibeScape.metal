@@ -34,12 +34,8 @@ static float screenImpulse(float2 point,float4 touch) {
     return -0.075*touch.w*exp(-r*r/0.045)*smoothstep(0.0,onset,touch.z)*exp(-touch.z*1.8)*(1-smoothstep(2.0,2.6,touch.z));
 }
 static float combinedImpulse(float2 p,constant Uniforms &g) {
-    float strongest=max(max(g.touch0.w,g.touch1.w),max(g.touch2.w,g.touch3.w));
-    // Touch strength is a frame uniform. Bypass the repeated zero impulse
-    // inside Home ray marching when no admitted contact reaches the shader.
-    if(strongest<0.5)return 0;
     float v=screenImpulse(p,g.touch0)+screenImpulse(p,g.touch1)+screenImpulse(p,g.touch2)+screenImpulse(p,g.touch3);
-    float limit=0.10*max(1.0,strongest);
+    float limit=0.10*max(1.0,max(max(g.touch0.w,g.touch1.w),max(g.touch2.w,g.touch3.w)));
     return limit*tanh(v/limit);
 }
 static float3 primary(constant SceneUniforms &u) { return pow(u.paletteMotion.xyz,float3(2.2)); }
