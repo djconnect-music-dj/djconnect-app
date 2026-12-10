@@ -59,6 +59,29 @@ class ApplePackageScratchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid local runner account"):
                 package.owner_directory_name()
 
+    def test_macmini_accepts_only_bootstrapped_work_alias(self):
+        mini_runner = self.temp / "actions-runners" / package.MINI
+        mini_runner.mkdir(parents=True)
+        managed = self.temp / ".djconnect-runner-workspaces" / package.MINI / "_work"
+        (managed / "_temp").mkdir(parents=True)
+        alias = mini_runner / "_work"
+        alias.symlink_to(managed)
+        with patch.object(package.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.temp))):
+            self.assertEqual(package.resolve_runner_temp(package.MINI, alias / "_temp"), managed / "_temp")
+            with self.assertRaisesRegex(ValueError, "not a real absolute directory"):
+                package.resolve_runner_temp(package.MACBOOK, alias / "_temp")
+            other_alias = mini_runner / "other"
+            other_alias.symlink_to(managed)
+            with self.assertRaisesRegex(ValueError, "not a real absolute directory"):
+                package.resolve_runner_temp(package.MINI, other_alias / "_temp")
+            alias.unlink()
+            unwanted = self.temp / "foreign-work"
+            (unwanted / "_temp").mkdir(parents=True)
+            alias.symlink_to(unwanted)
+            with self.assertRaisesRegex(ValueError, "not a real absolute directory"):
+                package.resolve_runner_temp(package.MINI, alias / "_temp")
+
+
     def test_no_build_on_symlink_or_group_writable_root_or_low_disk(self):
         self.shared.symlink_to(self.runner_temporary)
         with self.assertRaisesRegex(ValueError, "not a real absolute directory"):

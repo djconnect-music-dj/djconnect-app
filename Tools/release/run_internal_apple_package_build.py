@@ -36,10 +36,32 @@ def owner_directory_name():
     return name
 
 
+def resolve_runner_temp(runner, runner_temp):
+    if not runner_temp.is_absolute():
+        raise ValueError("Package scratch path is not a real absolute directory")
+    physical = runner_temp.resolve(strict=True)
+    if physical == runner_temp:
+        return physical
+    # The Mac mini host bootstrap deliberately relocates the runner's _work
+    # directory. Recognize only that exact owner-controlled symlink and target.
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    runner_home = home / "actions-runners" / MINI
+    workspace = home / ".djconnect-runner-workspaces" / MINI / "_work"
+    link = runner_home / "_work"
+    if (runner != MINI or runner_temp != link / "_temp" or physical != workspace / "_temp"):
+        raise ValueError("Package scratch path is not a real absolute directory")
+    directory(runner_home, owner_only=True)
+    directory(workspace, owner_only=True)
+    metadata = link.lstat()
+    if not stat.S_ISLNK(metadata.st_mode) or metadata.st_uid != os.getuid() or link.resolve(strict=True) != workspace:
+        raise ValueError("Unexpected Mac mini runner workspace relocation")
+    return physical
+
+
 def choose_root(runner, runner_temp, shared=SHARED):
     if runner not in {MINI, MACBOOK}:
         raise ValueError("This runner is not approved for Apple package scratch")
-    internal = directory(runner_temp, owner_only=True)
+    internal = directory(resolve_runner_temp(runner, runner_temp), owner_only=True)
     if runner == MINI or shared.exists() or shared.is_symlink():
         if not shared.exists() and not shared.is_symlink():
             raise ValueError("Shared Data is required on the Mac mini; refusing internal build fallback")
