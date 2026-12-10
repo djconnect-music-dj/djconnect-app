@@ -466,7 +466,7 @@ struct SessionTimelineScreen: View {
     }
     @State private var floatingComposerHeight: CGFloat = 96
     @State private var oldestEntriesVisible = false
-    @State private var artworkVisibleIDs: Set<String> = []
+    @State private var artworkVisibilityReset = UUID()
     @State private var pagingTask: Task<Void, Never>?
     @State private var visibleEntry: String?
     @State private var scrollAnchor: UnitPoint = .top
@@ -820,29 +820,16 @@ struct SessionTimelineScreen: View {
                         }
                         .frame(maxWidth: alignsArchive ? contentLimit : .infinity)
                     }
-                    .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visibleIDs in
-                        let visible = Set(visibleIDs)
-                        if artworkVisibleIDs != visible {
-                            artworkVisibleIDs = visible
-                        }
-                        let headerVisible = visible.contains("current")
-                        if currentHeaderVisible != headerVisible { currentHeaderVisible = headerVisible }
-                        let oldestVisible = visible.contains("tail") || timeline.entries.first.map { visible.contains($0.id) } == true
-                        if oldestEntriesVisible != oldestVisible { oldestEntriesVisible = oldestVisible }
-                        if oldestVisible { loadEarlierIfNeeded() }
-                    }
-                    .task(id: artworkVisibleIDs) { [visible = artworkVisibleIDs] in
-                        // Coalesce successive row changes during a swipe.
-                        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                        guard !Task.isCancelled else { return }
-                        history.prefetchArtwork(sessionID: sessionID, visibleIDs: visible)
-                    }
-                    .onChange(of: history.artworkAvailable) { _, _ in
-                        history.prefetchArtwork(sessionID: sessionID, visibleIDs: artworkVisibleIDs)
-                    }
-                    .onChange(of: clock.date) { _, _ in
-                        history.prefetchArtwork(sessionID: sessionID, visibleIDs: artworkVisibleIDs)
-                    }
+                    .modifier(SessionFlowArtworkVisibility(
+                        reset: artworkVisibilityReset, artworkAvailable: history.artworkAvailable,
+                        presentationDate: clock.date, oldestEntryID: timeline.entries.first?.id,
+                        reportEdges: { headerVisible, oldestVisible in
+                            if currentHeaderVisible != headerVisible { currentHeaderVisible = headerVisible }
+                            if oldestEntriesVisible != oldestVisible { oldestEntriesVisible = oldestVisible }
+                            if oldestVisible { loadEarlierIfNeeded() }
+                        },
+                        prefetch: { history.prefetchArtwork(sessionID: sessionID, visibleIDs: $0) }
+                    ))
                     .onScrollPhaseChange { _, phase in
                         if phase == .tracking || phase == .interacting {
                             submittedQuestion = nil
@@ -1543,7 +1530,7 @@ struct SessionTimelineScreen: View {
             forecastPosition = "session-mode-picker"
             currentHeaderVisible = true
             oldestEntriesVisible = false
-            artworkVisibleIDs = []
+            artworkVisibilityReset = UUID()
         }
     }
 
@@ -2303,6 +2290,47 @@ struct SessionComposerContext: View {
     }
 }
 
+
+/// Viewport membership changes throughout a swipe. Keep it below the
+/// timeline owner so an unchanged header or paging edge won't rebuild Flow.
+private struct SessionFlowArtworkVisibility: ViewModifier {
+    let reset: UUID
+    let artworkAvailable: Bool
+    let presentationDate: Date
+    let oldestEntryID: String?
+    let reportEdges: (Bool, Bool) -> Void
+    let prefetch: (Set<String>) -> Void
+    private struct Viewport {
+        let reset: UUID
+        let ids: Set<String>
+    }
+    @State private var viewport: Viewport?
+    private var visibleIDs: Set<String> {
+        guard let viewport, viewport.reset == reset else { return [] }
+        return viewport.ids
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
+                let visible = Set(ids)
+                if visibleIDs != visible { viewport = .init(reset: reset, ids: visible) }
+                reportEdges(visible.contains("current"),
+                    visible.contains("tail") || oldestEntryID.map { visible.contains($0) } == true)
+            }
+            .task(id: visibleIDs) { [visible = visibleIDs] in
+                // Coalesce successive row changes during a swipe.
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard !Task.isCancelled else { return }
+                prefetch(visible)
+            }
+            .onChange(of: artworkAvailable) { _, _ in prefetch(visibleIDs) }
+            .onChange(of: presentationDate) { _, _ in prefetch(visibleIDs) }
+            .onChange(of: reset) {
+                if viewport?.reset != reset { viewport = nil }
+            }
+    }
+}
 
 /// Display only server-confirmed timestamps; never infer an end from playback or last entry.
 enum SessionStartMetadata {
