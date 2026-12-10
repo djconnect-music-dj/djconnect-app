@@ -11242,3 +11242,37 @@ private final class ForYouOriginalSelectionReplies: @unchecked Sendable {
     }
     #expect(fixture.requests.allSatisfy { $0.httpMethod == "GET" })
 }
+
+@Test(.isolatedClientResources) @MainActor func viewportArtworkWritesOnlyChangedExactRows() throws {
+    let demo = try DJConnectDemoSessionData.make(language: "nl")
+    var entry = try #require(demo.timelines[demo.active.id]?.entries.first)
+    entry.sessionMedia = nil
+    var foreignWire = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(entry)) as? [String: Any])
+    foreignWire["session_id"] = "unrelated-session"
+    var foreign = try JSONDecoder().decode(DJConnectHistoryEntry.self, from: JSONSerialization.data(withJSONObject: foreignWire))
+    func media(revision: String) throws -> DJConnectSessionMedia {
+        let wire: [String: Any] = [
+            "schema_version": 1, "session_id": entry.sessionID, "entry_id": entry.entryID, "revision": revision,
+            "artwork": ["state": "missing", "current_display_allowed": false,
+                        "active_flow_display_allowed": false, "historical_display_allowed": false]
+        ]
+        return try JSONDecoder().decode(DJConnectSessionMedia.self, from: JSONSerialization.data(withJSONObject: wire))
+    }
+    let first = try media(revision: "first")
+    let renewed = try media(revision: "renewed")
+    // Exact row duplicates can be retained across results. A different
+    // session with the same entry ID is not a match and cannot be changed.
+    foreign.sessionMedia = first
+    var rows = [entry, foreign, entry]
+    let original = rows
+    let alreadyCleared = DJConnectSessionHistoryModel.replaceArtwork(in: &rows, ref: entry.reference, media: nil)
+    #expect(!alreadyCleared && rows == original)
+    let set = DJConnectSessionHistoryModel.replaceArtwork(in: &rows, ref: entry.reference, media: first)
+    #expect(set && rows.map(\.sessionMedia) == [first, first, first])
+    let unchanged = DJConnectSessionHistoryModel.replaceArtwork(in: &rows, ref: entry.reference, media: first)
+    #expect(!unchanged)
+    let renewal = DJConnectSessionHistoryModel.replaceArtwork(in: &rows, ref: entry.reference, media: renewed)
+    #expect(renewal && rows.map(\.sessionMedia) == [renewed, first, renewed])
+    let withdrawn = DJConnectSessionHistoryModel.replaceArtwork(in: &rows, ref: entry.reference, media: nil)
+    #expect(withdrawn && rows == original)
+}

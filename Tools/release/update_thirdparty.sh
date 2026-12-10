@@ -71,10 +71,20 @@ if [[ "$found_packages" == "0" ]]; then
 fi
 
 found_projects=0
+project_number=0
 while IFS= read -r project; do
   found_projects=1
+  project_number=$((project_number + 1))
   log "Resolving Xcode package dependencies in ${project#$ROOT_DIR/}"
-  xcodebuild -resolvePackageDependencies -project "$project" 2>&1 | tee -a "$REPORT_FILE"
+  if [[ -n "${DJC_CI_SCRATCH:-}" ]]; then
+    resolver_dir="$DJC_CI_SCRATCH/package-resolution/$project_number"
+    mkdir -p "$resolver_dir"
+    xcodebuild -resolvePackageDependencies -project "$project" \
+      -derivedDataPath "$resolver_dir/derived" \
+      -clonedSourcePackagesDirPath "$resolver_dir/sources" 2>&1 | tee -a "$REPORT_FILE"
+  else
+    xcodebuild -resolvePackageDependencies -project "$project" 2>&1 | tee -a "$REPORT_FILE"
+  fi
 done < <(find "$ROOT_DIR" \
   -path "$ROOT_DIR/.git" -prune -o \
   -path "$ROOT_DIR/.build" -prune -o \

@@ -1849,17 +1849,7 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         guard let media = response.first(where: { $0.target == .entry(ref.entryID) }) else {
             artworkFailed.insert(ref); return
         }
-        func patch(_ rows: [DJConnectHistoryEntry]) -> [DJConnectHistoryEntry] {
-            rows.map { row in
-                guard row.reference == ref else { return row }
-                var copy = row; copy.sessionMedia = media; return copy
-            }
-        }
-        if var timeline = timelines[ref.sessionID] {
-            timeline.entries = patch(timeline.entries); timelines[ref.sessionID] = timeline
-        }
-        historicalMatches = historicalMatches.mapValues(patch)
-        searchMatches = patch(searchMatches)
+        updateArtworkRows(ref, media: media)
         let audience: DJConnectSessionMedia.Audience = media.entryAudience
         if media.admittedArtwork(session: ref.sessionID, target: .entry(ref.entryID), audience: audience) == nil {
             artworkFailed.insert(ref)
@@ -1869,18 +1859,45 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
     private func clearFailedArtwork(_ ref: DJConnectSessionEntryReference) {
         // Failed revalidation must not leave the old image shown.
         // Clear only this still-matching target; preserve text and any newer grant.
-        func clear(_ rows: [DJConnectHistoryEntry]) -> [DJConnectHistoryEntry] {
-            rows.map { row in
-                guard row.reference == ref else { return row }
-                var copy = row; copy.sessionMedia = nil; return copy
+        updateArtworkRows(ref, media: nil)
+        artworkFailed.insert(ref)
+    }
+
+    /// Do not copy or publish an unchanged collection after a viewport-driven
+    /// preparation. A historical/search copy must still lose the exact grant on
+    /// failed revalidation, without disturbing another owner-safe reference.
+    @discardableResult
+    static func replaceArtwork(in rows: inout [DJConnectHistoryEntry],
+                               ref: DJConnectSessionEntryReference, media: DJConnectSessionMedia?) -> Bool {
+        var changed = false
+        for index in rows.indices {
+            guard rows[index].entryID == ref.entryID, rows[index].sessionID == ref.sessionID,
+                  rows[index].sessionMedia != media else { continue }
+            rows[index].sessionMedia = media
+            changed = true
+        }
+        return changed
+    }
+
+    private func updateArtworkRows(_ ref: DJConnectSessionEntryReference, media: DJConnectSessionMedia?) {
+        if var timeline = timelines[ref.sessionID],
+           Self.replaceArtwork(in: &timeline.entries, ref: ref, media: media) {
+            timelines[ref.sessionID] = timeline
+        }
+        var groups = historicalMatches
+        var historyChanged = false
+        for (key, original) in historicalMatches {
+            var rows = original
+            if Self.replaceArtwork(in: &rows, ref: ref, media: media) {
+                groups[key] = rows
+                historyChanged = true
             }
         }
-        if var timeline = timelines[ref.sessionID] {
-            timeline.entries = clear(timeline.entries); timelines[ref.sessionID] = timeline
+        if historyChanged { historicalMatches = groups }
+        var search = searchMatches
+        if Self.replaceArtwork(in: &search, ref: ref, media: media) {
+            searchMatches = search
         }
-        historicalMatches = historicalMatches.mapValues(clear)
-        searchMatches = clear(searchMatches)
-        artworkFailed.insert(ref)
     }
 
     private func handleSubmissionFailure(_ error: Error, turn: PendingTurn, captured: UUID, host: DJConnectAppModel) async {
