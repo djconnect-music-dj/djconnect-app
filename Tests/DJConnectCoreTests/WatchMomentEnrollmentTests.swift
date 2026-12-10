@@ -382,8 +382,23 @@ import Testing
     #expect(!plist.contains("DJConnectProtectedWatchMomentsFirstKey"))
     #expect(!plist.contains("DJConnectProtectedWatchMomentsAppAttestEnvironment"))
     #expect(!entitlements.contains("appattest-environment"))
-    #expect(watch.components(separatedBy:"presentProtectedWatchMomentIfCurrent(binding:").count == 3)
-    #expect(watch.contains("signedWatchMomentNativeAPNs = (binding, deviceToken)"))
+    let presenter = "presentProtectedWatchMomentIfCurrent(binding:"
+    let callbackStart = try #require(watch.range(of: "func handleRemoteNotificationDeviceToken("))
+    let callbackEnd = try #require(watch.range(of: "func handleRemoteNotificationRegistrationError("))
+    let callback = watch[callbackStart.lowerBound..<callbackEnd.lowerBound]
+    let gateStart = try #require(watch.range(of: "private func presentProtectedWatchMomentIfCurrent("))
+    let gateEnd = try #require(watch.range(of: "private func storeSignedWatchMomentIntent("))
+    let gate = watch[gateStart.lowerBound..<gateEnd.lowerBound]
+    // Only the fresh native callback and the same presenter's deferred
+    // successor from that callback may enter (plus the declaration itself).
+    #expect(watch.components(separatedBy:presenter).count == 4)
+    let saved = try #require(callback.range(of:"signedWatchMomentNativeAPNs = (binding, deviceToken)"))
+    let entry = try #require(callback.range(of:presenter + "binding,nativeToken:deviceToken)"))
+    #expect(saved.lowerBound < entry.lowerBound)
+    #expect(gate.contains("let latest = self.signedWatchMomentNativeAPNs"))
+    #expect(gate.contains("latest.token != nativeToken"))
+    #expect(gate.contains(presenter + "latest.binding,nativeToken:latest.token)"))
+    #expect(watch.components(separatedBy:"signedWatchMomentNativeAPNs = (").count == 2)
     #expect(watch.contains("currentConfirmedConsent:binding.receipt"))
     #expect(watch.contains("self.currentSignedWatchMomentReceipt == binding.receipt"))
     #expect(watch.contains("protectedWatchMomentAttempted.insert(attempt).inserted"))
