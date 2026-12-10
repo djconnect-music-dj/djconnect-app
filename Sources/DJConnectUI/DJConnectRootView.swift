@@ -18238,6 +18238,33 @@ struct SettingsView: View {
     @State private var musicDNAImportPreview: DJConnectMusicDNAImportPreview?
     @State private var musicDNAImportStatus: MusicDNAImportStatus = .ready
 
+    @State private var musicDNAImportSelection: MusicDNAImportSelection?
+    @State private var musicDNAImportRequest: MusicDNAImportRequest?
+
+    private struct MusicDNAImportScope: Equatable {
+        let epoch: UUID
+        let owner: String?
+        let profile: String?
+    }
+
+    private struct MusicDNAImportSelection {
+        let id = UUID()
+        let scope: MusicDNAImportScope
+    }
+
+    private struct MusicDNAImportRequest {
+        let id = UUID()
+        let url: URL
+        let scope: MusicDNAImportScope
+    }
+
+    private var musicDNAImportScope: MusicDNAImportScope {
+        .init(epoch: model.sessionHistory.responseEpoch,
+              owner: model.sessionHistory.authorizedProfileID,
+              profile: model.musicDNAProfileResponse?.profileID)
+    }
+
+
     private var logLevelSelection: Binding<String> {
         Binding(get: { model.logLevel }, set: { next in
             diagnosticLogClearFailed = false
@@ -18387,6 +18414,9 @@ struct SettingsView: View {
             musicDNAImportStatus = .failed(localizedKey(model.language, "appModel.no.connection.to.home.assistant"))
             return
         }
+        musicDNAImportRequest = nil
+        let selection = MusicDNAImportSelection(scope: musicDNAImportScope)
+        musicDNAImportSelection = selection
         #if os(macOS)
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
@@ -18395,7 +18425,9 @@ struct SettingsView: View {
         panel.canChooseFiles = true
         panel.prompt = localizedKey(model.language, "ui.import")
         panel.begin { response in
+            guard musicDNAImportSelection?.id == selection.id else { return }
             guard response == .OK, let url = panel.url else {
+                musicDNAImportSelection = nil
                 return
             }
             handleMusicDNAImportSelection(.success([url]))
@@ -18406,24 +18438,42 @@ struct SettingsView: View {
     }
 
     private func handleMusicDNAImportSelection(_ result: Result<[URL], Error>) {
-        guard canUseMusicDNAImport else {
+        guard let selection = musicDNAImportSelection else { return }
+        let scope = selection.scope
+        musicDNAImportSelection = nil
+        guard scope == musicDNAImportScope, canUseMusicDNAImport else {
             musicDNAImportStatus = .failed(localizedKey(model.language, "appModel.no.connection.to.home.assistant"))
             return
         }
         do {
-            guard let url = try result.get().first else {
-                return
-            }
-            let shouldStopAccessing = url.startAccessingSecurityScopedResource()
-            defer {
-                if shouldStopAccessing {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-            let data = try Data(contentsOf: url)
-            musicDNAImportPreview = try model.previewMusicDNAImport(data: data)
-            musicDNAImportStatus = .ready
+            guard let url = try result.get().first else { return }
+            musicDNAImportRequest = .init(url: url, scope: scope)
         } catch {
+            musicDNAImportPreview = nil
+            musicDNAImportStatus = .failed(musicDNATransferErrorText(error))
+        }
+    }
+
+    private func prepareMusicDNAImport(_ request: MusicDNAImportRequest) async {
+        guard !Task.isCancelled, request.id == musicDNAImportRequest?.id else { return }
+        guard request.scope == musicDNAImportScope, canUseMusicDNAImport else {
+            musicDNAImportRequest = nil
+            return
+        }
+        let result: Result<DJConnectMusicDNAImportPreview, Error>
+        do {
+            result = .success(try await DJConnectMusicDNAImportPreviewWorker.shared.read(request.url))
+        } catch {
+            result = .failure(error)
+        }
+        guard !Task.isCancelled, request.id == musicDNAImportRequest?.id else { return }
+        musicDNAImportRequest = nil
+        guard request.scope == musicDNAImportScope, canUseMusicDNAImport else { return }
+        switch result {
+        case .success(let preview):
+            musicDNAImportPreview = preview
+            musicDNAImportStatus = .ready
+        case .failure(let error):
             musicDNAImportPreview = nil
             musicDNAImportStatus = .failed(musicDNATransferErrorText(error))
         }
@@ -18896,6 +18946,20 @@ struct SettingsView: View {
                 allowsMultipleSelection: false
             ) { result in
                 handleMusicDNAImportSelection(result)
+            }
+            .task(id: musicDNAImportRequest?.id, priority: .userInitiated) {
+                if let request = musicDNAImportRequest {
+                    await prepareMusicDNAImport(request)
+                }
+            }
+            .onChange(of: musicDNAImportScope) { _, _ in
+                musicDNAImportSelection = nil
+                musicDNAImportRequest = nil
+                musicDNAImportPreview = nil
+            }
+            .onDisappear {
+                musicDNAImportSelection = nil
+                musicDNAImportRequest = nil
             }
             .task {
                 model.refreshPermissionStatuses()

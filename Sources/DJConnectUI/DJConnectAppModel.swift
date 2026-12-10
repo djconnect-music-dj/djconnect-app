@@ -210,6 +210,31 @@ public enum DJConnectMusicDNATransferError: Error, Equatable, Sendable {
     case homeAssistantUnavailable
 }
 
+private final class MusicDNATransferDateFormatters: @unchecked Sendable {
+    private let lock = NSLock()
+    private let fractional = ISO8601DateFormatter()
+    private let whole = ISO8601DateFormatter()
+
+    init() {
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        whole.formatOptions = [.withInternetDateTime]
+    }
+
+    func date(_ value: String) -> Date? {
+        lock.lock(); defer { lock.unlock() }
+        return fractional.date(from: value) ?? whole.date(from: value)
+    }
+}
+
+/// At most one preview keeps local document bytes in memory during decoding.
+actor DJConnectMusicDNAImportPreviewWorker {
+    static let shared = DJConnectMusicDNAImportPreviewWorker()
+
+    func read(_ url: URL) throws -> DJConnectMusicDNAImportPreview {
+        try DJConnectAppModel.readMusicDNAImportPreview(from: url)
+    }
+}
+
 public struct DJConnectMusicDNAImportPreview: Identifiable, Equatable, Sendable {
     public var id = UUID()
     public var profile: DJConnectMusicDNAProfileResponse
@@ -5309,21 +5334,13 @@ public final class DJConnectAppModel: ObservableObject {
         return formatter
     }()
 
-    private static func musicDNATransferDecoder() -> JSONDecoder {
+    nonisolated private static func musicDNATransferDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
+        let formatters = MusicDNATransferDateFormatters()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let value = try container.decode(String.self)
-            let fractional = ISO8601DateFormatter()
-            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = fractional.date(from: value) {
-                return date
-            }
-            let fallback = ISO8601DateFormatter()
-            fallback.formatOptions = [.withInternetDateTime]
-            if let date = fallback.date(from: value) {
-                return date
-            }
+            if let date = formatters.date(value) { return date }
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date")
         }
         return decoder
@@ -12249,6 +12266,21 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     public func previewMusicDNAImport(data: Data) throws -> DJConnectMusicDNAImportPreview {
+        try Self.decodeMusicDNAImport(data)
+    }
+
+    nonisolated static func readMusicDNAImportPreview(from url: URL) throws -> DJConnectMusicDNAImportPreview {
+        try Task.checkCancellation()
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        try Task.checkCancellation()
+        let preview = try decodeMusicDNAImport(data)
+        try Task.checkCancellation()
+        return preview
+    }
+
+    nonisolated private static func decodeMusicDNAImport(_ data: Data) throws -> DJConnectMusicDNAImportPreview {
         let decoder = Self.musicDNATransferDecoder()
         if let envelope = try? decoder.decode(DJConnectMusicDNAExportResponse.self, from: data),
            envelope.format == "djconnect.music_dna.export" {
