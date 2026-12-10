@@ -7646,13 +7646,14 @@ private struct MusicDNAMetricPanel: View {
 
 private struct MusicDNAHelixView: View {
     let moodStepIndex: Int
+    @State private var isInScrollViewport = true
 
     private var moodPalette: MusicDNAHelixMoodPalette {
         MusicDNAHelixMoodPalette(stepIndex: moodStepIndex)
     }
 
     var body: some View {
-        TimelineView(.animation) { timeline in
+        TimelineView(.animation(paused: !isInScrollViewport)) { timeline in
             Canvas { context, size in
                 let time = timeline.date.timeIntervalSinceReferenceDate
                 let palette = moodPalette
@@ -7689,6 +7690,9 @@ private struct MusicDNAHelixView: View {
                 }
             }
         }
+        // The enclosing VStack keeps the hero mounted offscreen. A small,
+        // positive threshold preserves motion down to the last visible pixel.
+        .onScrollVisibilityChange(threshold: 0.001) { isInScrollViewport = $0 }
     }
 }
 
