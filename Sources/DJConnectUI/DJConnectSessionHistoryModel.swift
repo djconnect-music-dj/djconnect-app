@@ -1960,10 +1960,27 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         if hadPending && !pendingTurns.contains(where: { !$0.failed }) { host?.setProfileConversationSending(false) }
     }
     private func mergeEntries(_ old: [DJConnectHistoryEntry], _ new: [DJConnectHistoryEntry]) throws -> [DJConnectHistoryEntry] {
-        var byID = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        for entry in new { byID[entry.id] = entry }
-        let result = byID.values.sorted { $0.order < $1.order }
-        guard Set(result.map(\.order)).count == result.count else { throw DJConnectError.invalidResponse }
+        // Sort positions instead of copying the full history payload into a
+        // dictionary and moving it during comparison. The last row per ID
+        // still wins, including overlaps from reloaded pages.
+        var positionByID: [String: Int] = [:]
+        positionByID.reserveCapacity(old.count + new.count)
+        for index in old.indices { positionByID[old[index].id] = index }
+        for index in new.indices { positionByID[new[index].id] = old.count + index }
+
+        func order(at position: Int) -> Int {
+            position < old.count ? old[position].order : new[position - old.count].order
+        }
+        let sorted = positionByID.values.sorted { order(at: $0) < order(at: $1) }
+        var result: [DJConnectHistoryEntry] = []
+        result.reserveCapacity(sorted.count)
+        for position in sorted {
+            let entry = position < old.count ? old[position] : new[position - old.count]
+            // Unique order is checked after ID replacement, matching the old
+            // validation and rejecting ties instead of imposing an ordering.
+            guard result.last?.order != entry.order else { throw DJConnectError.invalidResponse }
+            result.append(entry)
+        }
         return result
     }
     private func mergeSessions(_ old: [DJConnectSavedSession], _ new: [DJConnectSavedSession]) -> [DJConnectSavedSession] {

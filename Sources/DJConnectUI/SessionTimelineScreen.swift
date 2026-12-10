@@ -607,11 +607,6 @@ struct SessionTimelineScreen: View {
     private var filtersTimeline: Bool {
         searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    // Search pages contain the actual retained matching entries, including rows
-    // outside the loaded timeline window. Never intersect with that window.
-    private var displayedEntries: [DJConnectHistoryEntry] {
-        filtersTimeline ? Array(matches.reversed()) : timeline.entries
-    }
     private var selectedIndex: Int { matches.firstIndex(where: { $0.id == selectedMatchID }) ?? 0 }
     private var canSend: Bool {
         (model.isDemoMode ? model.canUseAskDJFeatures : history.profileScopeActive && model.canUseProfileConversation) && !model.isSendingAskDJText &&
@@ -646,13 +641,13 @@ struct SessionTimelineScreen: View {
     }
 
     var body: some View {
-        let entries = displayedEntries
+        let visibleMatches = matches
+        // Search pages can contain rows outside the loaded timeline window.
+        let entries = filtersTimeline ? Array(visibleMatches.reversed()) : timeline.entries
         let cachedEntries = renderCache.snapshot(entries, sessionID: sessionID, epoch: history.responseEpoch)
         let retentionDeadlines = SessionTimelineLiveRow.refreshDeadlines(retained: cachedEntries,
             broadcast: activeSession?.broadcast)
-        let matchMap = matches.reduce(into: [String: DJConnectHistoryEntry]()) { result, entry in
-            if result[entry.id] == nil { result[entry.id] = entry }
-        }
+        let matchedIDs = Set(visibleMatches.lazy.map(\.id))
         ScrollViewReader { proxy in
             let timelineContent = VStack(spacing: 0) {
                 TimelineView(SessionEntryRefreshSchedule(deadlines: retentionDeadlines)) { clock in
@@ -660,7 +655,8 @@ struct SessionTimelineScreen: View {
                     let preparedEntries = renderCache.snapshot(entries, sessionID: sessionID, epoch: history.responseEpoch, at: now)
                     let rows = renderCache.flowRows(retained: preparedEntries, broadcast: activeSession?.broadcast,
                         admitsLive: !filtersTimeline && history.hasAuthorizedOwner && scenePhase == .active,
-                        withdrawals: history.withdrawnContentMoments, deadlines: retentionDeadlines, at: now) {
+                        withdrawals: history.withdrawnContentMoments, deadlines: retentionDeadlines, at: now,
+                        presentsRows: !displayingForecast) {
                         flowRows(preparedEntries, at: now)
                     }
                     GeometryReader { viewport in
@@ -765,7 +761,7 @@ struct SessionTimelineScreen: View {
                                     }
                                 }
                                 ForEach(rows) { row in
-                                    liveRow(row, isSearchMatch: matchMap[row.id] != nil, alignsArchive: alignsArchive)
+                                    liveRow(row, isSearchMatch: matchedIDs.contains(row.id), alignsArchive: alignsArchive)
                                 }
                                 if !filtersTimeline && history.available && timeline.revision != nil && timeline.entries.isEmpty && timeline.errorKey == nil {
                                     Text(text(activeSession == nil ? "ui.session.history.no_entries" : "ui.session.history.no_entries_active")).padding(.horizontal, rowPadding)
@@ -1412,8 +1408,10 @@ struct SessionTimelineScreen: View {
             }
         } else { bulletins = [] }
         let requested = model.askDJMoments
-        let retained = retained.filter { entry in
-            filtersTimeline || !requested.owns(entry.entry.userRequested, sessionID: entry.entry.sessionID)
+        // The ownership predicate rejects every row outside a qualified
+        // requested moment. Keep the existing snapshot instead of copying it.
+        let retained = filtersTimeline || !requested.hasPriority ? retained : retained.filter { entry in
+            !requested.owns(entry.entry.userRequested, sessionID: entry.entry.sessionID)
         }
         let current = requested.hasPriority ? nil : activeSession?.broadcast.nativeCurrentMoment(at: now)
         let currentBulletinIDs: Set<String>
@@ -1607,6 +1605,8 @@ struct SessionTimelineScreen: View {
     }
 
     @ViewBuilder private func searchBar(proxy: ScrollViewProxy, horizontalPadding: CGFloat) -> some View {
+        // Re-evaluate retention at this Timeline pass, not at the outer body.
+        let matchIDs = matches.map(\.id)
         VStack(alignment: .leading, spacing: 8) {
             SessionCollapsibleSearch(expanded: activeSession == nil || flowSearchExpanded,
                                      label: text("ui.session.history.search"), identifier: "session-flow-search-toggle",
@@ -1619,8 +1619,8 @@ struct SessionTimelineScreen: View {
                            closeLabelKey: "ui.close.search",
                            isLoading: history.searchLoading, focusRequest: searchFocusRequest, automaticallyFocus: false,
                            text: $query, isFocused: $searchFocused,
-                           resultCount: history.acceptedSearchSessionID == sessionID && history.acceptedSearchQuery == query ? matches.count : 0,
-                           selectedIndex: selectedIndex,
+                           resultCount: matchIDs.count,
+                           selectedIndex: matchIDs.firstIndex(where: { $0 == selectedMatchID }) ?? 0,
                            previousAction: { moveMatch(-1, proxy: proxy) },
                            nextAction: { moveMatch(1, proxy: proxy) },
                            closeAction: {
@@ -1638,7 +1638,7 @@ struct SessionTimelineScreen: View {
                 Button(text("ui.retry")) { history.search(sessionID: sessionID, query: query) }
             } else if !query.isEmpty && !history.searchLoading && history.acceptedSearchQuery == query {
                 HStack {
-                    Text(matches.isEmpty && history.searchComplete ? text("ui.session.history.no_match") :
+                    Text(matchIDs.isEmpty && history.searchComplete ? text("ui.session.history.no_match") :
                          text(history.searchComplete ? "ui.session.history.complete" : "ui.session.history.partial"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -1646,7 +1646,7 @@ struct SessionTimelineScreen: View {
         }
         .task(id: history.searchNextCursor) { await loadMoreSearchIfNeeded() }
         .task(id: selectedMatchID) { await loadMoreSearchIfNeeded() }
-        .onChange(of: matches.map(\.id)) {
+        .onChange(of: matchIDs) {
             if let selectedMatchID, !matches.contains(where: { $0.id == selectedMatchID }) {
                 anchorGeneration = UUID(); self.selectedMatchID = nil
             }

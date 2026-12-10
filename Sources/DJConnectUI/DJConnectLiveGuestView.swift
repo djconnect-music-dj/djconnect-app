@@ -105,7 +105,7 @@ struct DJConnectLiveGuestView: View {
     @State private var showsReactions = false
     #endif
     @State private var mode: Mode = .flow
-    @State private var artworkSample: (artwork: DJConnectLiveGuestModel.Artwork, color: Color)?
+    @State private var artworkSample: (artwork: DJConnectLiveGuestModel.Artwork, generation: UUID, color: Color)?
 
     private enum Mode { case flow, horizon, vibeScape, requested }
 
@@ -161,7 +161,7 @@ struct DJConnectLiveGuestView: View {
 
     private var currentArtworkTint: Color? {
         guard let artworkSample, guest.playback?.artwork == artworkSample.artwork,
-              guest.artworkIsCurrent(artworkSample.artwork) else { return nil }
+              guest.artworkIsCurrent(artworkSample.artwork, generation: artworkSample.generation) else { return nil }
         return artworkSample.color
     }
 
@@ -351,8 +351,8 @@ struct DJConnectLiveGuestView: View {
                 if let art = playback.artwork, art.item_id == playback.item_id,
                    DJConnectLiveGuestModel.spotifyURL(playback.source_url) != nil {
                     DJConnectGuestArtwork(guest: guest, artwork: art, currentPlayback: true,
-                                          isPlaying: playback.state == "playing") { color in
-                        artworkSample = (art, color)
+                                          isPlaying: playback.state == "playing") { color, generation in
+                        artworkSample = (art, generation, color)
                     }
                 } else {
                     AlbumArtworkPlaceholder(tint: tint ?? .gray, isPlaying: playback.state == "playing")
@@ -765,12 +765,13 @@ private struct DJConnectGuestArtwork: View {
     var currentPlayback = false
     var isPlaying = false
     var queueCover = false
-    var onTint: ((Color) -> Void)? = nil
-    @State private var loadedCover: (artwork: DJConnectLiveGuestModel.Artwork, image: CGImage, tint: Color?)?
+    var onTint: ((Color, UUID) -> Void)? = nil
+    @State private var loadedCover: (artwork: DJConnectLiveGuestModel.Artwork, generation: UUID, image: CGImage, tint: Color?)?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
-            if let loadedCover, loadedCover.artwork == artwork, guest.artworkIsCurrent(artwork) {
+            if let loadedCover, loadedCover.artwork == artwork,
+               guest.artworkIsCurrent(artwork, generation: loadedCover.generation) {
                 let cover = Image(decorative: loadedCover.image, scale: 1).resizable().scaledToFit()
                     .accessibilityIdentifier("live-guest-artwork")
                 if currentPlayback {
@@ -791,24 +792,41 @@ private struct DJConnectGuestArtwork: View {
         }
         .task(id: artwork) {
             loadedCover = nil
-            guard let bytes = await guest.loadArtwork(artwork), !Task.isCancelled,
-                  guest.artworkIsCurrent(artwork),
-                  let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
-                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
-                  width > 0, height > 0, width <= 8192, height <= 8192,
-                  width * height <= 20_000_000 else { return }
-            guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 512,
-                kCGImageSourceCreateThumbnailWithTransform: true
-            ] as CFDictionary) else { return }
-            let tint = averageArtworkColor(from: thumbnail)
-            loadedCover = (artwork, thumbnail, tint)
-            if let tint { onTint?(tint) }
+            guard let cover = await guest.prepareArtwork(artwork), !Task.isCancelled,
+                  guest.artworkIsCurrent(artwork, generation: cover.generation) else { return }
+            loadedCover = (artwork, cover.generation, cover.pixels.image, cover.pixels.tint)
+            if let tint = cover.pixels.tint { onTint?(tint, cover.generation) }
         }
         .onDisappear { loadedCover = nil }
+    }
+}
+
+struct DJConnectGuestPreparedArtwork: Sendable { let image: CGImage; let tint: Color? }
+private func decodeGuestArtwork(_ bytes: Data) -> DJConnectGuestPreparedArtwork? {
+    guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = properties[kCGImagePropertyPixelWidth] as? Int,
+          let height = properties[kCGImagePropertyPixelHeight] as? Int,
+          width > 0, height > 0, width <= 8192, height <= 8192,
+          width * height <= 20_000_000 else { return nil }
+    guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: 512,
+        kCGImageSourceCreateThumbnailWithTransform: true
+    ] as CFDictionary) else { return nil }
+    let tint = averageArtworkColor(from: thumbnail)
+    return DJConnectGuestPreparedArtwork(image: thumbnail, tint: tint)
+}
+
+/// Only transient work is serialized. The actor never keeps artwork bytes
+/// or decoded pixels between calls; a waiter cancelled on exit skips decoding.
+actor DJConnectGuestArtworkPreparer {
+    static let shared = DJConnectGuestArtworkPreparer()
+
+    func prepare(_ bytes: Data) -> DJConnectGuestPreparedArtwork? {
+        guard !Task.isCancelled else { return nil }
+        let result = autoreleasepool { decodeGuestArtwork(bytes) }
+        return Task.isCancelled ? nil : result
     }
 }
 #endif

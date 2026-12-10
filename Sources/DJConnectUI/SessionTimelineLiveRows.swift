@@ -5,7 +5,7 @@ import DJConnectCore
 /// entry or gains retention from a render, scroll or cache read.
 enum SessionTimelineLiveRow: Identifiable {
     case history(SessionTimelineRenderEntry)
-    case bulletin(DJConnectMoment)
+    indirect case bulletin(DJConnectMoment)
     var id: String {
         switch self {
         case .history(let value): value.id
@@ -30,12 +30,43 @@ enum SessionTimelineLiveRow: Identifiable {
     static func merge(retained: [SessionTimelineRenderEntry], bulletins: [DJConnectMoment], at now: Date, omittingMomentIDs: Set<String> = []) -> [Self] {
         var seen = Set<String>()
         let unique = bulletins.filter { $0.isBulletinV1 && seen.insert($0.id).inserted }
-        let published = Set(unique.map(\.id)).union(omittingMomentIDs)
-        let history = retained.reversed().filter { $0.isRetained(at: now) && !($0.entry.momentID.map(published.contains) ?? false) }
-            .map(Self.history)
-        let rows = history + unique.map(Self.bulletin)
-        return rows.enumerated().sorted {
-            $0.element.date == $1.element.date ? $0.offset < $1.offset : $0.element.date > $1.element.date
-        }.map(\.element)
+        var published = omittingMomentIDs
+        for item in unique { published.insert(item.id) }
+
+        enum Source {
+            case history(Int)
+            case bulletin(Int)
+        }
+        struct Position {
+            let source: Source
+            let date: Date
+            let ordinal: Int
+        }
+        // Keep only small sort keys in scratch storage. Parse each live date
+        // once and copy the wide row only when emitting the final projection.
+        var positions: [Position] = []
+        positions.reserveCapacity(retained.count + unique.count)
+        var ordered = true
+        func append(_ source: Source, date: Date) {
+            if let last = positions.last, last.date < date { ordered = false }
+            positions.append(Position(source: source, date: date, ordinal: positions.count))
+        }
+        for index in retained.indices.reversed() {
+            let row = retained[index]
+            guard row.isRetained(at: now), !(row.entry.momentID.map(published.contains) ?? false) else { continue }
+            append(.history(index), date: row.occurredAt ?? .distantPast)
+        }
+        for (index, item) in unique.enumerated() {
+            append(.bulletin(index), date: DJConnectHistoryEntry.date(item.createdAt) ?? .distantPast)
+        }
+        if !ordered {
+            positions.sort { $0.date == $1.date ? $0.ordinal < $1.ordinal : $0.date > $1.date }
+        }
+        return positions.map {
+            switch $0.source {
+            case let .history(index): .history(retained[index])
+            case let .bulletin(index): .bulletin(unique[index])
+            }
+        }
     }
 }

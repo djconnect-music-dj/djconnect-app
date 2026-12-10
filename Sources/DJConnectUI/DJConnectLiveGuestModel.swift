@@ -181,6 +181,23 @@ import DJConnectCore
     }
     func artworkIsCurrent(_ art: Artwork) -> Bool { admitsArtwork(art) }
 
+    #if os(iOS)
+    func artworkIsCurrent(_ art: Artwork, generation: UUID) -> Bool {
+        self.generation == generation && admitsArtwork(art)
+    }
+
+    func prepareArtwork(_ art: Artwork) async -> (pixels: DJConnectGuestPreparedArtwork, generation: UUID)? {
+        let original = generation
+        guard let bytes = await loadArtwork(art), !Task.isCancelled,
+              generation == original, admitsArtwork(art) else { return nil }
+        // Decode can outlive a view or a guest receipt. Only the exact same
+        // joined scope may publish the pixels or their sampled tint.
+        guard let result = await DJConnectGuestArtworkPreparer.shared.prepare(bytes),
+              !Task.isCancelled, generation == original, admitsArtwork(art) else { return nil }
+        return (result, original)
+    }
+    #endif
+
 
     init(makeTransport: @escaping (DJConnectGuestInvitation) -> any DJConnectGuestTransporting = { DJConnectGuestTransport(invitation: $0) }) {
         self.makeTransport = makeTransport
