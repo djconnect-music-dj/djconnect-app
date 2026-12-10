@@ -5287,9 +5287,10 @@ private struct MusicDNASectionGrid: View {
         }
         if let basisSignals {
             musicDNAPanel {
-                if !basisTracks.isEmpty {
-                    MusicDNATrackListPanel(title: localizedKey(model.language, "ui.signals"), tracks: basisTracks, artworkURL: trackArtwork,
-                                           icon: "safari", identifier: "musicDNABasisTracksSection", limit: 4)
+                let tracks = basisTracks
+                if !tracks.isEmpty {
+                    MusicDNATrackListPanel(title: localizedKey(model.language, "ui.signals"), tracks: tracks, artworkURL: trackArtwork,
+                                           icon: "safari", identifier: "musicDNABasisTracksSection", limit: Self.basisTrackLimit)
                 } else {
                     MusicDNAPanel(title: localizedKey(model.language, "ui.signals"), value: basisSignals, icon: "safari")
                 }
@@ -5444,31 +5445,34 @@ private struct MusicDNASectionGrid: View {
         )
     }
 
+    private static let basisTrackLimit = 4
+
     private var basisTracks: [DJConnectMusicDNATrack] {
         let tracks: [DJConnectMusicDNATrack]
         if let basedOn = profile.basedOn, !basedOn.isEmpty {
-            tracks = basedOn.compactMap { signal in
+            guard basedOn.allSatisfy({ $0.title?.isEmpty == false && $0.artist?.isEmpty == false }) else { return [] }
+            tracks = basedOn.prefix(Self.basisTrackLimit).compactMap { signal in
                 guard let title = signal.title, !title.isEmpty, let artist = signal.artist, !artist.isEmpty else { return nil }
                 return DJConnectMusicDNATrack(title: title, artist: artist, album: signal.album)
             }
-            guard tracks.count == basedOn.count else { return [] }
         } else if let recent = profile.energyProfile?.recentSignals, !recent.isEmpty {
-            tracks = recent.compactMap { signal in
+            tracks = Array(recent.lazy.compactMap { signal in
                 guard let title = signal.title, !title.isEmpty else { return nil }
                 return DJConnectMusicDNATrack(title: title, artist: signal.artist, album: signal.album)
-            }
+            }.prefix(Self.basisTrackLimit))
         } else if let signals = profile.recommendationSignals, !signals.isEmpty {
-            tracks = signals.compactMap { signal in
+            guard signals.allSatisfy({ $0.title?.isEmpty == false && $0.artist?.isEmpty == false }) else { return [] }
+            tracks = signals.prefix(Self.basisTrackLimit).compactMap { signal in
                 guard let title = signal.title, !title.isEmpty, let artist = signal.artist, !artist.isEmpty else { return nil }
                 return DJConnectMusicDNATrack(title: title, artist: artist, album: signal.album)
             }
-            guard tracks.count == signals.count else { return [] }
         } else { return [] }
         let knownTracks = (profile.recentTracks ?? []) + (profile.recentFavoriteTracks ?? []) + profile.topTracksByRange.values.flatMap { $0 }
         func key(_ value: String?) -> String { (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         return tracks.map { track in
-            guard !key(track.title).isEmpty, !key(track.artist).isEmpty, !key(track.album).isEmpty else { return track }
-            let matches = knownTracks.filter { key($0.title) == key(track.title) && key($0.artist) == key(track.artist) && key($0.album) == key(track.album) }
+            let title = key(track.title), artist = key(track.artist), album = key(track.album)
+            guard !title.isEmpty, !artist.isEmpty, !album.isEmpty else { return track }
+            let matches = knownTracks.filter { key($0.title) == title && key($0.artist) == artist && key($0.album) == album }
             let identities = Set(matches.compactMap(\.uri))
             let images = Set(matches.compactMap(\.imageURL))
             guard identities.count == 1, images.count == 1 else { return track }
