@@ -4088,8 +4088,15 @@ func makeArtworkImage(from data: Data) -> Image? {
     fileprivate func prepare(_ data: Data, for url: URL, expiresAt: Date?,
                              from source: DJConnectArtworkDataCache) async -> PreparedArtworkPixels? {
         guard let expiresAt, expiresAt > Date() else {
-            // Persist and coalesce only genuinely HTTP-cacheable artwork.
-            return await Task.detached(priority: .utility) { prepareArtworkPixels(data) }.value
+            // Do not share or retain uncached pixels. A departing row can
+            // cancel work that has not entered ImageIO; an active decode is synchronous.
+            let pending = Task.detached(priority: .utility) { () -> PreparedArtworkPixels? in
+                guard !Task.isCancelled else { return nil }
+                return prepareArtworkPixels(data)
+            }
+            return await withTaskCancellationHandler {
+                await pending.value
+            } onCancel: { pending.cancel() }
         }
         let key = DecodeKey(url: url, expiresAt: expiresAt, source: ObjectIdentifier(source))
         if let pending = inFlight[key] { return await pending.value }
