@@ -2078,6 +2078,25 @@ private func stopPairedRedirectFixture(_ process: Process) async {
     await stopPairedRedirectFixture(process)
 }
 
+@Test(.isolatedClientResources) func sessionArchiveSummarySwitchesLocaleAndZoneWithoutReusingLabels() throws {
+    let source = #"{"session_id":"dst","lifecycle_status":"INTERRUPTED","created_at":"2026-03-29T00:55:00Z","started_at":"2026-03-29T00:55:00Z","ended_at":"","interrupted_at":"2026-03-29T01:20:00Z","revision":"r1","read_only":true,"history_coverage":"retained"}"#
+    let session = try JSONDecoder().decode(DJConnectSavedSession.self, from: Data(source.utf8))
+    let amsterdam = try #require(TimeZone(identifier: "Europe/Amsterdam"))
+    let newYork = try #require(TimeZone(identifier: "America/New_York"))
+
+    let local = SessionArchiveSummary.text(session, language: "nl", timeZone: amsterdam)
+    #expect(local.contains("29 maart 2026") && local.contains("25 minuten") && local.hasSuffix("(01:55 – 03:20)"))
+
+    let other = SessionArchiveSummary.text(session, language: "en", timeZone: newYork)
+    #expect(other.contains("March") && other.contains("25 minutes") && other.hasSuffix("(20:55 – 21:20)"))
+
+    let shortSession = try JSONDecoder().decode(DJConnectSavedSession.self, from: Data(
+        source.replacingOccurrences(of: "T01:20:00Z", with: "T00:55:30Z").utf8))
+    let short = SessionArchiveSummary.text(shortSession, language: "nl", timeZone: amsterdam)
+    #expect(short.contains("minder dan 1 minuut") && short.hasSuffix("(01:55 – 01:55)"))
+    #expect(SessionArchiveSummary.text(session, language: "nl", timeZone: amsterdam) == local)
+}
+
 @Test(.isolatedClientResources) func sessionArchiveSummaryUsesActualTimezoneDurationAndBothDates() throws {
     let session = try JSONDecoder().decode(DJConnectSavedSession.self, from: Data(#"{"session_id":"summary","lifecycle_status":"ENDED","created_at":"2026-10-11T10:00:00Z","started_at":"2026-10-11T10:00:00Z","ended_at":"2026-10-11T16:00:00Z","interrupted_at":"","revision":"r1","read_only":true,"history_coverage":"retained"}"#.utf8))
     let text = SessionArchiveSummary.text(session, language: "nl", timeZone: try #require(TimeZone(identifier: "Europe/Amsterdam")))

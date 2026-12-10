@@ -2330,37 +2330,79 @@ enum SessionArchiveSummary {
     static func timing(_ session: DJConnectSavedSession, language: String,
                        timeZone: TimeZone = .current) -> (title: String, start: String, end: String, hasDuration: Bool)? {
         guard let created = DJConnectHistoryEntry.date(session.createdAt) else { return nil }
-        let locale = Locale(identifier: language)
-        let date = DateFormatter()
-        date.locale = locale; date.timeZone = timeZone
-        date.setLocalizedDateFormatFromTemplate("EEE d MMMM yyyy")
-        let time = DateFormatter()
-        time.locale = locale; time.timeZone = timeZone; time.dateFormat = "HH:mm"
-        let endValue = session.endedAt.isEmpty && session.lifecycleStatus == "INTERRUPTED" ? session.interruptedAt : session.endedAt
-        let unknownEnd = DJConnectLocalization.localized(key: "ui.session.history.end_unknown", language: language)
-        guard let start = DJConnectHistoryEntry.date(session.startedAt) else {
-            let endLabel = DJConnectHistoryEntry.date(endValue).map { date.string(from: $0) + " " + time.string(from: $0) }
-                ?? unknownEnd
-            let unknownStart = DJConnectLocalization.localized(key: "ui.session.history.start_unknown", language: language)
-            return (date.string(from: created), unknownStart, endLabel, false)
+        return SessionArchiveFormatters.shared.withStyles(language: language, timeZone: timeZone) { format in
+            let date = format.date, time = format.time
+            let endValue = session.endedAt.isEmpty && session.lifecycleStatus == "INTERRUPTED" ? session.interruptedAt : session.endedAt
+            let unknownEnd = DJConnectLocalization.localized(key: "ui.session.history.end_unknown", language: language)
+            guard let start = DJConnectHistoryEntry.date(session.startedAt) else {
+                let endLabel = DJConnectHistoryEntry.date(endValue).map { date.string(from: $0) + " " + time.string(from: $0) }
+                    ?? unknownEnd
+                let unknownStart = DJConnectLocalization.localized(key: "ui.session.history.start_unknown", language: language)
+                return (date.string(from: created), unknownStart, endLabel, false)
+            }
+            guard let end = DJConnectHistoryEntry.date(endValue), end >= start else {
+                return (date.string(from: start), time.string(from: start), unknownEnd, false)
+            }
+            let elapsed = end.timeIntervalSince(start)
+            let length = elapsed < 60
+                ? DJConnectLocalization.localized(key: "ui.session.history.less_than_minute", language: language)
+                : (elapsed >= 3600 ? format.hoursAndMinutes : format.minutes)
+                    .string(from: floor(elapsed / 60) * 60) ?? ""
+            let endLabel = format.calendar.isDate(start, inSameDayAs: end) ? time.string(from: end) : date.string(from: end) + " " + time.string(from: end)
+            return (date.string(from: start) + " – " + length, time.string(from: start), endLabel, true)
         }
-        guard let end = DJConnectHistoryEntry.date(endValue), end >= start else {
-            return (date.string(from: start), time.string(from: start), unknownEnd, false)
-        }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = locale; calendar.timeZone = timeZone
-        let duration = DateComponentsFormatter()
-        duration.calendar = calendar; duration.unitsStyle = .full
-        duration.allowedUnits = end.timeIntervalSince(start) >= 3600 ? [.hour, .minute] : [.minute]
-        duration.zeroFormattingBehavior = .dropAll
-        let elapsed = end.timeIntervalSince(start)
-        let length = elapsed < 60
-            ? DJConnectLocalization.localized(key: "ui.session.history.less_than_minute", language: language)
-            : duration.string(from: floor(elapsed / 60) * 60) ?? ""
-        let endLabel = calendar.isDate(start, inSameDayAs: end) ? time.string(from: end) : date.string(from: end) + " " + time.string(from: end)
-        return (date.string(from: start) + " – " + length, time.string(from: start), endLabel, true)
     }
 
+}
+
+/// Reuse immutable formatting configuration as rows enter the viewport. One
+/// locale/time-zone environment only; retain no session values or rendered labels.
+private final class SessionArchiveFormatters: @unchecked Sendable {
+    static let shared = SessionArchiveFormatters()
+
+    private struct Key: Equatable {
+        let language: String
+        let timeZone: TimeZone
+        let systemLocale: Locale
+        let systemCalendar: Calendar
+    }
+
+    struct Styles {
+        let date = DateFormatter()
+        let time = DateFormatter()
+        let minutes = DateComponentsFormatter()
+        let hoursAndMinutes = DateComponentsFormatter()
+        let calendar: Calendar
+
+        init(language: String, timeZone: TimeZone) {
+            let locale = Locale(identifier: language)
+            date.locale = locale; date.timeZone = timeZone
+            date.setLocalizedDateFormatFromTemplate("EEE d MMMM yyyy")
+            time.locale = locale; time.timeZone = timeZone; time.dateFormat = "HH:mm"
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.locale = locale; calendar.timeZone = timeZone
+            self.calendar = calendar
+            for formatter in [minutes, hoursAndMinutes] {
+                formatter.calendar = calendar
+                formatter.unitsStyle = .full
+                formatter.zeroFormattingBehavior = .dropAll
+            }
+            minutes.allowedUnits = [.minute]
+            hoursAndMinutes.allowedUnits = [.hour, .minute]
+        }
+    }
+
+    private let lock = NSLock()
+    private var cached: (Key, Styles)?
+
+    func withStyles<Result>(language: String, timeZone: TimeZone, _ use: (Styles) -> Result) -> Result {
+        let key = Key(language: language, timeZone: timeZone, systemLocale: .current, systemCalendar: .current)
+        lock.lock(); defer { lock.unlock() }
+        if let (previousKey, styles) = cached, previousKey == key { return use(styles) }
+        let styles = Styles(language: language, timeZone: timeZone)
+        cached = (key, styles)
+        return use(styles)
+    }
 }
 
 /// Native presentation only: all writes, pending intent and confirmation belong to AppModel.
