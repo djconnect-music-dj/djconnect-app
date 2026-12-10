@@ -189,7 +189,7 @@ struct SessionForecastContent: View {
             VStack(alignment: .leading, spacing: 12) {
                 let mood = model.isDemoMode ? model.activeDJSession?.selectedMood : model.sessionForecastRefreshScope?.mood
                 let isPlaying = model.isPlaying && model.playback?.hasPlayback != false
-                SessionHorizonHero(theme: .init(sessionMood: mood), isPlaying: isPlaying)
+                SessionHorizonHero(theme: .init(sessionMood: mood), isPlaying: isPlaying, pausesOutsideScrollViewport: true)
                 Text(text("ui.session.forecast.title")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Text(text("ui.session.forecast.notice")).font(.callout).foregroundStyle(.secondary)
                 if model.isDemoMode {
@@ -256,6 +256,8 @@ struct SessionForecastContent: View {
 struct SessionHorizonHero: View {
     let theme: DJConnectSessionMoodTheme
     let isPlaying: Bool
+    var pausesOutsideScrollViewport = false
+    @State private var artworkVisible = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -300,7 +302,7 @@ struct SessionHorizonHero: View {
         let colors = palette
         GeometryReader { geometry in
             let artwork = artwork(size: geometry.size, colors: colors)
-            if isPlaying && !reduceMotion && scenePhase == .active {
+            if isPlaying && !reduceMotion && scenePhase == .active && (!pausesOutsideScrollViewport || artworkVisible) {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { clock in
                     let cycleDuration = 9.0
                     let seconds = clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycleDuration)
@@ -316,6 +318,12 @@ struct SessionHorizonHero: View {
             }
         }
         .frame(height: 132)
+        .onScrollVisibilityChange(threshold: 0.001) {
+            if pausesOutsideScrollViewport { artworkVisible = $0 }
+        }
+        .onDisappear {
+            if pausesOutsideScrollViewport { artworkVisible = false }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .padding(8)
         .djSessionFrostedSurface(
