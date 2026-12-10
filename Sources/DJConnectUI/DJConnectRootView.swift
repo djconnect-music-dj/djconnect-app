@@ -4184,6 +4184,7 @@ actor DJConnectArtworkDataCache {
 
     private var entries: [URL: Entry] = [:]
     private var failedUntil: [URL: Date] = [:]
+    private var nextExpirySweep: Date?
     private let ttl: TimeInterval = 24 * 60 * 60
     private let failureTTL: TimeInterval = 3
     private let maxEntries = 180
@@ -4204,6 +4205,7 @@ actor DJConnectArtworkDataCache {
     // waiter may resume before the download owner has inserted the cache row.
     func decodedInput(for url: URL) async throws -> (Data, Date?) {
         let now = Date()
+        pruneExpiredIfDue(at: now)
         if let entry = entries[url], entry.expiresAt > now {
             return (entry.data, entry.expiresAt)
         }
@@ -4243,13 +4245,16 @@ actor DJConnectArtworkDataCache {
             let data = download.data
             if let deadline = download.expiresAt, deadline > Date() {
                 entries[url] = Entry(data: data, tint: nil, expiresAt: deadline)
+                noteExpiry(deadline)
             }
             failedUntil.removeValue(forKey: url)
             trimIfNeeded()
             return (data, download.expiresAt)
         } catch {
             if !(error is CancellationError), (error as? URLError)?.code != .cancelled {
-                failedUntil[url] = Date().addingTimeInterval(failureTTL)
+                let deadline = Date().addingTimeInterval(failureTTL)
+                failedUntil[url] = deadline
+                noteExpiry(deadline)
             }
             throw error
         }
@@ -4282,6 +4287,21 @@ actor DJConnectArtworkDataCache {
     func cachedTint(for url: URL, at now: Date = Date()) -> DJConnectArtworkTintSnapshot? {
         guard let entry = entries[url], entry.expiresAt > now, let color = entry.tint else { return nil }
         return DJConnectArtworkTintSnapshot(color: color, expiresAt: entry.expiresAt)
+    }
+
+    /// Reclaim expired byte payloads and cooldown keys before the next
+    /// artwork demand; no background timer or cacheable-request changes.
+    private func noteExpiry(_ deadline: Date) {
+        if nextExpirySweep.map({ deadline < $0 }) ?? true { nextExpirySweep = deadline }
+    }
+
+    private func pruneExpiredIfDue(at now: Date) {
+        guard let nextExpirySweep, nextExpirySweep <= now else { return }
+        entries = entries.filter { $0.value.expiresAt > now }
+        failedUntil = failedUntil.filter { $0.value > now }
+        self.nextExpirySweep = nil
+        for entry in entries.values { noteExpiry(entry.expiresAt) }
+        for deadline in failedUntil.values { noteExpiry(deadline) }
     }
 
     private func trimIfNeeded() {
