@@ -242,10 +242,19 @@ let djConnectIconGradient = LinearGradient(
 struct DJConnectHeroGlyph: View {
     let systemImage: String
     var assetName: String? = nil
+    var pausesOutsideScrollViewport = false
+    @State private var artworkVisible = false
 
     var body: some View {
-        DJConnectHeroShine(artwork: symbol.foregroundStyle(djConnectIconGradient))
+        DJConnectHeroShine(artwork: symbol.foregroundStyle(djConnectIconGradient),
+                           animationEnabled: !pausesOutsideScrollViewport || artworkVisible)
             .frame(width: 72, height: 72)
+            .onScrollVisibilityChange(threshold: 0.001) {
+                if pausesOutsideScrollViewport { artworkVisible = $0 }
+            }
+            .onDisappear {
+                if pausesOutsideScrollViewport { artworkVisible = false }
+            }
     }
 
     @ViewBuilder private var symbol: some View {
@@ -263,13 +272,14 @@ struct DJConnectHeroGlyph: View {
 
 struct DJConnectHeroShine<Artwork: View>: View {
     let artwork: Artwork
+    var animationEnabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var startedAt = ProcessInfo.processInfo.systemUptime
 
     var body: some View {
         Group {
-            if reduceMotion || scenePhase != .active {
+            if reduceMotion || scenePhase != .active || !animationEnabled {
                 illuminatedArtwork(angle: nil)
             } else {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in

@@ -114,6 +114,11 @@ struct ForYouMoodLandscapeStyle: Equatable {
         }
     }
     func elevation(x: Double, layer: Int, seed: Double, direction: String, genre: String = "", horizon: Double, depth: Double, phase: Double) -> Double {
+        elevation(x: x, layer: layer, seed: seed, horizon: horizon, depth: depth, phase: phase,
+                  genreStyle: ForYouGenreLandscapeStyle(genre: genre, direction: direction))
+    }
+    func elevation(x: Double, layer: Int, seed: Double, horizon: Double, depth: Double, phase: Double,
+                   genreStyle: ForYouGenreLandscapeStyle) -> Double {
         let offset = Double(layer) * 0.7 + seed * 4
         let wave: Double
         switch theme {
@@ -128,8 +133,7 @@ struct ForYouMoodLandscapeStyle: Equatable {
             wave = sin(x * 10 + offset + phase) * 0.13
                 + cos(x * 18 - offset - phase * 1.4) * 0.07
         }
-        let terrain = ForYouGenreLandscapeStyle(genre: genre, direction: direction)
-            .elevation(x: x, layer: layer, phase: phase)
+        let terrain = genreStyle.elevation(x: x, layer: layer, phase: phase)
         return min(0.94, max(0.16, horizon + depth * 0.38 - (wave * 0.22 + terrain * 1.45) * (1 - depth * 0.5)))
     }
 }
@@ -189,6 +193,9 @@ struct ForYouLandscape: View {
 
     private func draw(in context: inout GraphicsContext, size: CGSize, phase: Double) {
         let width = size.width, height = size.height
+        let theme = self.theme, style = self.style
+        let colors = self.colors, seed = self.seed
+        let genreStyle = ForYouGenreLandscapeStyle(genre: recipe.genre, direction: recipe.artistic_direction)
         context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
             Gradient(colors: [Color(red: 0.06, green: 0.07, blue: 0.18)] + colors.map { $0.opacity(0.55) }),
             startPoint: .zero, endPoint: CGPoint(x: width, y: height)))
@@ -238,15 +245,14 @@ struct ForYouLandscape: View {
             path.move(to: CGPoint(x: 0, y: height))
             for step in 0...60 {
                 let x = Double(step) / 60
-                let y = style.elevation(x: x, layer: layer, seed: seed, direction: recipe.artistic_direction,
-                                        genre: recipe.genre, horizon: scene.horizon, depth: depth, phase: phase)
+                let y = style.elevation(x: x, layer: layer, seed: seed, horizon: scene.horizon, depth: depth,
+                                        phase: phase, genreStyle: genreStyle)
                 path.addLine(to: CGPoint(x: width * x, y: height * y))
             }
             path.addLine(to: CGPoint(x: width, y: height)); path.closeSubpath()
             context.fill(path, with: .color(colors[layer % colors.count].opacity(0.24 + depth * 0.40)))
             context.stroke(path, with: .color(.white.opacity((1 - depth) * 0.15)), lineWidth: 0.6)
         }
-        let genreStyle = ForYouGenreLandscapeStyle(genre: recipe.genre, direction: recipe.artistic_direction)
         switch genreStyle.motif {
         case .grid:
             // A neon perspective floor, distinct from the rock ridges and round islands.

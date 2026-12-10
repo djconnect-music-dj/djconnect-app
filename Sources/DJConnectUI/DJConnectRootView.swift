@@ -4088,8 +4088,15 @@ func makeArtworkImage(from data: Data) -> Image? {
     fileprivate func prepare(_ data: Data, for url: URL, expiresAt: Date?,
                              from source: DJConnectArtworkDataCache) async -> PreparedArtworkPixels? {
         guard let expiresAt, expiresAt > Date() else {
-            // Persist and coalesce only genuinely HTTP-cacheable artwork.
-            return await Task.detached(priority: .utility) { prepareArtworkPixels(data) }.value
+            // Do not share or retain uncached pixels. A departing row can
+            // cancel work that has not entered ImageIO; an active decode is synchronous.
+            let pending = Task.detached(priority: .utility) { () -> PreparedArtworkPixels? in
+                guard !Task.isCancelled else { return nil }
+                return prepareArtworkPixels(data)
+            }
+            return await withTaskCancellationHandler {
+                await pending.value
+            } onCancel: { pending.cancel() }
         }
         let key = DecodeKey(url: url, expiresAt: expiresAt, source: ObjectIdentifier(source))
         if let pending = inFlight[key] { return await pending.value }
@@ -4177,6 +4184,7 @@ actor DJConnectArtworkDataCache {
 
     private var entries: [URL: Entry] = [:]
     private var failedUntil: [URL: Date] = [:]
+    private var nextExpirySweep: Date?
     private let ttl: TimeInterval = 24 * 60 * 60
     private let failureTTL: TimeInterval = 3
     private let maxEntries = 180
@@ -4197,6 +4205,7 @@ actor DJConnectArtworkDataCache {
     // waiter may resume before the download owner has inserted the cache row.
     func decodedInput(for url: URL) async throws -> (Data, Date?) {
         let now = Date()
+        pruneExpiredIfDue(at: now)
         if let entry = entries[url], entry.expiresAt > now {
             return (entry.data, entry.expiresAt)
         }
@@ -4236,13 +4245,16 @@ actor DJConnectArtworkDataCache {
             let data = download.data
             if let deadline = download.expiresAt, deadline > Date() {
                 entries[url] = Entry(data: data, tint: nil, expiresAt: deadline)
+                noteExpiry(deadline)
             }
             failedUntil.removeValue(forKey: url)
             trimIfNeeded()
             return (data, download.expiresAt)
         } catch {
             if !(error is CancellationError), (error as? URLError)?.code != .cancelled {
-                failedUntil[url] = Date().addingTimeInterval(failureTTL)
+                let deadline = Date().addingTimeInterval(failureTTL)
+                failedUntil[url] = deadline
+                noteExpiry(deadline)
             }
             throw error
         }
@@ -4275,6 +4287,21 @@ actor DJConnectArtworkDataCache {
     func cachedTint(for url: URL, at now: Date = Date()) -> DJConnectArtworkTintSnapshot? {
         guard let entry = entries[url], entry.expiresAt > now, let color = entry.tint else { return nil }
         return DJConnectArtworkTintSnapshot(color: color, expiresAt: entry.expiresAt)
+    }
+
+    /// Reclaim expired byte payloads and cooldown keys before the next
+    /// artwork demand; no background timer or cacheable-request changes.
+    private func noteExpiry(_ deadline: Date) {
+        if nextExpirySweep.map({ deadline < $0 }) ?? true { nextExpirySweep = deadline }
+    }
+
+    private func pruneExpiredIfDue(at now: Date) {
+        guard let nextExpirySweep, nextExpirySweep <= now else { return }
+        entries = entries.filter { $0.value.expiresAt > now }
+        failedUntil = failedUntil.filter { $0.value > now }
+        self.nextExpirySweep = nil
+        for entry in entries.values { noteExpiry(entry.expiresAt) }
+        for deadline in failedUntil.values { noteExpiry(deadline) }
     }
 
     private func trimIfNeeded() {
@@ -5260,9 +5287,10 @@ private struct MusicDNASectionGrid: View {
         }
         if let basisSignals {
             musicDNAPanel {
-                if !basisTracks.isEmpty {
-                    MusicDNATrackListPanel(title: localizedKey(model.language, "ui.signals"), tracks: basisTracks, artworkURL: trackArtwork,
-                                           icon: "safari", identifier: "musicDNABasisTracksSection", limit: 4)
+                let tracks = basisTracks
+                if !tracks.isEmpty {
+                    MusicDNATrackListPanel(title: localizedKey(model.language, "ui.signals"), tracks: tracks, artworkURL: trackArtwork,
+                                           icon: "safari", identifier: "musicDNABasisTracksSection", limit: Self.basisTrackLimit)
                 } else {
                     MusicDNAPanel(title: localizedKey(model.language, "ui.signals"), value: basisSignals, icon: "safari")
                 }
@@ -5417,31 +5445,34 @@ private struct MusicDNASectionGrid: View {
         )
     }
 
+    private static let basisTrackLimit = 4
+
     private var basisTracks: [DJConnectMusicDNATrack] {
         let tracks: [DJConnectMusicDNATrack]
         if let basedOn = profile.basedOn, !basedOn.isEmpty {
-            tracks = basedOn.compactMap { signal in
+            guard basedOn.allSatisfy({ $0.title?.isEmpty == false && $0.artist?.isEmpty == false }) else { return [] }
+            tracks = basedOn.prefix(Self.basisTrackLimit).compactMap { signal in
                 guard let title = signal.title, !title.isEmpty, let artist = signal.artist, !artist.isEmpty else { return nil }
                 return DJConnectMusicDNATrack(title: title, artist: artist, album: signal.album)
             }
-            guard tracks.count == basedOn.count else { return [] }
         } else if let recent = profile.energyProfile?.recentSignals, !recent.isEmpty {
-            tracks = recent.compactMap { signal in
+            tracks = Array(recent.lazy.compactMap { signal in
                 guard let title = signal.title, !title.isEmpty else { return nil }
                 return DJConnectMusicDNATrack(title: title, artist: signal.artist, album: signal.album)
-            }
+            }.prefix(Self.basisTrackLimit))
         } else if let signals = profile.recommendationSignals, !signals.isEmpty {
-            tracks = signals.compactMap { signal in
+            guard signals.allSatisfy({ $0.title?.isEmpty == false && $0.artist?.isEmpty == false }) else { return [] }
+            tracks = signals.prefix(Self.basisTrackLimit).compactMap { signal in
                 guard let title = signal.title, !title.isEmpty, let artist = signal.artist, !artist.isEmpty else { return nil }
                 return DJConnectMusicDNATrack(title: title, artist: artist, album: signal.album)
             }
-            guard tracks.count == signals.count else { return [] }
         } else { return [] }
         let knownTracks = (profile.recentTracks ?? []) + (profile.recentFavoriteTracks ?? []) + profile.topTracksByRange.values.flatMap { $0 }
         func key(_ value: String?) -> String { (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         return tracks.map { track in
-            guard !key(track.title).isEmpty, !key(track.artist).isEmpty, !key(track.album).isEmpty else { return track }
-            let matches = knownTracks.filter { key($0.title) == key(track.title) && key($0.artist) == key(track.artist) && key($0.album) == key(track.album) }
+            let title = key(track.title), artist = key(track.artist), album = key(track.album)
+            guard !title.isEmpty, !artist.isEmpty, !album.isEmpty else { return track }
+            let matches = knownTracks.filter { key($0.title) == title && key($0.artist) == artist && key($0.album) == album }
             let identities = Set(matches.compactMap(\.uri))
             let images = Set(matches.compactMap(\.imageURL))
             guard identities.count == 1, images.count == 1 else { return track }
@@ -6876,7 +6907,8 @@ private struct MusicDiscoveryView: View {
     private var header: some View {
         DJConnectIntroductionCard(systemImage: "wand.and.stars",
             title: localizedKey(model.language, "ui.discover"),
-            message: localizedKey(model.language, "ui.learn.from.your.taste.and.listening.behavior.to.shape.recommendations"))
+            message: localizedKey(model.language, "ui.learn.from.your.taste.and.listening.behavior.to.shape.recommendations"),
+            pausesOutsideScrollViewport: true)
     }
 
 }
@@ -6887,10 +6919,11 @@ private struct DJConnectIntroductionCard: View {
     let systemImage: String
     let title: String
     let message: String
+    var pausesOutsideScrollViewport = false
 
     var body: some View {
         VStack(spacing: 16) {
-            DJConnectHeroGlyph(systemImage: systemImage)
+            DJConnectHeroGlyph(systemImage: systemImage, pausesOutsideScrollViewport: pausesOutsideScrollViewport)
             Text(title)
                 .font(.title2.weight(.bold))
                 .foregroundStyle(.white)
@@ -7619,13 +7652,14 @@ private struct MusicDNAMetricPanel: View {
 
 private struct MusicDNAHelixView: View {
     let moodStepIndex: Int
+    @State private var isInScrollViewport = true
 
     private var moodPalette: MusicDNAHelixMoodPalette {
         MusicDNAHelixMoodPalette(stepIndex: moodStepIndex)
     }
 
     var body: some View {
-        TimelineView(.animation) { timeline in
+        TimelineView(.animation(paused: !isInScrollViewport)) { timeline in
             Canvas { context, size in
                 let time = timeline.date.timeIntervalSinceReferenceDate
                 let palette = moodPalette
@@ -7662,6 +7696,9 @@ private struct MusicDNAHelixView: View {
                 }
             }
         }
+        // The enclosing VStack keeps the hero mounted offscreen. A small,
+        // positive threshold preserves motion down to the last visible pixel.
+        .onScrollVisibilityChange(threshold: 0.001) { isInScrollViewport = $0 }
     }
 }
 
@@ -11329,6 +11366,7 @@ private struct QueueOverflowText: View {
     @State private var availableWidth: CGFloat = 0
     @State private var textWidth: CGFloat = 0
     @State private var startedAt = Date.now
+    @State private var isMounted = false
 
     private var overflow: CGFloat { max(0, textWidth - availableWidth) }
     private var scrolls: Bool { !reduceMotion && availableWidth > 0 && overflow > 1 }
@@ -11348,7 +11386,7 @@ private struct QueueOverflowText: View {
             }
             .overlay(alignment: .leading) {
                 if scrolls {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isMounted)) { timeline in
                         label.fixedSize()
                             .offset(x: offset(at: timeline.date))
                     }
@@ -11358,6 +11396,10 @@ private struct QueueOverflowText: View {
             }
             .clipped()
             .accessibilityLabel(text)
+            // Lazy wide lists can retain rows and their TimelineViews after
+            // disappearance. Keep the existing elapsed phase for re-entry.
+            .onAppear { isMounted = true }
+            .onDisappear { isMounted = false }
             .onChange(of: text) { startedAt = .now }
             .onChange(of: overflow) { startedAt = .now }
             .onChange(of: scrolls) { startedAt = .now }
@@ -11429,10 +11471,10 @@ struct OutputSelectorView: View {
     @ObservedObject var model: DJConnectAppModel
     private var canUsePlayback: Bool { model.canUsePlaybackFeatures }
 
-    private var sortedOutputs: [DJConnectOutputDevice] {
-        model.availableOutputs.sorted { left, right in
-            let order = model.outputDisplayName(left).localizedStandardCompare(model.outputDisplayName(right))
-            return order == .orderedSame ? left.id < right.id : order == .orderedAscending
+    private var sortedOutputs: [(output: DJConnectOutputDevice, title: String)] {
+        model.availableOutputs.map { ($0, model.outputDisplayName($0)) }.sorted { left, right in
+            let order = left.title.localizedStandardCompare(right.title)
+            return order == .orderedSame ? left.output.id < right.output.id : order == .orderedAscending
         }
     }
 
@@ -11490,11 +11532,12 @@ struct OutputSelectorView: View {
     }
     private var outputChoices: some View {
         VStack(spacing: 8) {
-            ForEach(sortedOutputs) { output in
+            ForEach(sortedOutputs, id: \.output.id) { row in
+                let output = row.output
                 OutputDeviceChoiceRow(
                     language: model.language,
                     output: output,
-                    title: model.outputDisplayName(output),
+                    title: row.title,
                     isActive: output.active == true,
                     isPending: model.pendingOutputSelectionID == output.id,
                     volumeLabel: model.outputVolumeLabel(output),
@@ -16319,7 +16362,15 @@ private struct LocalGameSurface: View {
     @State private var flashUntil = Date.distantPast
     @State private var isPlaying = false
     @FocusState private var isGameFocused: Bool
-    private let tick = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
+    @State private var activeTick = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common)
+        .autoconnect().eraseToAnyPublisher()
+    private static let idleTick = Empty<Date, Never>(completeImmediately: false).eraseToAnyPublisher()
+
+    private var tick: AnyPublisher<Date, Never> {
+        let showsIdleStarfield = game == .asteroids && !reduceMotion
+        return isSurfaceVisible && scenePhase == .active && (isPlaying || showsIdleStarfield)
+            ? activeTick : Self.idleTick
+    }
     private var logicalCanvasSize: CGSize { boardSize(for: canvasSize) }
 
     private func boardSize(for viewport: CGSize) -> CGSize {
@@ -18188,6 +18239,33 @@ struct SettingsView: View {
     @State private var musicDNAImportPreview: DJConnectMusicDNAImportPreview?
     @State private var musicDNAImportStatus: MusicDNAImportStatus = .ready
 
+    @State private var musicDNAImportSelection: MusicDNAImportSelection?
+    @State private var musicDNAImportRequest: MusicDNAImportRequest?
+
+    private struct MusicDNAImportScope: Equatable {
+        let epoch: UUID
+        let owner: String?
+        let profile: String?
+    }
+
+    private struct MusicDNAImportSelection {
+        let id = UUID()
+        let scope: MusicDNAImportScope
+    }
+
+    private struct MusicDNAImportRequest {
+        let id = UUID()
+        let url: URL
+        let scope: MusicDNAImportScope
+    }
+
+    private var musicDNAImportScope: MusicDNAImportScope {
+        .init(epoch: model.sessionHistory.responseEpoch,
+              owner: model.sessionHistory.authorizedProfileID,
+              profile: model.musicDNAProfileResponse?.profileID)
+    }
+
+
     private var logLevelSelection: Binding<String> {
         Binding(get: { model.logLevel }, set: { next in
             diagnosticLogClearFailed = false
@@ -18337,6 +18415,9 @@ struct SettingsView: View {
             musicDNAImportStatus = .failed(localizedKey(model.language, "appModel.no.connection.to.home.assistant"))
             return
         }
+        musicDNAImportRequest = nil
+        let selection = MusicDNAImportSelection(scope: musicDNAImportScope)
+        musicDNAImportSelection = selection
         #if os(macOS)
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
@@ -18345,7 +18426,9 @@ struct SettingsView: View {
         panel.canChooseFiles = true
         panel.prompt = localizedKey(model.language, "ui.import")
         panel.begin { response in
+            guard musicDNAImportSelection?.id == selection.id else { return }
             guard response == .OK, let url = panel.url else {
+                musicDNAImportSelection = nil
                 return
             }
             handleMusicDNAImportSelection(.success([url]))
@@ -18356,24 +18439,42 @@ struct SettingsView: View {
     }
 
     private func handleMusicDNAImportSelection(_ result: Result<[URL], Error>) {
-        guard canUseMusicDNAImport else {
+        guard let selection = musicDNAImportSelection else { return }
+        let scope = selection.scope
+        musicDNAImportSelection = nil
+        guard scope == musicDNAImportScope, canUseMusicDNAImport else {
             musicDNAImportStatus = .failed(localizedKey(model.language, "appModel.no.connection.to.home.assistant"))
             return
         }
         do {
-            guard let url = try result.get().first else {
-                return
-            }
-            let shouldStopAccessing = url.startAccessingSecurityScopedResource()
-            defer {
-                if shouldStopAccessing {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-            let data = try Data(contentsOf: url)
-            musicDNAImportPreview = try model.previewMusicDNAImport(data: data)
-            musicDNAImportStatus = .ready
+            guard let url = try result.get().first else { return }
+            musicDNAImportRequest = .init(url: url, scope: scope)
         } catch {
+            musicDNAImportPreview = nil
+            musicDNAImportStatus = .failed(musicDNATransferErrorText(error))
+        }
+    }
+
+    private func prepareMusicDNAImport(_ request: MusicDNAImportRequest) async {
+        guard !Task.isCancelled, request.id == musicDNAImportRequest?.id else { return }
+        guard request.scope == musicDNAImportScope, canUseMusicDNAImport else {
+            musicDNAImportRequest = nil
+            return
+        }
+        let result: Result<DJConnectMusicDNAImportPreview, Error>
+        do {
+            result = .success(try await DJConnectMusicDNAImportPreviewWorker.shared.read(request.url))
+        } catch {
+            result = .failure(error)
+        }
+        guard !Task.isCancelled, request.id == musicDNAImportRequest?.id else { return }
+        musicDNAImportRequest = nil
+        guard request.scope == musicDNAImportScope, canUseMusicDNAImport else { return }
+        switch result {
+        case .success(let preview):
+            musicDNAImportPreview = preview
+            musicDNAImportStatus = .ready
+        case .failure(let error):
             musicDNAImportPreview = nil
             musicDNAImportStatus = .failed(musicDNATransferErrorText(error))
         }
@@ -18846,6 +18947,20 @@ struct SettingsView: View {
                 allowsMultipleSelection: false
             ) { result in
                 handleMusicDNAImportSelection(result)
+            }
+            .task(id: musicDNAImportRequest?.id, priority: .userInitiated) {
+                if let request = musicDNAImportRequest {
+                    await prepareMusicDNAImport(request)
+                }
+            }
+            .onChange(of: musicDNAImportScope) { _, _ in
+                musicDNAImportSelection = nil
+                musicDNAImportRequest = nil
+                musicDNAImportPreview = nil
+            }
+            .onDisappear {
+                musicDNAImportSelection = nil
+                musicDNAImportRequest = nil
             }
             .task {
                 model.refreshPermissionStatuses()

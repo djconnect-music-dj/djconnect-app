@@ -413,9 +413,26 @@ public extension DJConnectBroadcastState {
 }
 
 private func nativeDeadline(_ value: String) -> Date? {
-    let parser = ISO8601DateFormatter()
-    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return parser.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    NativeMomentDeadlineParser.shared.date(value)
+}
+
+// ISO8601DateFormatter is mutable. Serialize its use and keep only the two
+// formatters; authority, parsed deadlines and results are never cached.
+private final class NativeMomentDeadlineParser: @unchecked Sendable {
+    static let shared = NativeMomentDeadlineParser()
+    private let lock = NSLock()
+    private let fractional = ISO8601DateFormatter()
+    private let whole = ISO8601DateFormatter()
+
+    private init() {
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    }
+
+    func date(_ value: String) -> Date? {
+        lock.withLock {
+            fractional.date(from: value) ?? whole.date(from: value)
+        }
+    }
 }
 
 /// Inert reference to an already published subject. It grants no playback effects.
