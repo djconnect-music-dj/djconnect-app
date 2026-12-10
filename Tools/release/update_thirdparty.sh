@@ -71,10 +71,38 @@ if [[ "$found_packages" == "0" ]]; then
 fi
 
 found_projects=0
+project_number=0
 while IFS= read -r project; do
   found_projects=1
+  project_number=$((project_number + 1))
   log "Resolving Xcode package dependencies in ${project#$ROOT_DIR/}"
-  xcodebuild -resolvePackageDependencies -project "$project" 2>&1 | tee -a "$REPORT_FILE"
+  if [[ -n "${DJC_CI_SCRATCH:-}" ]]; then
+    resolver_dir="$DJC_CI_SCRATCH/package-resolution/$project_number"
+    mkdir -p "$resolver_dir"
+    scheme_dir="$project/xcshareddata/xcschemes"
+    if [[ "$project" == "$ROOT_DIR/DJConnectApp.xcodeproj" && -f "$scheme_dir/DJConnectMac.xcscheme" ]]; then
+      resolver_scheme=DJConnectMac
+    else
+      # Don't silently switch to a user-private scheme or shared DerivedData.
+      schemes=()
+      for scheme_file in "$scheme_dir"/*.xcscheme; do
+        [[ -f "$scheme_file" ]] || continue
+        scheme_name="${scheme_file##*/}"
+        schemes+=("${scheme_name%.xcscheme}")
+      done
+      if [[ "${#schemes[@]}" -ne 1 ]]; then
+        log "Cannot select a shared CI resolver scheme for ${project#$ROOT_DIR/}."
+        exit 2
+      fi
+      resolver_scheme="${schemes[0]}"
+    fi
+    # Xcode requires an explicit scheme with -derivedDataPath.
+    xcodebuild -resolvePackageDependencies -project "$project" -scheme "$resolver_scheme" \
+      -derivedDataPath "$resolver_dir/derived" \
+      -clonedSourcePackagesDirPath "$resolver_dir/sources" 2>&1 | tee -a "$REPORT_FILE"
+  else
+    xcodebuild -resolvePackageDependencies -project "$project" 2>&1 | tee -a "$REPORT_FILE"
+  fi
 done < <(find "$ROOT_DIR" \
   -path "$ROOT_DIR/.git" -prune -o \
   -path "$ROOT_DIR/.build" -prune -o \
