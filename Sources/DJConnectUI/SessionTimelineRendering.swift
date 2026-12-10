@@ -18,7 +18,7 @@ struct SessionTimelineRenderEntry: Equatable, Identifiable {
 @MainActor final class SessionTimelineRenderCache: ObservableObject {
     private var sessionID: String?
     private var epoch: UUID?
-    private var entries: [String: SessionTimelineRenderEntry] = [:]
+    private var positionsByID: [String: Int] = [:]
     private var sourceSnapshot: [DJConnectHistoryEntry]?
     private var preparedSnapshot: [SessionTimelineRenderEntry] = []
     private var validFrom: Date?
@@ -65,30 +65,45 @@ struct SessionTimelineRenderEntry: Equatable, Identifiable {
         }
         let visible = source.contains { $0.kind == .djPublication }
             ? source.filter { $0.kind != .djPublication } : source
-        var live: [String: SessionTimelineRenderEntry] = [:]
-        let result = visible.compactMap { entry -> SessionTimelineRenderEntry? in
+        var live: [String: Int] = [:]
+        var result: [SessionTimelineRenderEntry] = []
+        for entry in visible {
+            let previous = positionsByID[entry.id].map { preparedSnapshot[$0] }
             let prepared: SessionTimelineRenderEntry
-            if let previous = entries[entry.id], previous.entry == entry {
+            if let previous, previous.entry == entry {
                 prepared = previous
             } else {
                 let occurred = DJConnectHistoryEntry.date(entry.occurredAt)
                 prepared = SessionTimelineRenderEntry(entry: entry, occurredAt: occurred,
                     deadline: DJConnectHistoryEntry.date(entry.retainedUntil),
                     artworkDeadline: entry.sessionMedia?.artwork.expiresAt.flatMap(DJConnectHistoryEntry.date),
-                    message: DJConnectAskDJMessage(id: entries[entry.id]?.message.id ?? UUID(),
+                    message: DJConnectAskDJMessage(id: previous?.message.id ?? UUID(),
                         serverID: entry.originMessageID, clientMessageID: entry.clientMessageID,
                         role: entry.kind == .conversationUser ? .user : .dj,
                         text: entry.text ?? "", createdAt: occurred ?? .distantPast))
             }
-            guard prepared.isRetained(at: date) else { return nil }
-            live[entry.id] = prepared
-            return prepared
+            guard prepared.isRetained(at: date) else { continue }
+            live[entry.id] = result.count
+            result.append(prepared)
         }
-        entries = live // Drop removed/expired values immediately; no durable cache.
-        // Cache the whole preparation only while every input row is retained.
-        // Do not keep an extra copy of expired/withdrawn input rows here.
+        // Keep positions instead of a second full-width entry in a dictionary.
+        // The last row for duplicate IDs remains the reusable row.
         sourceSnapshot = result.count == visible.count ? visible : nil
-        preparedSnapshot = sourceSnapshot == nil ? [] : result
+        if sourceSnapshot != nil || live.count == result.count {
+            positionsByID = live
+            preparedSnapshot = result
+        } else {
+            // With a partial source, retain only the last admitted row per ID
+            // as before, not duplicate rows from the returned presentation.
+            var unique: [SessionTimelineRenderEntry] = []
+            unique.reserveCapacity(live.count)
+            for position in result.indices where live[result[position].id] == position {
+                live[result[position].id] = unique.count
+                unique.append(result[position])
+            }
+            positionsByID = live
+            preparedSnapshot = unique
+        }
         validFrom = date
         validUntil = result.flatMap { [$0.deadline, $0.artworkDeadline].compactMap { $0 } }
             .filter { $0 > date }.min()
@@ -113,7 +128,7 @@ struct SessionTimelineRenderEntry: Equatable, Identifiable {
     }
 
     func clear() {
-        sessionID = nil; epoch = nil; entries.removeAll()
+        sessionID = nil; epoch = nil; positionsByID.removeAll()
         sourceSnapshot = nil; preparedSnapshot = []; validFrom = nil; validUntil = nil
         flowProjection = nil
     }
