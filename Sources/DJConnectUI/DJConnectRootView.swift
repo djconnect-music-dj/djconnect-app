@@ -16355,7 +16355,15 @@ private struct LocalGameSurface: View {
     @State private var flashUntil = Date.distantPast
     @State private var isPlaying = false
     @FocusState private var isGameFocused: Bool
-    private let tick = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
+    @State private var activeTick = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common)
+        .autoconnect().eraseToAnyPublisher()
+    private static let idleTick = Empty<Date, Never>(completeImmediately: false).eraseToAnyPublisher()
+
+    private var tick: AnyPublisher<Date, Never> {
+        let showsIdleStarfield = game == .asteroids && !reduceMotion
+        return isSurfaceVisible && scenePhase == .active && (isPlaying || showsIdleStarfield)
+            ? activeTick : Self.idleTick
+    }
     private var logicalCanvasSize: CGSize { boardSize(for: canvasSize) }
 
     private func boardSize(for viewport: CGSize) -> CGSize {
