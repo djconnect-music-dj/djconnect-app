@@ -5039,7 +5039,7 @@ public struct DJConnectMusicDiscoverySection: Codable, Identifiable, Equatable, 
     public var isDisplayable: Bool {
         !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !visibleItems.isEmpty
+            && items.contains(where: \.isDisplayable)
     }
 }
 

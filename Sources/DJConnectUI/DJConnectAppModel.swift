@@ -22248,11 +22248,20 @@ func currentMusicDNAArtworkReference(discovery: DJConnectMusicDiscoveryResponse?
                                      uri: String?, artist: Bool, at date: Date = Date()) -> String? {
     guard let discovery, discovery.success, let profileID, !profileID.isEmpty,
           discovery.profileID == profileID, let uri, !uri.isEmpty else { return nil }
-    let references = Set(discovery.visibleSections.flatMap(\.visibleItems).filter {
-        $0.uri == uri && $0.kind == (artist ? .artist : .track)
-            && ($0.imageExpiresAt.map { $0 > date } ?? true)
-    }.compactMap { $0.imageURL?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
-    return references.count == 1 ? references.first : nil
+    let kind: DJConnectMusicDiscoveryItemKind = artist ? .artist : .track
+    var reference: String?
+    for section in discovery.visibleSections {
+        for item in section.items where item.uri == uri && item.kind == kind && item.isDisplayable {
+            guard item.imageExpiresAt.map({ $0 > date }) ?? true,
+                  let value = item.imageURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty else { continue }
+            // Two different eligible references can never be made unique by
+            // another item. Never choose between conflicting image grants.
+            if let reference, reference != value { return nil }
+            reference = value
+        }
+    }
+    return reference
 }
 
 func conversationPresentationDeadline(_ response: DJConnectAskDJMessageResponse, now: Date = Date()) -> Date? {
