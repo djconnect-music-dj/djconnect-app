@@ -1218,9 +1218,10 @@ private struct SessionPlaybackEqualizer: View {
     let isPlaying: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isMounted = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !isPlaying || scenePhase != .active || reduceMotion)) { clock in
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !isMounted || !isPlaying || scenePhase != .active || reduceMotion)) { clock in
             Canvas { context, size in
                 let time = clock.date.timeIntervalSinceReferenceDate
                 let animated = isPlaying && scenePhase == .active && !reduceMotion
@@ -1234,6 +1235,10 @@ private struct SessionPlaybackEqualizer: View {
                 }
             }
         }
+        // Lazy Flow retains the subtree after it leaves the viewport.
+        // Stop the decorative clock without changing its phase on return.
+        .onAppear { isMounted = true }
+        .onDisappear { isMounted = false }
         .allowsHitTesting(false)
     }
 }
