@@ -560,7 +560,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var pendingAskDJNotificationAuthorizationContinuation: CheckedContinuation<Bool, Never>?
     private var watchAlertPermissionRequestInProgress = false
     private var watchAlertExplanationContinued = false
-    private var pendingWatchAlertPermissionCommit: (scope: String, request: UUID, askDJ: Bool, signedMomentsOn: Bool)?
+    private var pendingWatchAlertPermissionCommit: (scope: String, request: UUID, askDJ: Bool, signedMomentsOn: Bool, askActionRevision: UInt64?)?
+    // Provenance only; this property does not issue, persist, or grant a native role.
+    private var watchAskDJExplicitAction = WatchAskDJExplicitAction()
     private var currentAPNsPushToken: String?
     private var shouldBypassMicrophonePermissionExplanationOnce = false
     private var shouldBypassVoiceActivationPermissionExplanationOnce = false
@@ -3535,14 +3537,27 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     func setWatchAskDJNotificationsAllowed(_ enabled: Bool) {
-        setWatchVisiblePushChoices(askDJ:enabled,signedMomentsOn:false,recheckStoredChoice:enabled)
+        setWatchVisiblePushChoices(askDJ:enabled,signedMomentsOn:false,recheckStoredChoice:enabled,origin:.explicitAskDJ)
     }
 
     func setWatchVisiblePushChoices(askDJ: Bool, signedMomentsOn: Bool, recheckStoredChoice: Bool = false) {
+        setWatchVisiblePushChoices(askDJ:askDJ,signedMomentsOn:signedMomentsOn,recheckStoredChoice:recheckStoredChoice,
+                                   origin:.combinedOrBookkeeping)
+    }
+
+    private func setWatchVisiblePushChoices(askDJ: Bool, signedMomentsOn: Bool, recheckStoredChoice: Bool,
+                                            origin: WatchAskDJChoiceOrigin) {
         guard let scope = watchVisiblePushScope, !isDemoMode else { return }
         if !askDJ && watchAskDJNotificationsEnabled {
             invalidateWatchAlertPreferenceRequest()
             saveWatchAskDJChoice(scope:scope,askDJ:false)
+        }
+        let askActionRevision = watchAskDJExplicitAction.begin(origin:origin)
+        if !askDJ {
+            // Explicit OFF independently fences a pending ON, even when the legacy
+            // preference was already off and the original permission UI stays open.
+            watchAskDJExplicitAction.record(selection:askActionRevision,scope:scope,
+                                           request:watchAlertPermissionAttemptID,enabled:false)
         }
         guard isAppForeground, !watchAlertPermissionRequestInProgress, pendingWatchAlertPermissionCommit == nil,
               recheckStoredChoice || signedMomentsOn || askDJ != watchAskDJNotificationsEnabled else { return }
@@ -3590,7 +3605,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             }
             // The Apple sheet can briefly make the app inactive. Keep only the user's exact
             // pending choices in memory; apply only when the original scope is active again.
-            pendingWatchAlertPermissionCommit = (scope, request, askDJ, signedMomentsOn)
+            pendingWatchAlertPermissionCommit = (scope, request, askDJ, signedMomentsOn, askActionRevision)
             commitPendingWatchAlertPermissionIfForeground()
         }
     }
@@ -3634,10 +3649,15 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         if pending.askDJ != watchAskDJNotificationsEnabled {
             saveWatchAskDJChoice(scope:pending.scope,askDJ:pending.askDJ)
         }
+        if pending.askDJ {
+            watchAskDJExplicitAction.record(selection:pending.askActionRevision,scope:pending.scope,
+                                           request:pending.request,enabled:true)
+        }
         if pending.signedMomentsOn { submitSignedWatchMomentPreference(true) }
     }
 
     private func invalidateWatchAlertPreferenceRequest() {
+        watchAskDJExplicitAction.invalidate()
         watchAlertPermissionAttemptID = UUID()
         watchNotificationPreferenceRequest = UUID()
         pendingWatchAlertPermissionCommit = nil
