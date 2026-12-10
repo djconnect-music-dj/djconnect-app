@@ -223,6 +223,15 @@ jobs:
               test "$CANDIDATE_SHA" = 467977331240b9002848d53b0dae17621bf5e498
               manifest_file=PLATFORM_4_1_APPLE_40584_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.16 ;;
+            release-apple-internal-4.1.22-40590-performance-ipad-mini-mac-mini)
+              test "$GITHUB_REF" = refs/heads/main
+              test "$PLATFORM_VERSION" = 4.1
+              test "$TARGET_DEVICE" = macmini
+              test "$DJC_APPLE_RELAY_OPERATION" = deploy
+              test "$CANDIDATE_SHA" = cb2073fbc665534323c3835ae778d132acd74adc
+              test "$PAIRED_WATCH_VALIDATION" = disabled
+              manifest_file=PLATFORM_4_1_APPLE_40590_PERFORMANCE_IPAD_MINI_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.22 ;;
             release-apple-internal-4.1.21-40589-mac-mini)
               test "$GITHUB_REF" = refs/heads/main && test "$PLATFORM_VERSION" = 4.1
               test "$TARGET_DEVICE" = macmini
@@ -243,7 +252,7 @@ jobs:
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           core_manifest_ref=main
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini || "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-performance-ipad-mini-mac-mini ]]; then
             core_manifest_ref="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
             printf '%s' "$core_manifest_ref" | grep -Eq '^[0-9a-f]{40}$'
           fi
@@ -257,6 +266,22 @@ jobs:
           esac
           test "$(jq -r '.approval.state' "$manifest")" = APPROVED
           test "$(jq -r '.manifest_id' "$manifest")" = "$MANIFEST_ID"
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-performance-ipad-mini-mac-mini ]]; then
+            jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .platform_version == "4.1" and .release_version == "4.1.22" and
+              .release_profile == "INTERNAL_RELEASE" and
+              (.deployment_constraints as $c |
+                ($c.dispatch_now | sort) == ["ipad-mini","macmini"] and
+                $c.signing_receipt_only == [] and $c.watch_action == "none") and
+              (.repositories | length == 1) and
+              ([.repositories[] | select(.repository == $repo and .source_sha == $sha
+                and .version == "4.1.22" and (.build_number | tostring) == "40590")] | length == 1) and
+              (.artifact_bindings | length == 2 and ([.[].target_device] | sort) == ["ipad-mini","macmini"]
+                and all(.[]; .target == "apple_private_device" and .signing == "local_developer_provisioning_required"
+                  and (if .target_device == "ipad-mini" then has("paired_watch_validation") | not
+                       else .paired_watch_validation == "disabled" end)))
+            ' "$manifest" >/dev/null
+          fi
           if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
             jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" --arg target "macbook" --arg op "$DJC_APPLE_RELAY_OPERATION" '
               def bounded($allowed): type == "array" and length == (unique | length) and all(.[]; . as $d | $allowed | index($d) != null);
@@ -386,6 +411,10 @@ jobs:
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40584
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.19-40587-push-devices ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40587
+          elif [ "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-performance-ipad-mini-mac-mini ]; then
+            test "$TARGET_DEVICE" = macmini
+            test "$RELEASE_VERSION" = 4.1.22
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40590
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]; then
             test "$TARGET_DEVICE" = macmini
             test "$RELEASE_VERSION" = 4.1.21
@@ -412,7 +441,7 @@ jobs:
             test -s "$alert_receipt"
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40589
           fi
-          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini ]]; then
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-mac-mini || "$MANIFEST_ID" = release-apple-internal-4.1.22-40590-performance-ipad-mini-mac-mini ]]; then
             test "$TARGET_DEVICE" = macmini
             test -s "$alert_receipt" && test -s "$widget_receipt"
             if [[ "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only ]]; then exit 0; fi
