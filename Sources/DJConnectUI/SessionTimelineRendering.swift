@@ -63,7 +63,8 @@ struct SessionTimelineRenderEntry: Equatable, Identifiable {
            Self.matchesVisibleSnapshot(source, cached: sourceSnapshot) {
             return preparedSnapshot
         }
-        let visible = source.filter { $0.kind != .djPublication }
+        let visible = source.contains { $0.kind == .djPublication }
+            ? source.filter { $0.kind != .djPublication } : source
         var live: [String: SessionTimelineRenderEntry] = [:]
         let result = visible.compactMap { entry -> SessionTimelineRenderEntry? in
             let prepared: SessionTimelineRenderEntry
@@ -100,11 +101,9 @@ struct SessionTimelineRenderEntry: Equatable, Identifiable {
         // The normal changed case is a new or revised latest row.
         guard source.count >= cached.count,
               source.last(where: { $0.kind != .djPublication }) == cached.last else { return false }
-        // A receipt that becomes visible changes the projected count even
-        // when the first and last retained values stay the same.
-        var visibleCount = 0
-        for position in source.indices where source[position].kind != .djPublication { visibleCount += 1 }
-        guard visibleCount == cached.count else { return false }
+        // A complete visible array may share immutable storage with the
+        // live source. If receipts are present, compare its projection in place.
+        if source.count == cached.count { return source == cached }
         var index = 0
         for position in source.indices where source[position].kind != .djPublication {
             guard index < cached.count, source[position] == cached[index] else { return false }
