@@ -62,8 +62,10 @@ private struct AlbumArtworkTonearm: View {
 struct AlbumArtworkPlaceholder: View {
     let tint: Color
     let isPlaying: Bool
+    var pausesWhenUnmounted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @State private var isMounted = false
     @State private var elapsedBeforePause: TimeInterval = 0
     @State private var spinningSince: Date?
 
@@ -81,7 +83,7 @@ struct AlbumArtworkPlaceholder: View {
                                          center: .center, startRadius: 0, endRadius: side * 0.46))
                     .frame(width: side * 0.92, height: side * 0.92)
                     .blur(radius: side * 0.06)
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !shouldSpin)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !shouldSpin || (pausesWhenUnmounted && !isMounted))) { context in
                     let elapsed = elapsedBeforePause + (spinningSince.map { max(0, context.date.timeIntervalSince($0)) } ?? 0)
                     ZStack {
                         Circle()
@@ -123,6 +125,9 @@ struct AlbumArtworkPlaceholder: View {
                 spinningSince = nil
             }
         }
+        // Suppress the unmounted draw clock without changing playback timing.
+        .onAppear { if pausesWhenUnmounted { isMounted = true } }
+        .onDisappear { if pausesWhenUnmounted { isMounted = false } }
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }

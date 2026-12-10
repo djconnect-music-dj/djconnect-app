@@ -684,7 +684,7 @@ struct NativeSessionMomentsView: View {
             playbackModel?.playback?.isPlaying != false && !artworkIsPaused
         return SessionCurrentColumns(stacked: stacksCurrentOnPhone) {
             CachedArtworkImage(url: musicArtworkURL, mode: .fit, usesAlbumGlassFrame: true, animatesArtworkChanges: true) {
-                AlbumArtworkPlaceholder(tint: djConnectAccent, isPlaying: isPlaying)
+                AlbumArtworkPlaceholder(tint: djConnectAccent, isPlaying: isPlaying, pausesWhenUnmounted: true)
             }
                 .aspectRatio(1, contentMode: .fit)
                 .djConnectBreathingArtwork(enabled: isPlaying)
