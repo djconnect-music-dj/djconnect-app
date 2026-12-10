@@ -11356,6 +11356,7 @@ private struct QueueOverflowText: View {
     @State private var availableWidth: CGFloat = 0
     @State private var textWidth: CGFloat = 0
     @State private var startedAt = Date.now
+    @State private var isMounted = false
 
     private var overflow: CGFloat { max(0, textWidth - availableWidth) }
     private var scrolls: Bool { !reduceMotion && availableWidth > 0 && overflow > 1 }
@@ -11375,7 +11376,7 @@ private struct QueueOverflowText: View {
             }
             .overlay(alignment: .leading) {
                 if scrolls {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isMounted)) { timeline in
                         label.fixedSize()
                             .offset(x: offset(at: timeline.date))
                     }
@@ -11385,6 +11386,10 @@ private struct QueueOverflowText: View {
             }
             .clipped()
             .accessibilityLabel(text)
+            // Lazy wide lists can retain rows and their TimelineViews after
+            // disappearance. Keep the existing elapsed phase for re-entry.
+            .onAppear { isMounted = true }
+            .onDisappear { isMounted = false }
             .onChange(of: text) { startedAt = .now }
             .onChange(of: overflow) { startedAt = .now }
             .onChange(of: scrolls) { startedAt = .now }
