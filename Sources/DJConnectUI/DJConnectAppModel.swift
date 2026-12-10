@@ -3703,9 +3703,13 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     func outputUsesLocalBluetooth(_ output: DJConnectOutputDevice) -> Bool {
-        currentPlaybackUsesLocalBluetooth && output.cached != true &&
+        // Most rows cannot be this route. Check the row before inspecting all
+        // live outputs for competing local playback identities.
+        output.cached != true &&
         output.usesLocalBluetoothRoute(localDeviceName: localAudioRoute.localDeviceName,
-            playbackDeviceID: playback?.device?.id, hasBluetoothRoute: true, localDeviceTypes: localAudioRoute.localDeviceTypes)
+            playbackDeviceID: playback?.device?.id, hasBluetoothRoute: !localAudioRoute.bluetoothPortNames.isEmpty,
+            localDeviceTypes: localAudioRoute.localDeviceTypes) &&
+        currentPlaybackUsesLocalBluetooth
     }
 
     func outputDisplayName(_ output: DJConnectOutputDevice) -> String {

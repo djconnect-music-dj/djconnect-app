@@ -11471,10 +11471,10 @@ struct OutputSelectorView: View {
     @ObservedObject var model: DJConnectAppModel
     private var canUsePlayback: Bool { model.canUsePlaybackFeatures }
 
-    private var sortedOutputs: [DJConnectOutputDevice] {
-        model.availableOutputs.sorted { left, right in
-            let order = model.outputDisplayName(left).localizedStandardCompare(model.outputDisplayName(right))
-            return order == .orderedSame ? left.id < right.id : order == .orderedAscending
+    private var sortedOutputs: [(output: DJConnectOutputDevice, title: String)] {
+        model.availableOutputs.map { ($0, model.outputDisplayName($0)) }.sorted { left, right in
+            let order = left.title.localizedStandardCompare(right.title)
+            return order == .orderedSame ? left.output.id < right.output.id : order == .orderedAscending
         }
     }
 
@@ -11532,11 +11532,12 @@ struct OutputSelectorView: View {
     }
     private var outputChoices: some View {
         VStack(spacing: 8) {
-            ForEach(sortedOutputs) { output in
+            ForEach(sortedOutputs, id: \.output.id) { row in
+                let output = row.output
                 OutputDeviceChoiceRow(
                     language: model.language,
                     output: output,
-                    title: model.outputDisplayName(output),
+                    title: row.title,
                     isActive: output.active == true,
                     isPending: model.pendingOutputSelectionID == output.id,
                     volumeLabel: model.outputVolumeLabel(output),
