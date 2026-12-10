@@ -57,6 +57,9 @@ class ControllerPin:
     qualification_workflow_blob: str
     package_workflow_blob: str
     existing_private_asset_repository_id: int
+    # Explicit protected opt-in; old alert-only controller pins stay unchanged.
+    macos_widget_role: bool = False
+    mobile_playback_activity_role: bool = False
 
 
 @dataclass(frozen=True)
@@ -261,6 +264,10 @@ def run_internal_controller_reference(
                                          pin.verifier_revision, job.job_id, expires_at_ms, now_ms)
     coordinates.common()
     demand_profile = "ios_internal" if package.platform == "ios" else "macos_internal"
+    require(type(pin.macos_widget_role) is bool and type(pin.mobile_playback_activity_role) is bool)
+    with_playback = package.platform == "ios" and pin.mobile_playback_activity_role
+    with_mac_widget = package.platform == "macos" and pin.macos_widget_role
+    expected_profiles = {demand_profile, "macos_widget_internal"} if with_mac_widget else {demand_profile}
     initial = private_unsigned_path.lstat()
     require(stat.S_ISREG(initial.st_mode) and initial.st_nlink == 1 and initial.st_uid == os.getuid()
             and stat.S_IMODE(initial.st_mode) == 0o600 and 0 < initial.st_size <= MAX_UNSIGNED_BYTES)
@@ -273,10 +280,13 @@ def run_internal_controller_reference(
         if payload.get("kind") == "project_push_role_evidence_v1":
             records = payload.get("descriptors")
             require(type(records) is list and bool(records))
+            profiles = set()
             for record in records:
                 item = json.loads(record)
-                require(item.get("profile") == demand_profile and item.get("source_sha") == source
+                require(item.get("profile") in expected_profiles and item.get("source_sha") == source
                         and item.get("bundle_id") == package.bundle_id and item.get("build") == package.build)
+                profiles.add(item["profile"])
+            require(profiles == expected_profiles and (not with_mac_widget or len(records) == 2))
         else:
             require(payload.get("kind") == "project_push_redacted_verification_v1")
         return publish_redacted(artifact_name=artifact_name, member_name=member_name, json_bytes=json_bytes)
@@ -288,4 +298,8 @@ def run_internal_controller_reference(
                 _check_exact_package(file, private_unsigned_path, initial, package.package_sha256)
                 # Signature, full stable tree and exact signed executable are
                 # read inside the signer's same isolated staging lifetime.
+                if with_mac_widget:
+                    return emitter(privately_signed, coordinates, redacted_only, require_widget_role=True)
+                if with_playback:
+                    return emitter(privately_signed, coordinates, redacted_only, require_playback_role=True)
                 return emitter(privately_signed, coordinates, redacted_only)

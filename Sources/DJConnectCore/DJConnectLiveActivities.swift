@@ -688,6 +688,37 @@ public struct DJConnectWatchWidgetPushToken: Codable, Equatable, Sendable {
         return (framework, false)
     }
 
+    /// Reconcile the current Watch inventory with a callback that may have arrived
+    /// during the framework read. A pre-existing matching callback is not proof
+    /// that its bytes are still installed.
+    public static func currentInventoryCandidate(
+        matching environment: DJConnectPushEnvironment, framework: Self?,
+        callbackBeforeRead: Self?, callbackAfterRead: Self?
+    ) -> (token: Self, requiredCallback: Self?)? {
+        guard let framework, framework.signedEnvironment == environment else { return nil }
+        if let latest = callbackAfterRead, latest.token == framework.token,
+           latest.signedEnvironment != environment { return nil }
+        if callbackBeforeRead?.token == framework.token,
+           callbackBeforeRead?.signedEnvironment != environment,
+           !(callbackAfterRead?.token == framework.token && callbackAfterRead?.signedEnvironment == environment) {
+            return nil
+        }
+        if callbackAfterRead != callbackBeforeRead {
+            guard let latest = callbackAfterRead, latest.signedEnvironment == environment else { return nil }
+            return (latest, latest)
+        }
+        return (framework, callbackAfterRead)
+    }
+
+    /// Keep a framework token valid while the pre-read callback is unchanged,
+    /// or if its own matching callback arrives; any other rotation is new work.
+    public func matchesInventorySelection(in defaults: UserDefaults, requiredCallback: Self?) -> Bool {
+        guard let signedEnvironment else { return false }
+        let latest = Self.load(from: defaults)
+        if latest == requiredCallback { return true }
+        return latest?.token == token && latest?.signedEnvironment == signedEnvironment
+    }
+
     /// The matching callback also fences any later async work. If it carried
     /// the original candidate, its disappearance invalidates that candidate.
     public func matchesCurrentCallback(in defaults: UserDefaults, fromCallback: Bool) -> Bool {

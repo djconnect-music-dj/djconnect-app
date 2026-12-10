@@ -717,6 +717,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             return
         }
         currentAPNsPushToken = token
+        var nativeRegistrationOwnsCallback = false
         let protectedRelease = protectedWatchMomentReleaseEligible
         if (1...256).contains(deviceToken.count), signedWatchMomentConsentOn,
            !protectedRelease || isAppForeground,
@@ -734,13 +735,13 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 signedWatchMomentNativeAPNs = (binding, deviceToken)
                 pendingWatchMomentNativeToken = nil
                 if protectedRelease {
-                    presentProtectedWatchMomentIfCurrent(binding:binding,nativeToken:deviceToken)
+                    nativeRegistrationOwnsCallback = presentProtectedWatchMomentIfCurrent(binding:binding,nativeToken:deviceToken)
                 }
             }
         }
         UserDefaults.standard.removeObject(forKey: legacyPushTokenKey)
         logPush("received APNs token bytes=\(deviceToken.count) hex_length=\(token.count) push_token_present=true", level: .info)
-        if !watchNotificationCategories.isEmpty { registerStoredPushTokenIfPossible() }
+        if !nativeRegistrationOwnsCallback, !watchNotificationCategories.isEmpty { registerStoredPushTokenIfPossible() }
     }
 
     func handleRemoteNotificationRegistrationError(_ error: Error) {
@@ -1471,20 +1472,17 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
               DJConnectHybridTransport.trustedOrigin(baseURL), valid(),
               let environment = Self.verifiedWatchWidgetPushEnvironment() else { return }
         let placementEpoch = watchWidgetPlacementEpoch
-        let observed: DJConnectWatchWidgetPushToken?
-        if DJConnectWatchWidgetPushToken.load(from: defaults, matching: environment) == nil {
-            observed = try? await Self.currentOwnWatchWidgetPushToken(environment: environment)
-        } else {
-            observed = nil
-        }
+        let callbackBeforeRead = DJConnectWatchWidgetPushToken.load(from: defaults)
+        let observed = try? await Self.currentOwnWatchWidgetPushToken(environment: environment)
         guard watchWidgetEnrollmentTask == nil, Date() >= watchWidgetEnrollmentRetryAfter,
               valid(), companionPairingIntent?.identifier == pairing,
               watchWidgetPlacementEpoch == placementEpoch,
               nativePushOriginPairing == pairing, nativePushOrigin == baseURL.absoluteString else { return }
         // The callback may arrive while reading WidgetCenter; require the
         // actual embedded extension realm and never relabel a stored token.
-        guard let candidate = DJConnectWatchWidgetPushToken.registrationCandidate(
-            from: defaults, matching: environment, framework: observed) else { return }
+        guard let candidate = DJConnectWatchWidgetPushToken.currentInventoryCandidate(
+            matching: environment, framework: observed, callbackBeforeRead: callbackBeforeRead,
+            callbackAfterRead: DJConnectWatchWidgetPushToken.load(from: defaults)) else { return }
         let token = candidate.token
         let epoch = watchWidgetEpoch
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
@@ -1500,7 +1498,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                   session.settings.binding == scope.binding, session.session?.id == scope.session,
                   session.session?.confirmedMoodRevision == scope.moodRevision,
                   let group = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) else { return false }
-            return token.matchesCurrentCallback(in: group, fromCallback: candidate.fromCallback)
+            return token.matchesInventorySelection(in: group, requiredCallback: candidate.requiredCallback)
                 && self.stableInstallID == scope.owner
         }
         guard current() else { return }
@@ -3340,17 +3338,24 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         DJConnectWatchMomentEnrollment.currentAvailability == .needsProtectedCoreOwner
     }
 
-    private func presentProtectedWatchMomentIfCurrent(binding: WatchMomentCallbackBinding, nativeToken: Data) {
+    /// One registration owner for this callback. The legacy companion path
+    /// does not race the exact direct Watch registration and scope comparison.
+    private func presentProtectedWatchMomentIfCurrent(binding: WatchMomentCallbackBinding, nativeToken: Data) -> Bool {
         #if !targetEnvironment(simulator) && canImport(DeviceCheck)
         guard protectedWatchMomentReleaseEligible,
-              protectedWatchMomentTask == nil, protectedWatchMomentAttempted.count < 64,
               let pair = signedWatchMomentPair, pair.digest == binding.scope,
-              let operation = binding.receipt.operationID, binding.receipt.isOn else { return }
+              let operation = binding.receipt.operationID, binding.receipt.isOn,
+              let visibleScope = watchVisiblePushScope else { return false }
+        if protectedWatchMomentTask != nil { return true }
         let generation = signedWatchMomentGeneration
+        let askEnabled = watchAskDJNotificationsEnabled
+        let locale = currentRequestLocale
+        let replaces = DJConnectWatchVisiblePushChoice.load(from:.standard,scope:visibleScope).replacingRevokedID
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
             return !Task.isCancelled && self.isAppForeground && !self.isDemoMode &&
                 self.protectedWatchMomentReleaseEligible && self.signedWatchMomentConsentOn && self.signedWatchMomentGeneration == generation &&
+                self.watchAskDJNotificationsEnabled == askEnabled && self.watchVisiblePushScope == visibleScope &&
                 self.foregroundSessionAuthorizationEpoch == binding.epoch &&
                 self.signedWatchMomentPair?.digest == binding.scope &&
                 self.currentSignedWatchMomentReceipt == binding.receipt &&
@@ -3359,16 +3364,36 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         }
         let tokenDigest = Data(SHA256.hash(data:nativeToken)).map { String(format:"%02x",$0) }.joined()
         let attempt = "\(binding.scope)|\(binding.receipt.revision)|\(operation)|\(tokenDigest)"
-        guard isCurrent(), protectedWatchMomentAttempted.insert(attempt).inserted else { return }
+        guard isCurrent() else { return false }
+        if protectedWatchMomentAttempted.contains(attempt) { return true }
+        guard protectedWatchMomentAttempted.count < 64 else { return false }
         let client = DJConnectClient(baseURL:pair.origin,identity:identity,tokenStore:tokenStore)
+        let priorCompanionWrite = pushRegistrationTask
         protectedWatchMomentTask = Task { @MainActor [weak self] in
-            defer { self?.protectedWatchMomentTask = nil }
-            guard isCurrent() else { return }
+            defer {
+                self?.protectedWatchMomentTask = nil
+                // A genuinely different native token that arrived during the
+                // write may start its own guarded attempt, never replay the old one.
+                if let self, let latest = self.signedWatchMomentNativeAPNs,
+                   latest.token != nativeToken,
+                   self.presentProtectedWatchMomentIfCurrent(binding:latest.binding,nativeToken:latest.token) {
+                    // The new native writer owns the latest exact Ask choice too.
+                } else if let self, self.watchAskDJNotificationsEnabled != askEnabled {
+                    self.registerStoredPushTokenIfPossible()
+                }
+            }
+            await priorCompanionWrite?.value
+            guard let self, isCurrent(), self.protectedWatchMomentAttempted.insert(attempt).inserted else { return }
             // No replay of an uncertain result in the presenter. On another
             // process launch the private proof journal retains status-only semantics.
             try? await DJConnectWatchMomentEnrollment.presentProtectedFirstKey(on:client,
-                currentNativeToken:nativeToken,currentConfirmedConsent:binding.receipt,isCurrent:isCurrent)
+                currentNativeToken:nativeToken,currentConfirmedConsent:binding.receipt,
+                ordinaryAskDJEnabled:askEnabled,locale:locale,replacesRevokedRegistrationID:replaces,isCurrent:isCurrent)
+            if isCurrent(), askEnabled { self.refreshPushNotificationStatus() }
         }
+        return true
+        #else
+        return false
         #endif
     }
 
@@ -3672,6 +3697,11 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     func shouldRefreshForForegroundWatchMoment(_ intent: DJConnectWatchMomentOpenIntent) -> Bool {
         signedWatchMomentConsentOn && isAppForeground && canUseBackend && !isDemoMode &&
             intent.isPending() && foregroundSession.current()?.session?.id == intent.sessionID
+    }
+
+    func shouldPresentForegroundNativeWatchMoment(_ intent: DJConnectWatchMomentOpenIntent) -> Bool {
+        protectedWatchMomentReleaseEligible && hasCurrentSignedWatchMomentNativeToken &&
+            shouldRefreshForForegroundWatchMoment(intent)
     }
 
     @Published private(set) var watchHomeOpenSequence = 0
@@ -5953,7 +5983,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     private func registerStoredPushTokenIfPossible() {
-        guard !isDemoMode,
+        guard protectedWatchMomentTask == nil, !isDemoMode,
               canUseBackend,
               let scope = watchVisiblePushScope,
               let token = currentAPNsPushToken ?? UserDefaults.standard.string(forKey: legacyPushTokenKey),
@@ -6093,6 +6123,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         let scope = watchVisiblePushScope
         let token = currentAPNsPushToken ?? UserDefaults.standard.string(forKey: legacyPushTokenKey)
         let previous = pushRegistrationTask
+        let pendingNative = protectedWatchMomentTask
         pendingWatchPushRegistration = nil
         currentAPNsPushToken = nil
         UserDefaults.standard.removeObject(forKey: legacyPushTokenKey)
@@ -6108,6 +6139,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         let originalIdentity = identity
         pushRegistrationTask = Task { @MainActor in
             await previous?.value
+            await pendingNative?.value
             guard !Task.isCancelled, watchVisiblePushScope == scope, watchNotificationCategories.isEmpty else { return }
             do {
                 let _: DJConnectCommandResponse = try await sendCompanionHARequest(

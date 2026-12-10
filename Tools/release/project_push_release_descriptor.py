@@ -30,6 +30,8 @@ SCOPES = {
     "activitykit_update_scope": "neutral_existing_activity_v1",
     "activitykit_playback_update_scope": "private_existing_activity_playback_v1",
 }
+PLAYBACK_FIELD = "activitykit_playback_update_scope"
+PRIVATE_PLAYBACK_SCOPE = SCOPES[PLAYBACK_FIELD]
 WIDGET_SHARED = frozenset({
     "candidate_sha", "relay_source_sha", "repository", "run_id", "run_attempt", "distribution",
     "signed_team_id", "signed_bundle_build", "aps_environment_entitlement",
@@ -45,7 +47,7 @@ def _receipt(document):
     return payload
 
 
-def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None):
+def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, require_playback_role=False):
     """Project outputs of the existing verified readers, never arbitrary receipts."""
     host = _receipt(host_document)
     require(HOST_FIELDS <= host.keys() <= HOST_FIELDS | SCOPES.keys())
@@ -65,6 +67,9 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None):
     require(type(families) is list and all(type(value) is int for value in families)
             and families in ([1], [2], [1, 2]))
     platforms = tuple("ios" if family == 1 else "ipados" for family in families)
+    require(type(require_playback_role) is bool)
+    if require_playback_role:
+        require(host.get(PLAYBACK_FIELD) == PRIVATE_PLAYBACK_SCOPE)
     public = host["distribution"] == "testflight"
     base = {
         "schema_version": 1,
@@ -81,12 +86,11 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None):
         "apns_environment": "production" if public else "sandbox",
         "app_attest_environment": realm,
         "app_attest_signing_shape": realm,
-        # No ActivityKit scope in this catalog version. Do not equate signed
-        # support for existing activities with authority for all update shapes.
         "roles": ["ask_dj", "moments"],
         "expires_at_ms": expires_at_ms,
     }
-    out = [canonical(base | {"platform": platform}) for platform in platforms]
+    playback = {PLAYBACK_FIELD: PRIVATE_PLAYBACK_SCOPE, "roles": ["ask_dj", "live_activity", "moments"]} if require_playback_role else {}
+    out = [canonical(base | playback | {"platform": platform}) for platform in platforms]
     if widgets is not None:
         payload = _receipt(widgets)
         require(set(payload) == WIDGET_SHARED | {"schema_version", "kind", "host_receipt_sha256", "widget_targets"}
@@ -115,7 +119,7 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None):
     return tuple(out)
 
 
-def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms, now_ms):
+def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms, now_ms, require_playback_role=False):
     """Inspect an exact private iOS development signing output, without writing."""
     before = signed_tree_sha256(app)
     info, entitlements = read_signed_host(app, signing_requirement=SIGNING_REQUIREMENT)
@@ -126,7 +130,8 @@ def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_
         "repository": REPOSITORY, "candidate_sha": source_sha, "relay_source_sha": workflow_sha,
         "run_id": run_id, "run_attempt": run_attempt, "distribution": "development",
     }, info, entitlements, after, executable)
-    return _mobile_projection(host, expires_at_ms=expires_at_ms, now_ms=now_ms)
+    return _mobile_projection(host, expires_at_ms=expires_at_ms, now_ms=now_ms,
+                              require_playback_role=require_playback_role)
 
 
 def provenance_bytes(canonical_descriptor: bytes) -> bytes:

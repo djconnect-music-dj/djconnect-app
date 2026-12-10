@@ -224,7 +224,7 @@ def _watch_widget(app, *, qualification, ipa_digest, source_sha, tree, host, exp
     }),)
 
 def inspect_testflight_mobile_ipa(ipa: Path, *, source_sha, workflow_sha, run_id, run_attempt,
-                                  expires_at_ms, now_ms, qualified_watch_artifact=None):
+                                  expires_at_ms, now_ms, qualified_watch_artifact=None, require_playback_role=False):
     """Emit verified mobile roles and optional independently attested Smart Stack."""
     try:
         with _opened_verified_ipa(ipa) as (app, digest):
@@ -243,7 +243,8 @@ def inspect_testflight_mobile_ipa(ipa: Path, *, source_sha, workflow_sha, run_id
                 groups = grants.get("com.apple.security.application-groups")
                 require(isinstance(groups, list) and "group.dev.djconnect" in groups)
                 widget = widget_distribution(app, host, include_watch=False)
-            result = _mobile_projection(host, expires_at_ms=expires_at_ms, now_ms=now_ms, widgets=widget)
+            result = _mobile_projection(host, expires_at_ms=expires_at_ms, now_ms=now_ms, widgets=widget,
+                                        require_playback_role=require_playback_role)
             result += _watch_widget(app, qualification=qualified_watch_artifact, ipa_digest=digest,
                                     source_sha=source_sha, tree=tree, host=host, expires_at_ms=expires_at_ms)
             require(signed_tree_sha256(app) == tree)

@@ -610,3 +610,34 @@ private func decodeDirectActivityWire(_ wire: [String:Any]) throws -> DJConnectS
     let baseline = DJConnectSessionSurfaceSnapshot(observedAt:now)
     #expect(baseline.neutralActivityFreshness(at:now,systemStale:false) == now)
 }
+
+@Test func watchSmartStackLiveInventoryOutranksPreReadCallbackButFencesNewRotation() throws {
+    let name = "watch-widget-live-inventory-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    typealias Token = DJConnectWatchWidgetPushToken
+    func make(_ byte: UInt8, _ realm: DJConnectPushEnvironment) throws -> Token {
+        try #require(Token(token: Data(repeating: byte, count: 32), extensionBundleID: Token.extensionBundleID,
+                           widgetKinds: [Token.widgetKind], signedEnvironment: realm))
+    }
+    let old = try make(1, .production), inventory = try make(2, .production)
+    let rotated = try make(3, .production), wrongRealm = try make(2, .sandbox)
+    func select(_ framework: Token?, _ before: Token?, _ after: Token?) -> (token: Token, requiredCallback: Token?)? {
+        Token.currentInventoryCandidate(matching: .production, framework: framework,
+                                        callbackBeforeRead: before, callbackAfterRead: after)
+    }
+    try Token.replace(old, in: defaults)
+    let selected = try #require(select(inventory, old, old))
+    #expect(selected.token == inventory)
+    #expect(inventory.matchesInventorySelection(in: defaults, requiredCallback: selected.requiredCallback))
+    try Token.replace(inventory, in: defaults)
+    #expect(inventory.matchesInventorySelection(in: defaults, requiredCallback: selected.requiredCallback))
+    try Token.replace(rotated, in: defaults)
+    #expect(!inventory.matchesInventorySelection(in: defaults, requiredCallback: selected.requiredCallback))
+    #expect(select(inventory, old, rotated)?.token == rotated)
+    #expect(select(nil, old, old) == nil)
+    #expect(select(wrongRealm, old, old) == nil)
+    #expect(select(inventory, wrongRealm, wrongRealm) == nil)
+    #expect(select(inventory, old, wrongRealm) == nil)
+    #expect(select(inventory, old, nil) == nil)
+}

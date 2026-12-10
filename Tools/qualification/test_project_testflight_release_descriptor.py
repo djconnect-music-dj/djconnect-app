@@ -71,11 +71,11 @@ class TestFlightReleaseDescriptorFixtures(unittest.TestCase):
         grants = {mobile.BUNDLE_ID:self.host_grants, mobile.IOS_WIDGET:self.widget_grants}[identifier]
         return actual, grants
 
-    def inspect(self, signer=None):
+    def inspect(self, signer=None, **options):
         with patch.object(tf, "read_signed_host", side_effect=signer or self.signed), \
                 patch.object(mobile, "read_signed_host", side_effect=self.signed):
             rows = tf.inspect_testflight_mobile_ipa(self.ipa, source_sha="b"*40, workflow_sha="a"*40, run_id="11",
-                                                   run_attempt="2", expires_at_ms=9000, now_ms=1000)
+                                                   run_attempt="2", expires_at_ms=9000, now_ms=1000, **options)
         return tuple(json.loads(raw) for raw in rows)
 
     def test_exact_final_ipa_with_distinct_widgets_and_no_other_roles(self):
@@ -98,6 +98,23 @@ class TestFlightReleaseDescriptorFixtures(unittest.TestCase):
                 self.assertEqual(row["extension_executable_sha256"], hashlib.sha256(self.widget_bytes).hexdigest())
             else:
                 self.assertEqual(row["roles"], ["ask_dj", "moments"])
+
+    def test_playback_scope_never_attaches_to_widget_or_defaults_on(self):
+        self.build()
+        rows = self.inspect(require_playback_role=True)
+        self.assertEqual(len(rows), 4)
+        for row in rows:
+            if row["profile"] == "ios_widget_testflight":
+                self.assertEqual(row["roles"], ["widgetkit"])
+                self.assertNotIn("activitykit_playback_update_scope", row)
+            else:
+                self.assertEqual(row["roles"], ["ask_dj", "live_activity", "moments"])
+                self.assertEqual(row["activitykit_playback_update_scope"], "private_existing_activity_playback_v1")
+        self.info.pop("DJConnectOrdinaryActivityPlaybackUpdateScope")
+        self.info["DJConnectOrdinaryActivityKitUpdateScope"] = "neutral_existing_activity_v1"
+        self.build()
+        with self.assertRaises(InvalidReceipt):
+            self.inspect(require_playback_role=True)
 
     def test_widget_absent_is_not_authorized_and_wrong_roles_fail_closed(self):
         self.build(widget=False)
