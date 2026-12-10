@@ -1407,8 +1407,10 @@ struct SessionTimelineScreen: View {
             }
         } else { bulletins = [] }
         let requested = model.askDJMoments
-        let retained = retained.filter { entry in
-            filtersTimeline || !requested.owns(entry.entry.userRequested, sessionID: entry.entry.sessionID)
+        // The ownership predicate rejects every row outside a qualified
+        // requested moment. Keep the existing snapshot instead of copying it.
+        let retained = filtersTimeline || !requested.hasPriority ? retained : retained.filter { entry in
+            !requested.owns(entry.entry.userRequested, sessionID: entry.entry.sessionID)
         }
         let current = requested.hasPriority ? nil : activeSession?.broadcast.nativeCurrentMoment(at: now)
         let currentBulletinIDs: Set<String>
