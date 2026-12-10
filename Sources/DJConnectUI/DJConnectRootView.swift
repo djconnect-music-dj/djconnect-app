@@ -6903,7 +6903,8 @@ private struct MusicDiscoveryView: View {
     private var header: some View {
         DJConnectIntroductionCard(systemImage: "wand.and.stars",
             title: localizedKey(model.language, "ui.discover"),
-            message: localizedKey(model.language, "ui.learn.from.your.taste.and.listening.behavior.to.shape.recommendations"))
+            message: localizedKey(model.language, "ui.learn.from.your.taste.and.listening.behavior.to.shape.recommendations"),
+            pausesOutsideScrollViewport: true)
     }
 
 }
@@ -6914,10 +6915,11 @@ private struct DJConnectIntroductionCard: View {
     let systemImage: String
     let title: String
     let message: String
+    var pausesOutsideScrollViewport = false
 
     var body: some View {
         VStack(spacing: 16) {
-            DJConnectHeroGlyph(systemImage: systemImage)
+            DJConnectHeroGlyph(systemImage: systemImage, pausesOutsideScrollViewport: pausesOutsideScrollViewport)
             Text(title)
                 .font(.title2.weight(.bold))
                 .foregroundStyle(.white)
