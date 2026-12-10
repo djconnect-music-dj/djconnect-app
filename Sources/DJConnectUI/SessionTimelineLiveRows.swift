@@ -5,7 +5,7 @@ import DJConnectCore
 /// entry or gains retention from a render, scroll or cache read.
 enum SessionTimelineLiveRow: Identifiable {
     case history(SessionTimelineRenderEntry)
-    case bulletin(DJConnectMoment)
+    indirect case bulletin(DJConnectMoment)
     var id: String {
         switch self {
         case .history(let value): value.id

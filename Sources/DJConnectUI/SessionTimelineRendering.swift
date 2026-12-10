@@ -2,12 +2,26 @@ import SwiftUI
 import DJConnectCore
 
 /// Ephemeral render preparation only. Core remains the history and retention authority.
-struct SessionTimelineRenderEntry: Equatable, Identifiable {
+final class SessionTimelineRenderEntry: Equatable, Identifiable {
     let entry: DJConnectHistoryEntry
     let occurredAt: Date?
     let deadline: Date?
     let artworkDeadline: Date?
     let message: DJConnectAskDJMessage
+    init(entry: DJConnectHistoryEntry, occurredAt: Date?, deadline: Date?, artworkDeadline: Date?, message: DJConnectAskDJMessage) {
+        self.entry = entry
+        self.occurredAt = occurredAt
+        self.deadline = deadline
+        self.artworkDeadline = artworkDeadline
+        self.message = message
+    }
+
+    static func == (left: SessionTimelineRenderEntry, right: SessionTimelineRenderEntry) -> Bool {
+        left === right || (left.entry == right.entry && left.occurredAt == right.occurredAt &&
+            left.deadline == right.deadline && left.artworkDeadline == right.artworkDeadline &&
+            left.message == right.message)
+    }
+
     var id: String { entry.id }
     func isRetained(at date: Date) -> Bool {
         !entry.entryID.isEmpty && !entry.sessionID.isEmpty && entry.order > 0 &&
