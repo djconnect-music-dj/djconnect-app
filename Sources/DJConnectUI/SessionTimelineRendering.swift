@@ -58,11 +58,12 @@ struct SessionTimelineRenderEntry: Equatable, Identifiable {
                   at date: Date = Date()) -> [SessionTimelineRenderEntry] {
         if self.sessionID != sessionID || self.epoch != epoch { clear() }
         self.sessionID = sessionID; self.epoch = epoch
-        let visible = source.filter { $0.kind != .djPublication }
-        if sourceSnapshot == visible, let validFrom, date >= validFrom,
-           validUntil.map({ date < $0 }) ?? true {
+        if let sourceSnapshot, let validFrom, date >= validFrom,
+           validUntil.map({ date < $0 }) ?? true,
+           Self.matchesVisibleSnapshot(source, cached: sourceSnapshot) {
             return preparedSnapshot
         }
+        let visible = source.filter { $0.kind != .djPublication }
         var live: [String: SessionTimelineRenderEntry] = [:]
         let result = visible.compactMap { entry -> SessionTimelineRenderEntry? in
             let prepared: SessionTimelineRenderEntry
@@ -92,6 +93,26 @@ struct SessionTimelineRenderEntry: Equatable, Identifiable {
             .filter { $0 > date }.min()
         return result
     }
+    /// Compare the visible projection without copying wide retained rows on
+    /// warm scroll/status updates. The cold path still owns retention checks.
+    private static func matchesVisibleSnapshot(_ source: [DJConnectHistoryEntry], cached: [DJConnectHistoryEntry]) -> Bool {
+        if cached.isEmpty { return !source.contains { $0.kind != .djPublication } }
+        // The normal changed case is a new or revised latest row.
+        guard source.count >= cached.count,
+              source.last(where: { $0.kind != .djPublication }) == cached.last else { return false }
+        // A receipt that becomes visible changes the projected count even
+        // when the first and last retained values stay the same.
+        var visibleCount = 0
+        for position in source.indices where source[position].kind != .djPublication { visibleCount += 1 }
+        guard visibleCount == cached.count else { return false }
+        var index = 0
+        for position in source.indices where source[position].kind != .djPublication {
+            guard index < cached.count, source[position] == cached[index] else { return false }
+            index += 1
+        }
+        return index == cached.count
+    }
+
     func clear() {
         sessionID = nil; epoch = nil; entries.removeAll()
         sourceSnapshot = nil; preparedSnapshot = []; validFrom = nil; validUntil = nil
