@@ -97,6 +97,100 @@ class PrivateAppleArtifactTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_binding(**fixture)
 
+    def performance_40590(self, device):
+        approval = {
+            "ipad-mini": (862721958, "94eeef8f319af54941822cb767acdaf3e5aa0d843954b10bc0a0d198babde143"),
+            "macmini": (862721964, "06a6b42409d6db4ef115b62c0db5e73d9ecd7f604fabd563d52555d47b044f4f"),
+        }
+        manifest_id = "release-apple-internal-4.1.22-40590-performance-ipad-mini-mac-mini"
+        source_repository = "djconnect-music-dj/djconnect-app"
+        source_sha = "cb2073fbc665534323c3835ae778d132acd74adc"
+        repository_id = 1444773078
+        asset_id, checksum = approval[device]
+        return dict(manifest_id=manifest_id, source_repository=source_repository, source_sha=source_sha,
+                    device=device, repository_id=repository_id, asset_id=asset_id, checksum=checksum,
+                    manifest={
+                        "manifest_id": manifest_id,
+                        "status": "APPROVED_DEPLOYMENT_DISPATCH_PENDING",
+                        "approval": {"state": "APPROVED"},
+                        "platform_version": "4.1",
+                        "release_version": "4.1.22",
+                        "release_profile": "INTERNAL_RELEASE",
+                        "repositories": [{"repository": source_repository, "source_sha": source_sha,
+                                          "version": "4.1.22", "build_number": "40590"}],
+                        "deployment_constraints": {"dispatch_now": ["ipad-mini", "macmini"],
+                                                   "signing_receipt_only": [], "watch_action": "none",
+                                                   "macmini_action": "deploy"},
+                        "artifact_bindings": [
+                            {"target": "apple_private_device", "target_device": target,
+                             "signing": "local_developer_provisioning_required",
+                             "github_repository_id": repository_id, "github_release_asset_id": asset,
+                             "artifact_id": str(asset), "artifact_sha256": digest,
+                             **({"paired_watch_validation": "disabled"} if target == "macmini" else {})}
+                            for target, (asset, digest) in approval.items()
+                        ],
+                    })
+
+    def test_40590_performance_deploy_accepts_both_exact_private_bindings(self):
+        for device in ("ipad-mini", "macmini"):
+            with self.subTest(device=device):
+                fixture = self.performance_40590(device)
+                verify_binding(**fixture)
+                fixture["manifest"]["artifact_bindings"].reverse()
+                verify_binding(**fixture)
+
+    def test_40590_performance_rejects_bad_release_source_and_actions(self):
+        for field, value in (("device", "iphone"), ("device", "ipad"), ("device", "macbook"),
+                             ("device", "watch"), ("operation", "signed_host_receipt_only"),
+                             ("operation", "watch_install"), ("repository_id", 1),
+                             ("source_repository", "pcvantol/djconnect-app"),
+                             ("source_sha", "b" * 40), ("asset_id", 862721964),
+                             ("checksum", "6" * 64)):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                verify_binding(**(self.performance_40590("ipad-mini") | {field: value}))
+        for mapping, field, value in (
+            ("manifest", "platform_version", "4.0"), ("manifest", "release_version", "4.1.23"),
+            ("manifest", "release_profile", "PUBLIC_RELEASE"),
+            ("source", "version", "4.1.21"), ("source", "build_number", "40591"),
+            ("constraints", "dispatch_now", ["ipad-mini"]),
+            ("constraints", "dispatch_now", ["ipad-mini", "ipad-mini"]),
+            ("constraints", "dispatch_now", ["ipad-mini", "macmini", "iphone"]),
+            ("constraints", "signing_receipt_only", ["macmini"]),
+            ("constraints", "watch_action", "install"),
+            ("constraints", "macmini_action", "signed_host_receipt_only"),
+            ("constraints", "unexpected_action", "deploy"),
+        ):
+            fixture = self.performance_40590("ipad-mini")
+            manifest = fixture["manifest"]
+            where = {"manifest": manifest, "source": manifest["repositories"][0],
+                     "constraints": manifest["deployment_constraints"]}[mapping]
+            where[field] = value
+            with self.subTest(mapping=mapping, field=field, value=value), self.assertRaises(ValueError):
+                verify_binding(**fixture)
+
+    def test_40590_performance_requires_valid_nonselected_binding_too(self):
+        for field, value in (
+            ("target", "apple_watch_device"), ("target_device", "ipad-mini"),
+            ("github_repository_id", 123), ("github_release_asset_id", 862721958),
+            ("artifact_id", "862721958"), ("artifact_sha256", "9" * 64),
+            ("signing", "other"), ("paired_watch_validation", "required"),
+        ):
+            fixture = self.performance_40590("ipad-mini")
+            fixture["manifest"]["artifact_bindings"][1][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                verify_binding(**fixture)
+        for extra in ("row", "source", "watch"):
+            fixture = self.performance_40590("macmini")
+            manifest = fixture["manifest"]
+            if extra == "row":
+                manifest["artifact_bindings"].append({"target": "not-apple-private-device"})
+            elif extra == "source":
+                manifest["repositories"].append({"repository": "other/repo", "source_sha": "a" * 40})
+            else:
+                manifest["artifact_bindings"][0]["paired_watch_validation"] = None
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                verify_binding(**fixture)
+
     def push_40587_fixture(self, device):
         fixture = self.fixture(device)
         repo = "djconnect-music-dj/djconnect-app"
