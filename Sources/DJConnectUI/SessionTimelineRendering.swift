@@ -39,7 +39,14 @@ struct SessionTimelineRenderEntry: Equatable, Identifiable {
 
     func flowRows(retained: [SessionTimelineRenderEntry], broadcast: DJConnectBroadcastState?,
                   admitsLive: Bool, withdrawals: Set<String>, deadlines: [Date], at date: Date,
+                  presentsRows: Bool = true,
                   prepare: () -> [SessionTimelineLiveRow]) -> [SessionTimelineLiveRow] {
+        // Horizon still owns the same expiry clock and cached history snapshot.
+        // Its visible tree never consumes the merged Flow row projection.
+        guard presentsRows else {
+            flowProjection = nil
+            return []
+        }
         // Playback progress and unrelated broadcast fields do not affect admission.
         let input = FlowInput(retained: retained, session: broadcast?.session,
             playbackState: broadcast?.playback?.state, playbackItem: broadcast?.playback?.itemID,

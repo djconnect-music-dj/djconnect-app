@@ -655,7 +655,8 @@ struct SessionTimelineScreen: View {
                     let preparedEntries = renderCache.snapshot(entries, sessionID: sessionID, epoch: history.responseEpoch, at: now)
                     let rows = renderCache.flowRows(retained: preparedEntries, broadcast: activeSession?.broadcast,
                         admitsLive: !filtersTimeline && history.hasAuthorizedOwner && scenePhase == .active,
-                        withdrawals: history.withdrawnContentMoments, deadlines: retentionDeadlines, at: now) {
+                        withdrawals: history.withdrawnContentMoments, deadlines: retentionDeadlines, at: now,
+                        presentsRows: !displayingForecast) {
                         flowRows(preparedEntries, at: now)
                     }
                     GeometryReader { viewport in
