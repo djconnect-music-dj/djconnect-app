@@ -26,6 +26,9 @@ INSTALL_ID = "release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-
 SUCCESSOR_INSTALL_ID = "release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install"
 CONSOLIDATED_INSTALL_ID = "release-apple-internal-4.1.23-40591-iphone-watch-moment-protected-install"
 CONSOLIDATED_PRIOR_SIGNING_SHA = "37b7b20b7beaa04544dad9195bf16d46a8e56188"
+WATCH_RESUME_PARTIAL_RUN = "48782987188"
+WATCH_RESUME_PARTIAL_SHA = "912a751f43587cebb049e4f61ff9e16d082efef9"
+WATCH_RESUME_WORKFLOW = "apple-40591-private-watch-resume.yml"
 INSTALL_RELEASES = {INSTALL_ID: MANIFEST_ID, SUCCESSOR_INSTALL_ID: SUCCESSOR_MANIFEST_ID,
                     CONSOLIDATED_INSTALL_ID: CONSOLIDATED_MANIFEST_ID}
 INSTALL_ROLE = "watch_moment_paired_install_v1"
@@ -178,7 +181,7 @@ def seal_pair(phone, receipt, qualification_manifest_sha, output, env, home):
     put(output,canonical(public)+b"\n")
 
 
-def install_manifest(raw, digest, env):
+def install_manifest(raw, digest, env, *, watch_resume=False):
     require(valid(HEX,digest) and hashlib.sha256(raw).hexdigest()==digest)
     # Share all exact hosted-run guards. Only the explicit operation and
     # manifest ID differ; the original artifact/main SHA are still identical.
@@ -187,8 +190,12 @@ def install_manifest(raw, digest, env):
     qualification_id=INSTALL_RELEASES[install_id]
     version,build=paired_release(qualification_id)
     checked=dict(env,OPERATION="signed_host_receipt_only",MANIFEST_ID=qualification_id)
-    workflow_ref = (f"{REPOSITORY}/.github/workflows/apple-40591-private-paired-install.yml@refs/heads/main"
-                    if install_id == CONSOLIDATED_INSTALL_ID else WORKFLOW_REF)
+    if watch_resume:
+        require(install_id == CONSOLIDATED_INSTALL_ID)
+        workflow_ref = f"{REPOSITORY}/.github/workflows/{WATCH_RESUME_WORKFLOW}@refs/heads/main"
+    else:
+        workflow_ref = (f"{REPOSITORY}/.github/workflows/apple-40591-private-paired-install.yml@refs/heads/main"
+                        if install_id == CONSOLIDATED_INSTALL_ID else WORKFLOW_REF)
     facts=metadata(checked,workflow_ref=workflow_ref)
     m=read_json(raw)
     verify_binding(m,manifest_id=install_id,source_sha=facts["candidate_sha"],source_repository=REPOSITORY,
@@ -279,9 +286,24 @@ def verify_local_seal(p, remote_bytes, grant, facts, env, now):
     return s,archive,receipt
 
 
-def prepare_install(p, evidence, output, env, home):
+def validate_watch_resume(slot, evidence, grant):
+    prior_run=read_json(_read_regular(evidence/"partial-run.json",128*1024))
+    require(str(prior_run["id"])==WATCH_RESUME_PARTIAL_RUN and str(prior_run["run_attempt"])=="1"
+            and prior_run["head_sha"]==WATCH_RESUME_PARTIAL_SHA and prior_run["head_branch"]=="main"
+            and prior_run["status"]=="completed" and prior_run["conclusion"]=="failure"
+            and prior_run["event"]=="workflow_dispatch"
+            and prior_run["path"]==".github/workflows/apple-40591-private-paired-install.yml"
+            and prior_run["head_repository"]["id"]==1264041589)
+    prior_claim=slot/"install.claim"
+    private(prior_claim,0o600)
+    require(read_json(_read_regular(prior_claim,4096))=={"version":1,"deploy_run_id":WATCH_RESUME_PARTIAL_RUN,
+            "deploy_run_attempt":"1","seal_sha256":grant["qualification_seal_sha256"]})
+
+
+def prepare_install(p, evidence, output, env, home, *, watch_resume=False):
     with install_stage("manifest"):
-        facts,grant=install_manifest(_read_regular(p,64*1024),env["WATCH_CORE_MANIFEST_SHA256"],env)
+        facts,grant=install_manifest(_read_regular(p,64*1024),env["WATCH_CORE_MANIFEST_SHA256"],env,
+                                    watch_resume=watch_resume)
     with install_stage("hosted-evidence"):
         read=lambda name,limit: _read_regular(evidence/name,limit)
         remote=prior_seal_output(grant,facts,read_json(read("run.json",128*1024)),read_json(read("jobs.json",512*1024)),
@@ -290,7 +312,10 @@ def prepare_install(p, evidence, output, env, home):
         slot=local_slot(home,grant["qualification_run_id"],grant["qualification_run_attempt"])
         seal,archive,receipt=verify_local_seal(slot,remote,grant,facts,env,now_ms())
     with install_stage("claim"):
-        require(not (slot/"install.claim").exists())
+        claim=slot/("watch-resume.claim" if watch_resume else "install.claim")
+        if watch_resume:
+            validate_watch_resume(slot,evidence,grant)
+        require(not claim.exists() and not claim.is_symlink())
     with install_stage("snapshot"):
         output.mkdir(mode=0o700)
         # Install only the immutable snapshot that was checked, not a path that
@@ -317,14 +342,14 @@ def prepare_install(p, evidence, output, env, home):
         check_seal(seal,now_ms())
     with install_stage("claim"):
         # One claim before any device command; no uncertain/partial automatic retry.
-        put(slot/"install.claim",canonical({"version":1,"deploy_run_id":facts["run_id"],
+        put(claim,canonical({"version":1,"deploy_run_id":facts["run_id"],
             "deploy_run_attempt":facts["run_attempt"],"seal_sha256":grant["qualification_seal_sha256"]})+b"\n")
         sync_directory(slot)
 
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("phase",choices=("seal","prepare-install"))
+    parser.add_argument("phase",choices=("seal","prepare-install","prepare-watch-resume"))
     parser.add_argument("--subject",type=Path,required=True)
     parser.add_argument("--evidence",type=Path,required=True)
     parser.add_argument("--output",type=Path,required=True)
@@ -332,7 +357,8 @@ def main():
     if args.phase=="seal":
         seal_pair(args.subject,args.evidence,os.environ["WATCH_CORE_MANIFEST_SHA256"],args.output,os.environ,Path.home())
     else:
-        prepare_install(args.subject,args.evidence,args.output,os.environ,Path.home())
+        prepare_install(args.subject,args.evidence,args.output,os.environ,Path.home(),
+                        watch_resume=args.phase=="prepare-watch-resume")
 
 
 if __name__=="__main__":
