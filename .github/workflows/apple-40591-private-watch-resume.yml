@@ -1,0 +1,92 @@
+name: Apple 40591 private Watch-only continuation
+on:
+  workflow_dispatch:
+    inputs:
+      core_descriptor_sha:
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+jobs:
+  install:
+    runs-on: [self-hosted, macOS, ARM64, internal-release, macmini-build]
+    environment: apple-secure-distribution
+    timeout-minutes: 15
+    concurrency:
+      group: apple-40591-private-paired-install
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify partial pair deployment, then install only the existing signed Watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_DESCRIPTOR_SHA: ${{ inputs.core_descriptor_sha }}
+          IPHONE_UDID: ${{ secrets.DJCONNECT_APPLE_IPHONE_UDID }}
+          WATCH_UDID: ${{ secrets.DJCONNECT_APPLE_WATCH_UDID }}
+          SIGNING_IDENTITY: ${{ secrets.DJCONNECT_APPLE_DEVELOPMENT_SIGNING_IDENTITY }}
+          DJCONNECT_ARTIFACT_READ_TOKEN: ${{ vars.DJCONNECT_APPLE_ARTIFACT_CREDENTIAL_OWNER == 'organization' && secrets.DJCONNECT_APPLE_ORG_ARTIFACT_READ_TOKEN || secrets.DJCONNECT_APPLE_ARTIFACT_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RUNNER_NAME" = djconnect-apple-macos-macmini
+          printf '%s' "$CORE_DESCRIPTOR_SHA" | grep -Eq '^[0-9a-f]{40}$'
+          readback="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
+          test "$CORE_DESCRIPTOR_SHA" = "$readback"
+          private_tmp="$(mktemp -d)"
+          trap 'rm -rf "$private_tmp"' EXIT
+          descriptor="$private_tmp/descriptor.json"
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$CORE_DESCRIPTOR_SHA/docs/release/PLATFORM_4_1_APPLE_40591_PAIRED_INSTALL_DESCRIPTOR.json" --output "$descriptor"
+          test "$(shasum -a 256 "$descriptor" | awk '{print $1}')" = 47b7b199af29e5f635fcb8c24e486bff549feacd6056771b5f54b8d879db1a27
+          original="$private_tmp/signing-manifest.json"
+          manifest="$private_tmp/installation-manifest.json"
+          /usr/bin/python3 Tools/release/private_apple_40591_manifest.py \
+            PLATFORM_4_1_APPLE_40591_IPHONE_WATCH_MOMENT_ATTEST_SIGNING_MANIFEST.json \
+            "$(jq -er '.signing_manifest_sha256' "$descriptor")" "$original"
+          export CANDIDATE_SHA="$(jq -er '.product_sha' "$descriptor")"
+          export ARTIFACT_ID="$(jq -er '.artifact_bindings[0].artifact_id' "$original")"
+          export ARTIFACT_SHA256="$(jq -er '.artifact_bindings[0].artifact_sha256' "$original")"
+          export OPERATION=deploy
+          export MANIFEST_ID=release-apple-internal-4.1.23-40591-iphone-watch-moment-protected-install
+          jq --arg id "$MANIFEST_ID" --slurpfile approved "$descriptor" \
+            '.manifest_id=$id | .approval.effect="Install only the previously sealed iPhone and paired Watch package as reviewed in protected Core." | .deployment_constraints={dispatch_now:["iphone"],watch_moment_paired_install_v1:$approved[0].qualification}' \
+            "$original" > "$manifest"
+          export WATCH_CORE_MANIFEST_SHA256="$(shasum -a 256 "$manifest" | awk '{print $1}')"
+          test -n "$IPHONE_UDID" && test -n "$WATCH_UDID" && test "$IPHONE_UDID" != "$WATCH_UDID"
+          xcrun devicectl list devices --json-output "$private_tmp/devices.json" --timeout 20 >/dev/null 2>&1
+          jq -e --arg phone "$IPHONE_UDID" --arg watch "$WATCH_UDID" '
+            def approved($id;$kind): [.result.devices[] | select(.hardwareProperties.udid==$id and .hardwareProperties.deviceType==$kind and .hardwareProperties.reality=="physical" and .deviceProperties.developerModeStatus=="enabled")] | length==1;
+            approved($phone;"iPhone") and approved($watch;"appleWatch")
+          ' "$private_tmp/devices.json" >/dev/null
+          inventory() {
+            local device="$1" bundle="$2" destination="$3"
+            xcrun devicectl device info apps --device "$device" --json-output "$destination" --timeout 25 >/dev/null 2>&1
+            jq -er --arg bundle "$bundle" '[.result.apps[] | select(.bundleIdentifier==$bundle) | .bundleVersion] | if length==1 then .[0] else error("DJConnect inventory was not uniquely readable") end' "$destination"
+          }
+          phone_before="$(inventory "$IPHONE_UDID" dev.djconnect.ios "$private_tmp/phone-before.json")"
+          watch_before="$(inventory "$WATCH_UDID" dev.djconnect.ios.watch "$private_tmp/watch-before.json")"
+          test "$phone_before" = 40591
+          if [[ "$watch_before" = 40591 ]]; then
+            echo "The approved Watch already runs 40591; no installation command issued."
+            exit 0
+          fi
+          test "$watch_before" = 40588
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48782987188" > "$private_tmp/partial-run.json"
+          run="$(jq -er '.qualification.qualification_run_id' "$descriptor")"
+          attempt="$(jq -er '.qualification.qualification_run_attempt' "$descriptor")"
+          artifact="$(jq -er '.qualification.qualification_seal_artifact_id' "$descriptor")"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$private_tmp/run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt/jobs" > "$private_tmp/jobs.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" > "$private_tmp/artifact.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$private_tmp/seal.zip"
+          /usr/bin/python3 Tools/release/protected_watch_moment_paired_seal.py prepare-watch-resume \
+            --subject "$manifest" --evidence "$private_tmp" --output "$private_tmp/approved"
+          app="$private_tmp/approved/DJConnect.app"
+          xcrun devicectl device install app --device "$WATCH_UDID" "$app/Watch/DJConnect.app" --timeout 120 >/dev/null 2>&1
+          test "$(inventory "$WATCH_UDID" dev.djconnect.ios.watch "$private_tmp/watch-after.json")" = 40591
+          test "$(inventory "$IPHONE_UDID" dev.djconnect.ios "$private_tmp/phone-after.json")" = 40591
+          echo "Verified installed build 40591 on the approved Watch; the iPhone was not reinstalled."
