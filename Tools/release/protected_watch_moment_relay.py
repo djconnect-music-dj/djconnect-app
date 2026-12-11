@@ -39,12 +39,12 @@ DIGEST = r"[0-9a-f]{64}"
 WATCH_REL = Path("Watch/DJConnect.app")
 
 
-def metadata(env):
+def metadata(env, *, workflow_ref=WORKFLOW_REF):
     # The protected environment and approved immutable Core manifest are the
     # authority. These equality fences never confer that authority by themselves.
     require(env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_REPOSITORY") == REPOSITORY and env.get("GITHUB_REPOSITORY_ID") == "1264041589"
-            and env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF
+            and env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_WORKFLOW_REF") == workflow_ref
             and env.get("RUNNER_NAME") == "djconnect-apple-macos-macmini"
             and env.get("OPERATION") == "signed_host_receipt_only" and env.get("MANIFEST_ID") in PAIRED_RELEASES
             and (env.get("CANDIDATE_SHA") == CONSOLIDATED_PRODUCT_SHA
