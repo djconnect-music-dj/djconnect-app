@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: [self-hosted, macOS, ARM64, internal-release]
+    runs-on: ${{ fromJSON(inputs.manifest_id == 'release-apple-internal-4.1.23-40591-ipad-mini' && '["self-hosted","macOS","ARM64","internal-release","macmini-build"]' || '["self-hosted","macOS","ARM64","internal-release"]') }}
     environment: apple-secure-distribution
     env:
       TARGET_DEVICE: ${{ inputs.target_device }}
@@ -399,6 +399,13 @@ jobs:
             else
               test "$MANIFEST_ID" != release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook && test "$DJC_APPLE_RELAY_OPERATION" = deploy
             fi
+          fi
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.23-40591-ipad-mini ]]; then
+            test "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only
+            signed_archive="$staging/DJConnect-signed.zip"
+            ditto -c -k --norsrc --keepParent "$app_bundle" "$signed_archive"
+            /usr/bin/python3 Tools/release/private_apple_40591_custody.py "$signed_archive" "$receipt" "$widget_receipt"
+            exit 0
           fi
           if [[ "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only ]]; then exit 0; fi
           xcrun devicectl device install app --device "$IPAD_UDID" "$app_bundle"

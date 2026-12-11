@@ -471,6 +471,7 @@ jobs:
             --archive-sha256 "$signed_sha" --alert-receipt "$alert_receipt"
           if [[ "$MANIFEST_ID" = release-apple-internal-4.1.23-40591-mac-mini || "$MANIFEST_ID" = release-apple-internal-4.1.23-40591-macbook ]]; then
             test -s "$alert_receipt" && test -s "$widget_receipt"
+            /usr/bin/python3 Tools/release/private_apple_40591_custody.py "$signed_archive" "$alert_receipt" "$widget_receipt"
           fi
           if [ -f "$alert_receipt" ]; then
             echo "ordinary_mac_alert_receipt=true" >> "$GITHUB_OUTPUT"
