@@ -15,7 +15,8 @@ from zipfile import BadZipFile, ZipFile
 from private_apple_artifact import verify_binding
 from protected_watch_moment_evidence import read_candidate, signing_requirement, PHONE
 from protected_watch_moment_relay import (MANIFEST_ID, SUCCESSOR_MANIFEST_ID, WORKFLOW_REF,
-                                           app_targets, metadata, paired_release, unchanged_phone)
+                                           app_targets, metadata, paired_release, unchanged_phone,
+                                           CONSOLIDATED_MANIFEST_ID, WORKFLOW_REF)
 from protected_watch_moment_signing_plan import PRIVATE_REPOSITORY_ID, _read_regular, _unique_pairs
 from signed_iphone_host_receipt import (
     InvalidReceipt, REPOSITORY, bounded_file_sha256, canonical, read_signed_host, require, signed_tree_sha256, valid,
@@ -23,7 +24,10 @@ from signed_iphone_host_receipt import (
 
 INSTALL_ID = "release-apple-internal-4.1.20-40588-iphone-watch-moment-protected-install"
 SUCCESSOR_INSTALL_ID = "release-apple-internal-4.1.22-40590-iphone-watch-moment-protected-install"
-INSTALL_RELEASES = {INSTALL_ID: MANIFEST_ID, SUCCESSOR_INSTALL_ID: SUCCESSOR_MANIFEST_ID}
+CONSOLIDATED_INSTALL_ID = "release-apple-internal-4.1.23-40591-iphone-watch-moment-protected-install"
+CONSOLIDATED_PRIOR_SIGNING_SHA = "37b7b20b7beaa04544dad9195bf16d46a8e56188"
+INSTALL_RELEASES = {INSTALL_ID: MANIFEST_ID, SUCCESSOR_INSTALL_ID: SUCCESSOR_MANIFEST_ID,
+                    CONSOLIDATED_INSTALL_ID: CONSOLIDATED_MANIFEST_ID}
 INSTALL_ROLE = "watch_moment_paired_install_v1"
 SEAL_KIND = "ordinary_watch_moment_paired_seal_v1"
 SEAL_STORAGE = ".djc-watch-paired-seals-v1"
@@ -182,7 +186,10 @@ def install_manifest(raw, digest, env):
     require(env.get("OPERATION")=="deploy" and install_id in INSTALL_RELEASES)
     qualification_id=INSTALL_RELEASES[install_id]
     version,build=paired_release(qualification_id)
-    facts=metadata(dict(env,OPERATION="signed_host_receipt_only",MANIFEST_ID=qualification_id))
+    checked=dict(env,OPERATION="signed_host_receipt_only",MANIFEST_ID=qualification_id)
+    workflow_ref = (f"{REPOSITORY}/.github/workflows/apple-40591-private-paired-install.yml@refs/heads/main"
+                    if install_id == CONSOLIDATED_INSTALL_ID else WORKFLOW_REF)
+    facts=metadata(checked,workflow_ref=workflow_ref)
     m=read_json(raw)
     verify_binding(m,manifest_id=install_id,source_sha=facts["candidate_sha"],source_repository=REPOSITORY,
                    device="iphone",repository_id=PRIVATE_REPOSITORY_ID,asset_id=int(facts["artifact_id"]),
@@ -200,7 +207,9 @@ def install_manifest(raw, digest, env):
 
 def prior_seal_output(grant, facts, run, jobs, artifact, zip_bytes):
     r,a=grant["qualification_run_id"],grant["qualification_run_attempt"]
-    require(str(run.get("id"))==r and str(run.get("run_attempt"))==a and run.get("head_sha")==facts["candidate_sha"]
+    signing_sha = (CONSOLIDATED_PRIOR_SIGNING_SHA
+                   if facts.get("manifest_id") == CONSOLIDATED_MANIFEST_ID else facts["candidate_sha"])
+    require(str(run.get("id"))==r and str(run.get("run_attempt"))==a and run.get("head_sha")==signing_sha
             and run.get("head_branch")=="main" and run.get("event")=="workflow_dispatch"
             and run.get("path")==".github/workflows/apple-iphone-secure-distribution-relay.yml"
             and run.get("head_repository",{}).get("id")==1264041589
@@ -212,7 +221,7 @@ def prior_seal_output(grant, facts, run, jobs, artifact, zip_bytes):
     require(len(ok)==1 and str(artifact.get("id"))==grant["qualification_seal_artifact_id"]
             and artifact.get("name")==SEAL_ARTIFACT and artifact.get("expired") is False
             and str(artifact.get("workflow_run",{}).get("id"))==r
-            and artifact.get("workflow_run",{}).get("head_sha")==facts["candidate_sha"]
+            and artifact.get("workflow_run",{}).get("head_sha")==signing_sha
             and artifact.get("digest")=="sha256:"+hashlib.sha256(zip_bytes).hexdigest())
     with ZipFile(io.BytesIO(zip_bytes)) as exported:
         expected=f"ordinary-watch-paired-seal-{r}-{a}.json"
@@ -299,8 +308,11 @@ def prepare_install(p, evidence, output, env, home):
         subprocess.run(["/usr/bin/ditto","-x","-k","--norsrc",str(snapshot),str(output)],
                        check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=300)
     with install_stage("apple-trust-signed-match"):
-        phone,watch=verify_signed_pair(output/"DJConnect.app",dict(facts,run_id=seal["qualification_run_id"],
-            run_attempt=seal["qualification_run_attempt"]),seal["watch_profile_sha256"],seal["signing_leaf_sha1"],receipt)
+        receipt_facts=dict(facts,run_id=seal["qualification_run_id"],run_attempt=seal["qualification_run_attempt"])
+        if facts["manifest_id"] == CONSOLIDATED_MANIFEST_ID:
+            receipt_facts["relay_source_sha"] = CONSOLIDATED_PRIOR_SIGNING_SHA
+        phone,watch=verify_signed_pair(output/"DJConnect.app",receipt_facts,
+            seal["watch_profile_sha256"],seal["signing_leaf_sha1"],receipt)
         require(phone==seal["phone_tree_sha256"] and watch==seal["watch_tree_sha256"])
         check_seal(seal,now_ms())
     with install_stage("claim"):

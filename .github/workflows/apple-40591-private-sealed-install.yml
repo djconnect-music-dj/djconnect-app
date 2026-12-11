@@ -1,0 +1,94 @@
+name: Apple 40591 private sealed install
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        required: true
+        type: choice
+        options: [ipad-mini, macmini]
+      core_descriptor_sha:
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+jobs:
+  install:
+    runs-on: [self-hosted, macOS, ARM64, internal-release, macmini-build]
+    environment: apple-secure-distribution
+    timeout-minutes: 12
+    concurrency:
+      group: apple-40591-private-install-${{ inputs.target }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify and install only already signed 40591 on the exact enrolled target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          CORE_DESCRIPTOR_SHA: ${{ inputs.core_descriptor_sha }}
+          IPAD_MINI_UDID: ${{ secrets.DJCONNECT_APPLE_IPAD_MINI_UDID }}
+          MAC_MINI_PROVISIONING_UDID: ${{ secrets.DJCONNECT_MAC_MINI_PROVISIONING_UDID }}
+          EXCLUDED_MACBOOK_HOST_UUID: ${{ secrets.DJCONNECT_APPLE_MACBOOK_HARDWARE_UUID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RUNNER_NAME" = djconnect-apple-macos-macmini
+          printf '%s' "$CORE_DESCRIPTOR_SHA" | grep -Eq '^[0-9a-f]{40}$'
+          readback="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
+          test "$CORE_DESCRIPTOR_SHA" = "$readback"
+          private_tmp="$(mktemp -d)"
+          trap 'rm -rf "$private_tmp"' EXIT
+          descriptor="$private_tmp/descriptor.json"
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$CORE_DESCRIPTOR_SHA/docs/release/PLATFORM_4_1_APPLE_40591_SEALED_INSTALL_DESCRIPTOR.json" --output "$descriptor"
+          test "$(shasum -a 256 "$descriptor" | awk '{print $1}')" = 93e068e548cf038a742a62d3452c68081ab9a237f6100db0f878262a4b86e622
+          phone_inventory() {
+            local destination="$1"
+            xcrun devicectl device info apps --device "$IPAD_MINI_UDID" --json-output "$destination" --timeout 20 >/dev/null 2>&1
+            jq -er '[.result.apps[] | select(.bundleIdentifier=="dev.djconnect.ios") | .bundleVersion] | if length==1 then .[0] else error("DJConnect inventory was not uniquely readable") end' "$destination"
+          }
+          mac_inventory() {
+            local plist="$HOME/Applications/DJConnect.app/Contents/Info.plist"
+            test -f "$plist"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = dev.djconnect.mac
+            /usr/bin/codesign --verify --deep --strict "$HOME/Applications/DJConnect.app" >/dev/null 2>&1
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist"
+          }
+          case "$TARGET" in
+            ipad-mini)
+              test -n "$IPAD_MINI_UDID"
+              xcrun devicectl list devices --json-output "$private_tmp/devices.json" --timeout 15 >/dev/null 2>&1
+              jq -e --arg udid "$IPAD_MINI_UDID" '[.result.devices[] | select(.hardwareProperties.udid==$udid and .hardwareProperties.deviceType=="iPad" and .hardwareProperties.reality=="physical" and (.hardwareProperties.marketingName | startswith("iPad mini (")) and .deviceProperties.developerModeStatus=="enabled")] | length==1' "$private_tmp/devices.json" >/dev/null
+              current="$(phone_inventory "$private_tmp/before.json")"
+              ;;
+            macmini)
+              test "$(system_profiler SPHardwareDataType -json | jq -er '.SPHardwareDataType[0].provisioning_UDID' | tr '[:lower:]' '[:upper:]')" = "$(printf '%s' "$MAC_MINI_PROVISIONING_UDID" | tr '[:lower:]' '[:upper:]')"
+              host_uuid="$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/{print $4; exit}')"
+              test -n "$host_uuid" && test -n "$EXCLUDED_MACBOOK_HOST_UUID" && test "$host_uuid" != "$EXCLUDED_MACBOOK_HOST_UUID"
+              current="$(mac_inventory)"
+              ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$current" = 40591 ]]; then
+            echo "DJConnect 40591 was already present; no installation command issued."
+            exit 0
+          fi
+          test "$current" = 40590
+          /usr/bin/python3 Tools/release/prepare_existing_apple_40591.py "$descriptor" "$TARGET" "$private_tmp"
+          case "$TARGET" in
+            ipad-mini)
+              ditto -x -k --norsrc "$private_tmp/signed-package.zip" "$private_tmp/app"
+              xcrun devicectl device install app --device "$IPAD_MINI_UDID" "$private_tmp/app/DJConnect.app" --timeout 120 >/dev/null 2>&1
+              test "$(phone_inventory "$private_tmp/after.json")" = 40591
+              ;;
+            macmini)
+              expected="$(jq -er '.targets.macmini.signed_zip_sha256' "$descriptor")"
+              bash Tools/release/install_signed_macos_archive.sh "$private_tmp/signed-package.zip" "$expected" 4.1.23 "$host_uuid" "$GITHUB_RUN_ID" >/dev/null 2>&1
+              test "$(mac_inventory)" = 40591
+              ;;
+          esac
+          echo "Verified installed DJConnect Apple build 40591 on the approved target."
