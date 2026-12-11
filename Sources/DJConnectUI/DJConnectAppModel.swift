@@ -250,6 +250,8 @@ private struct DJConnectWatchProxyRegistration: Sendable {
     var paired: Bool
     var pairingIntentID: String? = nil
     var homeAssistantPairCode: String? = nil
+    // Unknown after restore until the currently connected Watch registers.
+    var supportsPairingResultPull: Bool? = nil
 }
 
 private final class DemoWatchDataReply: @unchecked Sendable {
@@ -297,6 +299,10 @@ private final class DJConnectWatchProxySessionDelegate: NSObject, WCSessionDeleg
         let reply = DemoWatchDataReply(replyHandler)
         Task { @MainActor [weak self] in
             guard data.count <= 20_000 else { reply.send(Data()); return }
+            if let request = try? JSONDecoder().decode(DJConnectWatchPairingResultRequest.self, from: data) {
+                reply.send(self?.model?.interactiveWatchPairingResult(request) ?? Data())
+                return
+            }
             if let request = try? JSONDecoder().decode(DJConnectWatchDemoPlaybackRequest.self, from: data) {
                 guard let snapshot = self?.model?.handleDemoWatchPlayback(request),
                       let encoded = try? JSONEncoder().encode(snapshot) else { reply.send(Data()); return }
@@ -3411,6 +3417,8 @@ public final class DJConnectAppModel: ObservableObject {
     private var watchProxySetupReadbackTask: Task<Void, Never>?
     private var watchProxySetupReadbackInFlight: UUID?
     private var watchProxyPairingGeneration = UUID()
+    private var watchPairingResultLease: DJConnectWatchPairingResultLease?
+    private var watchPairingResultLeaseExpiry: Task<Void, Never>?
     private let watchProxyHomeAssistantURLKey = "DJConnectWatchProxyHomeAssistantURL"
     private let watchProxyHomeAssistantPairCodeKey = "DJConnectWatchProxyHomeAssistantPairCode"
     private let watchProxyBootstrapPairingSessionKey = "DJConnectWatchProxyBootstrapPairingSession"
@@ -4862,6 +4870,9 @@ public final class DJConnectAppModel: ObservableObject {
         }
         personaReactions.cancel(.background)
         isAppInForeground = false
+        #if os(iOS) && canImport(WatchConnectivity)
+        clearInteractiveWatchPairingResult()
+        #endif
         if enteringBackground { dismissPrivateAskDJNotice() }
         confirmedWidgetConsent = nil
         widgetConsentTask?.cancel()
@@ -19496,7 +19507,9 @@ public final class DJConnectAppModel: ObservableObject {
             pairCode: pairCode,
             paired: !recoverSeparatedCodes && hasProxyToken && ((message["paired"] as? Bool) ?? defaults.bool(forKey: watchProxyPairedKey)),
             pairingIntentID: intentID,
-            homeAssistantPairCode: sameReceiver ? prior?.homeAssistantPairCode : recoveredSetup?.homeAssistantPairCode
+            homeAssistantPairCode: sameReceiver ? prior?.homeAssistantPairCode : recoveredSetup?.homeAssistantPairCode,
+            supportsPairingResultPull: message["pair_result_pull_version"] as? Int == 1
+                || (sameReceiver && prior?.supportsPairingResultPull == true)
         )
         persistWatchProxyRegistration()
         sendWatchProxyReady()
@@ -19774,7 +19787,9 @@ public final class DJConnectAppModel: ObservableObject {
     private func commitWatchPairingReadback(registration: DJConnectWatchProxyRegistration,
         response: DJConnectPairingResponse, token: String, baseURL: URL, pairCode: String,
         intentID: String, setup: DJConnectWatchPairingSetup) {
-        var updated = registration
+        // The authorized receiver is still exact, but it may have advertised
+        // the newer pull protocol while the authenticated status was in flight.
+        var updated = watchProxyRegistration ?? registration
         updated.paired = true
         updated.homeAssistantPairCode = pairCode
         watchProxyRegistration = updated
@@ -19784,7 +19799,7 @@ public final class DJConnectAppModel: ObservableObject {
         watchPairingAttemptActive = false
         applyWatchPairingCompletionPresentation(showConfirmation: showConfirmation)
         let remoteOrigin = response.remoteSupported == false ? nil : response.haRemoteURL.flatMap(URL.init(string:))
-        sendWatchProxyMessage([
+        let completion: [String: Any] = [
             "type": "watch_proxy_pair_result",
             "device_id": registration.identity.deviceID,
             "pairing_intent_id": intentID,
@@ -19810,15 +19825,32 @@ public final class DJConnectAppModel: ObservableObject {
             "ask_dj_supported": response.askDJSupported ?? true,
             "ask_dj_voice_supported": response.askDJVoiceSupported ?? true,
             "ask_dj_audio_response_supported": response.askDJAudioResponseSupported ?? true
-        ])
+        ]
+        guard let supportsPull = updated.supportsPairingResultPull else { return }
+        if !supportsPull {
+            sendWatchProxyMessage(completion) // Existing older Watch protocol only.
+            return
+        }
+        guard let data = try? NSKeyedArchiver.archivedData(withRootObject: completion, requiringSecureCoding: false) else { return }
+        clearInteractiveWatchPairingResult()
+        let lease = DJConnectWatchPairingResultLease(receiver: setup.receiver, generation: watchProxyPairingGeneration,
+            token: token, origin: Self.redactedURL(baseURL), encodedResult: data, now: .now)
+        watchPairingResultLease = lease
+        let notice = lease.notice
+        watchPairingResultLeaseExpiry = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(90)) } catch { return }
+            guard self?.watchPairingResultLease?.notice == notice else { return }
+            self?.clearInteractiveWatchPairingResult()
+        }
+        sendWatchProxyReady()
     }
 
     /// The HA wizard may finish minutes after the initial pairing POST. Resume
     /// only status reads with the existing Watch token; never consume its code
     /// again and never borrow the iPhone token.
     private func resumeWatchProxySetupIfNeeded() {
-        guard startBackgroundTasks, isAppInForeground, watchProxySetupReadbackInFlight == nil,
-              watchProxySetupReadbackTask == nil,
+        guard startBackgroundTasks, isAppInForeground, currentInteractiveWatchPairingNotice == nil,
+              watchProxySetupReadbackInFlight == nil, watchProxySetupReadbackTask == nil,
               let registration = watchProxyRegistration, !registration.paired,
               let intentID = registration.pairingIntentID,
               DJConnectWatchPairingIntent(deviceID: registration.identity.deviceID, identifier: intentID, pairCode: registration.pairCode) != nil,
@@ -19884,7 +19916,33 @@ public final class DJConnectAppModel: ObservableObject {
         }
     }
 
+    private var currentInteractiveWatchReceiver: DJConnectWatchPairingIntent? {
+        guard let registration = watchProxyRegistration, registration.supportsPairingResultPull == true,
+              let id = registration.pairingIntentID else { return nil }
+        return .init(deviceID: registration.identity.deviceID, identifier: id, pairCode: registration.pairCode)
+    }
+
+    private var currentInteractiveWatchPairingNotice: DJConnectWatchPairingResultNotice? {
+        watchPairingResultLease?.noticeIfCurrent(receiver: currentInteractiveWatchReceiver,
+            generation: watchProxyPairingGeneration, token: defaults.string(forKey: watchProxyDeviceTokenKey),
+            origin: defaults.string(forKey: watchProxyHomeAssistantURLKey), foreground: isAppInForeground && !isDemoMode, now: .now)
+    }
+
+    private func clearInteractiveWatchPairingResult() {
+        watchPairingResultLeaseExpiry?.cancel()
+        watchPairingResultLeaseExpiry = nil
+        watchPairingResultLease = nil
+    }
+
+    fileprivate func interactiveWatchPairingResult(_ request: DJConnectWatchPairingResultRequest) -> Data? {
+        guard WCSession.default.activationState == .activated, WCSession.default.isPaired else { return nil }
+        return watchPairingResultLease?.reply(to: request, receiver: currentInteractiveWatchReceiver,
+            generation: watchProxyPairingGeneration, token: defaults.string(forKey: watchProxyDeviceTokenKey),
+            origin: defaults.string(forKey: watchProxyHomeAssistantURLKey), foreground: isAppInForeground && !isDemoMode, now: .now)
+    }
+
     private func invalidateWatchProxyPairingWork() {
+        clearInteractiveWatchPairingResult()
         watchProxyPairingGeneration = UUID()
         watchProxySetupReadbackTask?.cancel(); watchProxySetupReadbackTask = nil
         watchProxySetupReadbackInFlight = nil
@@ -19914,7 +19972,7 @@ public final class DJConnectAppModel: ObservableObject {
         guard let registration = watchProxyRegistration else {
             return
         }
-        sendWatchProxyMessage([
+        var message: [String: Any] = [
             "type": "watch_proxy_ready",
             "device_id": registration.identity.deviceID,
             "client_type": registration.identity.clientType.rawValue,
@@ -19926,7 +19984,11 @@ public final class DJConnectAppModel: ObservableObject {
             "music_backend_revision": musicBackendSummary.musicBackendRevision ?? 0,
             "music_backend_error": musicBackendSummary.musicBackendError ?? "",
             "music_target_player_name": musicBackendSummary.musicTargetPlayer?.name ?? ""
-        ])
+        ]
+        if let notice = currentInteractiveWatchPairingNotice {
+            message[DJConnectWatchPairingResultNotice.contextKey] = try? JSONEncoder().encode(notice)
+        }
+        sendWatchProxyMessage(message)
     }
 
     private let watchVoiceAssembly = DJConnectWatchVoiceAssembly()

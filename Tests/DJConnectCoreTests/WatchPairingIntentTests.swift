@@ -176,3 +176,49 @@ func restoredWatchPairingCompletionKeepsThePhoneScreenUnchanged() throws {
 
     #expect(!model.shouldShowPairingScreen)
 }
+
+@Test func latestOnlyWatchReadyStoresOnlyNoticeAndInteractiveReplyRequiresCurrentMonotonicLease() throws {
+    let receiver = try #require(DJConnectWatchPairingIntent(deviceID: "djconnect-watchos-synthetic",
+        identifier: watchPairIntentA, pairCode: "123456"))
+    let replacement = try #require(DJConnectWatchPairingIntent(deviceID: receiver.deviceID,
+        identifier: watchPairIntentB, pairCode: "123456"))
+    let start = ContinuousClock.now, generation = UUID()
+    let secret = Data("synthetic serialized completion with token".utf8)
+    let lease = DJConnectWatchPairingResultLease(receiver: receiver, generation: generation,
+        token: "synthetic-token", origin: "https://ha.invalid", encodedResult: secret, now: start)
+    let request = DJConnectWatchPairingResultRequest(notice: lease.notice, receiver: receiver)
+    func persistedReady(at time: ContinuousClock.Instant) throws -> Data? {
+        try lease.noticeIfCurrent(receiver: receiver, generation: generation, token: "synthetic-token",
+            origin: "https://ha.invalid", foreground: true, now: time).map { try JSONEncoder().encode($0) }
+    }
+    let initialCandidate = try persistedReady(at: start)
+    let initial = try #require(initialCandidate)
+    for elapsed in [1, 15, 45, 70] {
+        let nextCandidate = try persistedReady(at: start.advanced(by: .seconds(elapsed)))
+        let next = try #require(nextCandidate)
+        // A latest-only ready overwrite contains the same opaque notice and
+        // does not contain credential, receiver data, or response bytes.
+        #expect(try JSONDecoder().decode(DJConnectWatchPairingResultNotice.self, from: next)
+                == JSONDecoder().decode(DJConnectWatchPairingResultNotice.self, from: initial))
+        let fields = try #require(try JSONSerialization.jsonObject(with: next) as? [String: String])
+        #expect(Set(fields.keys) == ["noticeID"])
+    }
+    func reply(receiver: DJConnectWatchPairingIntent? = receiver, generation: UUID = generation,
+        token: String? = "synthetic-token", origin: String? = "https://ha.invalid", foreground: Bool = true,
+        after seconds: Int = 0, request: DJConnectWatchPairingResultRequest = request) -> Data? {
+        lease.reply(to: request, receiver: receiver, generation: generation, token: token, origin: origin,
+            foreground: foreground, now: start.advanced(by: .seconds(seconds)))
+    }
+    #expect(reply() == secret)
+    #expect(reply(receiver: replacement) == nil)
+    #expect(reply(generation: UUID()) == nil)
+    #expect(reply(token: nil) == nil)
+    #expect(reply(token: "replaced-token") == nil)
+    #expect(reply(origin: "https://other.invalid") == nil)
+    #expect(reply(foreground: false) == nil)
+    #expect(reply(after: 90) == nil)
+    #expect(try persistedReady(at: start.advanced(by: .seconds(90))) == nil)
+    #expect(reply(request: .init(notice: .init(), receiver: receiver)) == nil)
+    #expect(reply(request: .init(notice: lease.notice, receiver: replacement)) == nil)
+    #expect(!String(reflecting: lease).contains("synthetic-token"))
+}
