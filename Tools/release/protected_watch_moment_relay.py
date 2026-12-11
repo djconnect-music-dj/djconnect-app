@@ -22,7 +22,10 @@ from signed_iphone_host_receipt import REPOSITORY, bounded_file_sha256, canonica
 
 MANIFEST_ID = "release-apple-internal-4.1.20-40588-iphone-watch-moment-attest"
 SUCCESSOR_MANIFEST_ID = "release-apple-internal-4.1.22-40590-iphone-watch-moment-attest"
-PAIRED_RELEASES = {MANIFEST_ID: ("4.1.20", "40588"), SUCCESSOR_MANIFEST_ID: ("4.1.22", "40590")}
+CONSOLIDATED_MANIFEST_ID = "release-apple-internal-4.1.23-40591-iphone-watch-moment-attest"
+CONSOLIDATED_PRODUCT_SHA = "a9bc496bd4bc78463c71c8febee1b481febf12bb"
+PAIRED_RELEASES = {MANIFEST_ID: ("4.1.20", "40588"), SUCCESSOR_MANIFEST_ID: ("4.1.22", "40590"),
+                   CONSOLIDATED_MANIFEST_ID: ("4.1.23", "40591")}
 
 
 def paired_release(manifest_id):
@@ -44,7 +47,10 @@ def metadata(env):
             and env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF
             and env.get("RUNNER_NAME") == "djconnect-apple-macos-macmini"
             and env.get("OPERATION") == "signed_host_receipt_only" and env.get("MANIFEST_ID") in PAIRED_RELEASES
-            and env.get("CANDIDATE_SHA") == env.get("GITHUB_SHA")
+            and (env.get("CANDIDATE_SHA") == CONSOLIDATED_PRODUCT_SHA
+                 if env.get("MANIFEST_ID") == CONSOLIDATED_MANIFEST_ID
+                 else env.get("CANDIDATE_SHA") == env.get("GITHUB_SHA"))
+            and valid(r"[0-9a-f]{40}", env.get("GITHUB_SHA"))
             and valid(r"[0-9a-f]{40}", env.get("CANDIDATE_SHA"))
             and valid(r"[1-9][0-9]{0,15}", env.get("ARTIFACT_ID"))
             and valid(DIGEST, env.get("ARTIFACT_SHA256"))
@@ -135,7 +141,11 @@ def selected_staged_profile(pinned_sha, home, manifest_id=MANIFEST_ID):
     # The receipt-only transfer creates a private owner-only directory and a
     # single profile file. Ordinary provisioning roots are never candidates.
     _, build = paired_release(manifest_id)
-    staging_prefix = ".djc-watch-receipt-only." if manifest_id == MANIFEST_ID else f".djc-watch-receipt-only.{build}."
+    # The 40591 manifest intentionally pins the same existing Apple-issued
+    # development CMS bytes independently of either app build or signature.
+    profile_stage_build = "40590" if manifest_id == CONSOLIDATED_MANIFEST_ID else build
+    staging_prefix = (".djc-watch-receipt-only." if manifest_id == MANIFEST_ID
+                      else f".djc-watch-receipt-only.{profile_stage_build}.")
     folders = list(home.glob(staging_prefix + "????????"))
     require(len(folders) <= 16)
     matches = []
