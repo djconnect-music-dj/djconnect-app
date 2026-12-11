@@ -33,7 +33,11 @@ static float screenImpulse(float2 point,float4 touch) {
     float r=length(point-touch.xy),onset=touch.w>1.0?0.08:0.16;
     return -0.075*touch.w*exp(-r*r/0.045)*smoothstep(0.0,onset,touch.z)*exp(-touch.z*1.8)*(1-smoothstep(2.0,2.6,touch.z));
 }
+// Only the idle pipeline enables this shortcut. Leave the touch variant
+// compiled without it so multi-contact floating point behavior is unchanged.
+constant bool noTouches [[function_constant(0)]];
 static float combinedImpulse(float2 p,constant Uniforms &g) {
+    if(noTouches && max(max(g.touch0.w,g.touch1.w),max(g.touch2.w,g.touch3.w)) < 0.5) return 0;
     float v=screenImpulse(p,g.touch0)+screenImpulse(p,g.touch1)+screenImpulse(p,g.touch2)+screenImpulse(p,g.touch3);
     float limit=0.10*max(1.0,max(max(g.touch0.w,g.touch1.w),max(g.touch2.w,g.touch3.w)));
     return limit*tanh(v/limit);

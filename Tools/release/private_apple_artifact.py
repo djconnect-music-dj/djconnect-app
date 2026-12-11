@@ -22,6 +22,46 @@ MAC_MINI_40589_SOURCE = "545deabe87b5f4714ac77fa3209c4d38ef6c0957"
 MAC_MINI_40589_ARCHIVE = "d8394a2a6f353e37b215a7cf87b8de86e72185aa8de128dd40e43ad041e3663e"
 SELECTIVE_DEVICES = {"iphone", "ipad-mini", "macbook"}
 
+PERFORMANCE_40590_MANIFEST = "release-apple-internal-4.1.22-40590-performance-ipad-mini-mac-mini"
+PERFORMANCE_40590_SOURCE = "cb2073fbc665534323c3835ae778d132acd74adc"
+PERFORMANCE_40590_REPOSITORY = 1444773078
+PERFORMANCE_40590_ASSETS = {
+    "ipad-mini": (862721958, "94eeef8f319af54941822cb767acdaf3e5aa0d843954b10bc0a0d198babde143"),
+    "macmini": (862721964, "06a6b42409d6db4ef115b62c0db5e73d9ecd7f604fabd563d52555d47b044f4f"),
+}
+
+
+def _verify_performance_40590(manifest, source_sha, source_repository, device, operation,
+                              repository_id, asset_id, checksum):
+    approved_source = [{"repository": "djconnect-music-dj/djconnect-app", "source_sha": PERFORMANCE_40590_SOURCE,
+                        "version": "4.1.22", "build_number": "40590"}]
+    if (source_sha != PERFORMANCE_40590_SOURCE or source_repository != approved_source[0]["repository"]
+            or manifest.get("repositories") != approved_source or manifest.get("platform_version") != "4.1"
+            or manifest.get("release_version") != "4.1.22" or operation != "deploy"
+            or type(repository_id) is not int or repository_id != PERFORMANCE_40590_REPOSITORY
+            or type(asset_id) is not int
+            or device not in PERFORMANCE_40590_ASSETS
+            or (asset_id, checksum) != PERFORMANCE_40590_ASSETS[device]
+            or manifest.get("deployment_constraints") != {
+                "dispatch_now": ["ipad-mini", "macmini"], "signing_receipt_only": [],
+                "watch_action": "none", "macmini_action": "deploy",
+            }):
+        raise ValueError("40590 performance source, artifact or device operation is not approved")
+
+    expected = {
+        device: {"target": "apple_private_device", "target_device": device,
+                 "signing": "local_developer_provisioning_required",
+                 "github_repository_id": PERFORMANCE_40590_REPOSITORY, "github_release_asset_id": asset,
+                 "artifact_id": str(asset), "artifact_sha256": digest,
+                 **({"paired_watch_validation": "disabled"} if device == "macmini" else {})}
+        for device, (asset, digest) in PERFORMANCE_40590_ASSETS.items()
+    }
+    bindings = manifest.get("artifact_bindings")
+    if (not isinstance(bindings, list) or len(bindings) != len(expected)
+            or not all(isinstance(row, dict) and isinstance(row.get("target_device"), str) for row in bindings)
+            or {row["target_device"]: row for row in bindings} != expected):
+        raise ValueError("40590 performance requires both exact private device bindings")
+
 
 def _verify_selective_scope(manifest, source_sha, source_repository, device, operation):
     constraints = manifest.get("deployment_constraints", {})
@@ -69,6 +109,10 @@ def verify_binding(manifest, *, manifest_id, source_sha, source_repository, devi
             or manifest.get("approval", {}).get("state") != "APPROVED"
             or manifest.get("release_profile") != "INTERNAL_RELEASE"):
         raise ValueError("Manifest is not approved for this deployment")
+    if manifest_id == PERFORMANCE_40590_MANIFEST:
+        _verify_performance_40590(manifest, source_sha, source_repository, device, operation,
+                                 repository_id, asset_id, checksum)
+        return
     if (source_repository not in {"pcvantol/djconnect-app", "djconnect-music-dj/djconnect-app"}
             or not re.fullmatch(r"[0-9a-f]{40}", source_sha)
             or not any(entry.get("repository") == source_repository

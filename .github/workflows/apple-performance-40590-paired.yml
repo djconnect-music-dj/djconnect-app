@@ -1,0 +1,137 @@
+name: Apple performance 40590 paired private deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        required: true
+        type: choice
+        options: [signed_host_receipt_only, deploy]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: apple-private-40590-performance-paired
+  cancel-in-progress: false
+
+jobs:
+  paired-performance:
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1264041589' && github.run_attempt == '1'
+    runs-on: [self-hosted, macOS, ARM64, internal-release]
+    environment: apple-secure-distribution
+    timeout-minutes: 30
+    env:
+      OPERATION: ${{ inputs.operation }}
+      MANIFEST_ID: ${{ inputs.operation == 'deploy' && 'release-apple-internal-4.1.22-40590-performance-iphone-watch-install' || 'release-apple-internal-4.1.22-40590-performance-iphone-watch-seal' }}
+      CANDIDATE_SHA: cb2073fbc665534323c3835ae778d132acd74adc
+      ARTIFACT_ID: '862721958'
+      ARTIFACT_SHA256: 94eeef8f319af54941822cb767acdaf3e5aa0d843954b10bc0a0d198babde143
+      ARTIFACT_REPOSITORY_ID: ${{ vars.DJCONNECT_APPLE_ARTIFACT_REPOSITORY_ID }}
+      IPHONE_UDID: ${{ secrets.DJCONNECT_APPLE_IPHONE_UDID }}
+      WATCH_UDID: ${{ secrets.DJCONNECT_APPLE_WATCH_UDID }}
+      SIGNING_IDENTITY: ${{ secrets.DJCONNECT_APPLE_DEVELOPMENT_SIGNING_IDENTITY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Verify the exact protected Core performance manifest
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_NAME" = djconnect-apple-macos-macmini
+          test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          test -n "$IPHONE_UDID" && test -n "$WATCH_UDID" && test "$IPHONE_UDID" != "$WATCH_UDID"
+          [[ "$SIGNING_IDENTITY" =~ ^[0-9A-Fa-f]{40}$ ]]
+          core_ref="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
+          [[ "$core_ref" =~ ^[0-9a-f]{40}$ ]]
+          case "$OPERATION" in
+            signed_host_receipt_only) file=PLATFORM_4_1_APPLE_40590_PERFORMANCE_IPHONE_WATCH_SEAL_OPERATIONAL_MANIFEST.json ;;
+            deploy) file=PLATFORM_4_1_APPLE_40590_PERFORMANCE_IPHONE_WATCH_INSTALL_OPERATIONAL_MANIFEST.json ;;
+            *) exit 1 ;;
+          esac
+          printf 'DJC_PERFORMANCE_CORE_REF=%s\n' "$core_ref" >> "$GITHUB_ENV"
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$core_ref/docs/release/$file" --output performance-manifest.json
+          /usr/bin/python3 Tools/release/apple_performance_paired_40590.py manifest performance-manifest.json
+      - name: Sign and seal the exact ordinary iPhone and Watch pair without installing
+        if: inputs.operation == 'signed_host_receipt_only'
+        env:
+          DJCONNECT_ARTIFACT_READ_TOKEN: ${{ vars.DJCONNECT_APPLE_ARTIFACT_CREDENTIAL_OWNER == 'organization' && secrets.DJCONNECT_APPLE_ORG_ARTIFACT_READ_TOKEN || secrets.DJCONNECT_APPLE_ARTIFACT_READ_TOKEN }}
+          DJC_APPLE_RELAY_OPERATION: signed_host_receipt_only
+        run: |
+          set -euo pipefail
+          umask 077
+          staging="$(mktemp -d)"
+          trap 'rm -rf "$staging"; rm -f artifact.zip' EXIT
+          /usr/bin/python3 Tools/release/private_apple_artifact.py performance-manifest.json iphone
+          /usr/bin/python3 Tools/release/apple_performance_paired_40590.py unsigned artifact.zip
+          /usr/bin/ditto -x -k --norsrc artifact.zip "$staging"
+          Tools/release/resign_internal_ios_bundle.sh "$staging/DJConnect.app" "$SIGNING_IDENTITY" "$IPHONE_UDID" "$WATCH_UDID"
+          /usr/bin/python3 Tools/release/apple_performance_paired_40590.py seal performance-manifest.json \
+            "$staging/DJConnect.app" performance-pair-seal.json
+      - name: Publish redacted performance seal
+        if: inputs.operation == 'signed_host_receipt_only'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple-performance-40590-pair-seal
+          path: performance-pair-seal.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Require both physical development targets before spending the install seal
+        if: inputs.operation == 'deploy'
+        run: |
+          set -euo pipefail
+          umask 077
+          devices="$(mktemp)"
+          trap 'rm -f "$devices"' EXIT
+          /usr/bin/xcrun devicectl --timeout 15 list devices --json-output "$devices" >/dev/null 2>&1
+          /usr/bin/python3 Tools/release/apple_performance_paired_40590.py device-preflight "$devices"
+      - name: Install only the protected previously sealed ordinary pair and verify each installed build
+        if: inputs.operation == 'deploy'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          s="$(mktemp -d)"
+          trap 'rm -rf "$s"' EXIT
+          run="$(jq -er '.deployment_constraints.performance_pair_qualification.run_id | strings | select(test("^[1-9][0-9]{0,15}$"))' performance-manifest.json)"
+          artifact="$(jq -er '.deployment_constraints.performance_pair_qualification.artifact_id | strings | select(test("^[1-9][0-9]{0,15}$"))' performance-manifest.json)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$s/run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/1/jobs" > "$s/jobs.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" > "$s/artifact.json"
+          jq -e --arg run "$run" --arg sha "$GITHUB_WORKFLOW_SHA" '
+            .name == "apple-performance-40590-pair-seal" and .expired == false and
+            (.size_in_bytes <= 32768) and (.workflow_run.id | tostring) == $run and
+            .workflow_run.head_sha == $sha' "$s/artifact.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$s/seal.zip"
+          # Recheck both before consuming the install seal. A partial failure
+          # after this point requires independent reconciliation, never rerun.
+          /usr/bin/xcrun devicectl --timeout 15 list devices --json-output "$s/devices.json" >/dev/null 2>&1
+          /usr/bin/python3 Tools/release/apple_performance_paired_40590.py device-preflight "$s/devices.json"
+          if ! /usr/bin/xcrun devicectl --timeout 20 device info apps --device "$IPHONE_UDID" --json-output "$s/iphone-probe.json" >/dev/null 2>&1 ||
+             ! /usr/bin/xcrun devicectl --timeout 20 device info apps --device "$WATCH_UDID" --json-output "$s/watch-probe.json" >/dev/null 2>&1; then
+            echo 'Both paired devices must answer before consuming the install seal.' >&2; exit 1
+          fi
+          /usr/bin/python3 Tools/release/apple_performance_paired_40590.py prepare-install performance-manifest.json "$s" "$s/approved"
+          app="$s/approved/DJConnect.app"
+          if ! /usr/bin/xcrun devicectl --timeout 160 device install app --device "$IPHONE_UDID" "$app" >/dev/null 2>&1; then
+            echo 'iPhone install not confirmed; the one-use seal must not be replayed.' >&2; exit 1
+          fi
+          if ! /usr/bin/xcrun devicectl --timeout 160 device install app --device "$WATCH_UDID" "$app/Watch/DJConnect.app" >/dev/null 2>&1; then
+            echo 'iPhone installer accepted, Watch install not confirmed; reconcile both without retrying.' >&2; exit 1
+          fi
+          /usr/bin/xcrun devicectl --timeout 30 device info apps --device "$IPHONE_UDID" --json-output "$s/iphone.json" >/dev/null 2>&1
+          /usr/bin/xcrun devicectl --timeout 30 device info apps --device "$WATCH_UDID" --json-output "$s/watch.json" >/dev/null 2>&1
+          /usr/bin/python3 Tools/release/apple_performance_paired_40590.py installed "$s/iphone.json" "$s/watch.json" \
+            > performance-pair-install-readback.json
+      - name: Publish redacted per-device performance installation readback
+        if: inputs.operation == 'deploy'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple-performance-40590-pair-readback
+          path: performance-pair-install-readback.json
+          if-no-files-found: error
