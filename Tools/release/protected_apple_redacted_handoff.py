@@ -1,0 +1,131 @@
+"""One protected Apple verifier job's bounded, single-use hosted artifact port.
+
+No default uploader, credentials, workflow, executable, shell, or route. Caller
+must provide already authenticated exclusive host custody and independently
+authenticated upload receipt, artifact metadata, and exact immutable ZIP bytes.
+"""
+from dataclasses import dataclass
+import hashlib
+import json
+
+from apple_redacted_push_evidence import (
+    DESCRIPTOR_KEYS, DIGEST, MAX_JSON, NUMBER, ProtectedRunCoordinates,
+    StoredRedactedArtifact, _check_readback, require,
+)
+from project_push_release_descriptor import PLAYBACK_FIELD, PRIVATE_PLAYBACK_SCOPE
+from signed_iphone_host_receipt import canonical, valid
+
+
+@dataclass(frozen=True)
+class ScopedUploadReceipt:
+    artifact_id: str
+    run_id: str
+    run_attempt: str
+    workflow_head_sha: str
+    verifier_job_id: str
+
+
+class ProtectedAppleRedactedHandoff:
+    """Bind the existing redacted emitter to an independently scoped writer."""
+
+    def __init__(self, *, coordinates, exclusive_job_is_current, upload_exact_member, read_by_id, require_playback_role=False):
+        require(type(coordinates) is ProtectedRunCoordinates)
+        require(type(require_playback_role) is bool)
+        self.require_playback_role = require_playback_role
+        self.coordinates = coordinates
+        self.common = coordinates.common()
+        self.current = exclusive_job_is_current
+        self.upload = upload_exact_member
+        self.read_by_id = read_by_id
+        self.stage = 0
+        self.complete = False
+        self.failed = False
+        self.evidence = None
+        self.descriptor_digests = None
+
+    def __call__(self, *, artifact_name, member_name, json_bytes):
+        require(not self.failed and not self.complete)
+        stage = self.stage
+        # Quarantine any malformed data, uncertain remote result, re-entry,
+        # changed job custody, or readback mismatch. Never retry by artifact name.
+        self.failed = True
+        c = self.coordinates
+        require(self.current(c) is True and type(json_bytes) is bytes and 0 < len(json_bytes) <= MAX_JSON)
+        prefix = ("project-push-role-evidence-", "project-push-verification-")[stage]
+        expected = prefix + c.run_id + "-" + c.run_attempt
+        require(artifact_name == expected and member_name == expected + ".json")
+        payload = json.loads(json_bytes)
+        require(type(payload) is dict and canonical(payload) == json_bytes)
+        if stage == 0:
+            require(set(payload) == set(self.common) | {"kind", "descriptors"}
+                    and payload["kind"] == "project_push_role_evidence_v1"
+                    and all(payload[k] == v for k, v in self.common.items()))
+            items = payload["descriptors"]
+            require(type(items) is list and 1 <= len(items) <= 8)
+            digests = []
+            for item in items:
+                require(type(item) is str)
+                descriptor = json.loads(item)
+                require(type(descriptor) is dict and canonical(descriptor).decode("ascii") == item)
+                profile = descriptor.get("profile")
+                platform = descriptor.get("platform")
+                require((profile == "ios_internal" and platform in ("ios", "ipados")) or
+                        (profile in ("macos_internal", "macos_widget_internal") and platform == "macos"))
+                widget = profile == "macos_widget_internal"
+                mobile = profile == "ios_internal"
+                activity = mobile and self.require_playback_role
+                expected = DESCRIPTOR_KEYS | ({"extension_bundle_id", "extension_executable_sha256"} if widget else set())
+                if activity:
+                    expected |= {PLAYBACK_FIELD}
+                require(set(descriptor) == expected
+                        and (not activity or descriptor[PLAYBACK_FIELD] == PRIVATE_PLAYBACK_SCOPE)
+                        and descriptor["source_sha"] == c.source_sha
+                        and type(descriptor["schema_version"]) is int and descriptor["schema_version"] == 1
+                        and descriptor["kind"] == "apple_project_push_release_v1"
+                        and descriptor["team_id"] == "ZEML4LPXH4"
+                        and descriptor["bundle_id"] == ("dev.djconnect.ios" if mobile else "dev.djconnect.mac")
+                        and descriptor["distribution"] == "development"
+                        and descriptor["artifact_format"] == "djconnect-signed-app-tree-v1"
+                        and descriptor["apns_environment"] == "sandbox"
+                        and descriptor["app_attest_environment"] == ("development" if mobile else "production")
+                        and descriptor["app_attest_signing_shape"] == ("development" if mobile else "mac_cdhash_no_environment")
+                        and descriptor["roles"] == (["widgetkit"] if widget else
+                                                    ["ask_dj", "live_activity", "moments"] if activity else ["ask_dj", "moments"])
+                        and valid(NUMBER, descriptor["build"])
+                        and valid(DIGEST, descriptor["signed_artifact_sha256"])
+                        and valid(DIGEST, descriptor["signed_executable_sha256"])
+                        and type(descriptor["expires_at_ms"]) is int
+                        and descriptor["expires_at_ms"] == c.expires_at_ms)
+                if widget:
+                    require(descriptor["extension_bundle_id"] == "dev.djconnect.mac.track-insight-widget"
+                            and valid(DIGEST, descriptor["extension_executable_sha256"])
+                            and descriptor["extension_executable_sha256"] != descriptor["signed_executable_sha256"])
+                digests.append(hashlib.sha256(item.encode("ascii")).hexdigest())
+            require(len(set(digests)) == len(digests))
+            self.descriptor_digests = sorted(digests)
+        else:
+            require(self.evidence is not None and payload == self.common | {
+                "kind": "project_push_redacted_verification_v1", "verifier_job_id": c.verifier_job_id,
+                "role_evidence_artifact_id": self.evidence.artifact_id,
+                "role_evidence_artifact_digest": self.evidence.actions_digest,
+                "descriptor_digests": self.descriptor_digests,
+            })
+        require(self.current(c) is True)
+        receipt = self.upload(artifact_name=artifact_name, member_name=member_name, json_bytes=json_bytes)
+        require(type(receipt) is ScopedUploadReceipt and valid(NUMBER, receipt.artifact_id)
+                and receipt.run_id == c.run_id and receipt.run_attempt == c.run_attempt
+                and receipt.workflow_head_sha == c.workflow_head_sha
+                and receipt.verifier_job_id == c.verifier_job_id and self.current(c) is True)
+        if stage:
+            require(receipt.artifact_id != self.evidence.artifact_id)
+        stored = self.read_by_id(receipt.artifact_id)
+        _check_readback(stored, c, artifact_name, json_bytes)
+        require(type(stored) is StoredRedactedArtifact and stored.artifact_id == receipt.artifact_id
+                and self.current(c) is True)
+        if stage == 0:
+            self.evidence = stored
+        else:
+            self.complete = True
+        self.stage += 1
+        self.failed = False
+        return stored

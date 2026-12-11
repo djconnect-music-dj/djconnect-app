@@ -123,3 +123,68 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
             self.assertNotIn(exe, raw)
             self.assertNotIn(b"provision", raw)
             self.assertNotIn(str(app).encode(), raw)
+
+    def add_widget(self, app, host, leaf, label):
+        widget = app / "Contents" / "PlugIns" / "DJConnectWidget.appex"
+        binary = widget / "Contents" / "MacOS" / "DJConnectWidget"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(("widget " + label).encode("ascii"))
+        wi = {"CFBundleIdentifier": shape.MAC_WIDGET, "CFBundlePackageType": "XPC!",
+              "CFBundleExecutable": binary.name, "CFBundleSupportedPlatforms": ["MacOSX"],
+              "CFBundleVersion": host["CFBundleVersion"], "NSExtension": {
+                  "NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}}
+        grants = {shape.APP_ID: shape.TEAM_ID + "." + shape.MAC_WIDGET, shape.TEAM: shape.TEAM_ID,
+                  shape.MAC_APS: "development", "com.apple.security.app-sandbox": True,
+                  "com.apple.security.application-groups": ["group.dev.djconnect"]}
+        profile = {"Entitlements": dict(grants), "TeamIdentifier": [shape.TEAM_ID], "Platform": ["OSX"],
+                   "DeveloperCertificates": [leaf], "ProvisionedDevices": ["fixture"],
+                   "ExpirationDate": datetime.fromtimestamp(10, timezone.utc)}
+        return widget, wi, grants, profile, binary
+
+    def test_explicit_mac_widget_and_alerts_bound_to_same_signed_host_across_builds(self):
+        for label, build in (("one", "40591"), ("two", "48050")):
+            app, info, grants, profile, leaf, executable = self.inputs(label, build)
+            info["CFBundleSupportedPlatforms"] = ["MacOSX"]
+            _, wi, widget_rights, widget_profile, binary = self.add_widget(app, info, leaf, label)
+            bridge = redacted_fixture.RedactedEvidenceFixture()
+            bridge.setUp()
+            self.addCleanup(bridge.doCleanups)
+            with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)), \
+                 patch.object(mac, "_read_mac_widget_role", return_value=(wi, widget_rights, widget_profile, leaf)):
+                producer.emit_development_macos_reference(app, bridge.context, bridge.publish, require_widget_role=True)
+            rows = {row["profile"]: row for row in map(json.loads, json.loads(bridge.calls[0][2])["descriptors"])}
+            self.assertEqual(set(rows), {"macos_internal", "macos_widget_internal"})
+            host, widget = rows["macos_internal"], rows["macos_widget_internal"]
+            self.assertEqual(widget["roles"], ["widgetkit"])
+            self.assertEqual(widget["extension_bundle_id"], shape.MAC_WIDGET)
+            self.assertEqual(widget["extension_executable_sha256"], hashlib.sha256(binary.read_bytes()).hexdigest())
+            for key in ("source_sha", "signed_artifact_sha256", "signed_executable_sha256", "build", "expires_at_ms"):
+                self.assertEqual(widget[key], host[key])
+            self.assertEqual(widget["signed_executable_sha256"], hashlib.sha256(executable).hexdigest())
+            self.assertEqual(widget["app_attest_environment"], "production")
+            self.assertEqual(widget["apns_environment"], "sandbox")
+
+    def test_no_dual_mac_evidence_on_missing_entitlement_wrong_realm_wrong_build_or_leaf(self):
+        app, info, grants, profile, leaf, executable = self.inputs()
+        info["CFBundleSupportedPlatforms"] = ["MacOSX"]
+        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)), self.assertRaises(InvalidReceipt):
+            self.inspect(app, require_widget_role=True)
+        _, wi, wr, wp, binary = self.add_widget(app, info, leaf, "widget")
+        variants = (
+            (wi | {"CFBundleVersion": "40591"}, wr, wp, leaf),
+            (wi | {"CFBundleSupportedPlatforms": ["iPhoneOS"]}, wr, wp, leaf),
+            (wi, {key: value for key, value in wr.items() if key != shape.MAC_APS}, wp, leaf),
+            (wi, wr | {shape.MAC_APS: "production"}, wp, leaf),
+            (wi, wr | {shape.APP_ATTEST: "production"}, wp, leaf),
+            (wi, wr, wp | {"Entitlements": wr | {shape.MAC_APS: "production"}}, leaf),
+            (wi, wr, wp | {"Entitlements": wr | {shape.MAC_APP_ATTEST_OPT_IN: ["CDhash"]}}, leaf),
+            (wi, wr, wp | {"ExpirationDate": datetime.fromtimestamp(8, timezone.utc)}, leaf),
+            (wi, wr, wp, b"other leaf"),
+        )
+        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)):
+            for candidate in variants:
+                with patch.object(mac, "_read_mac_widget_role", return_value=candidate), self.assertRaises(InvalidReceipt):
+                    self.inspect(app, require_widget_role=True)
+            binary.write_bytes(executable)
+            with patch.object(mac, "_read_mac_widget_role", return_value=(wi, wr, wp, leaf)), self.assertRaises(InvalidReceipt):
+                self.inspect(app, require_widget_role=True)

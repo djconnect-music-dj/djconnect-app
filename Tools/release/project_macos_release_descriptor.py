@@ -12,7 +12,8 @@ from signed_iphone_host_receipt import (
     TREE_FORMAT, bounded_file_sha256, canonical, require, signed_tree_sha256, valid,
 )
 from signed_macos_widget_distribution import (
-    MAC_APP, SIGNING_REQUIREMENT, TEAM_ID, read_macos_signing_leaf,
+    APP_ATTEST, APP_ID, MAC_APP, MAC_APS, MAC_APP_ATTEST_OPT_IN, MAC_WIDGET, SIGNING_REQUIREMENT,
+    TEAM, TEAM_ID, read_macos_signing_leaf,
     validate_mac_alert_v2_shape, verify_hardened_runtime,
 )
 
@@ -40,7 +41,58 @@ def _read_mac_role(app):
     return info, entitlements, profile, leaf
 
 
-def inspect_development_macos_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms, now_ms):
+def _read_mac_widget_role(widget):
+    contents = widget / "Contents"
+    require(contents.is_dir() and not contents.is_symlink())
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", f"={MAC_DEV_REQUIREMENT}", widget],
+                   check=True, capture_output=True)
+    raw = subprocess.check_output(["/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", widget],
+                                  stderr=subprocess.PIPE)
+    return (plistlib.loads(_read_regular(contents / "Info.plist", 128 * 1024)), plistlib.loads(raw),
+            verified_cms(_read_regular(contents / "embedded.provisionprofile", 1_048_576)), read_macos_signing_leaf(widget))
+
+
+def _widget_executable(app, *, host_leaf, build, now_ms, expires_at_ms, host_executable):
+    plugins = app / "Contents" / "PlugIns"
+    widget = plugins / "DJConnectWidget.appex"
+    require(plugins.is_dir() and not plugins.is_symlink() and widget.is_dir() and not widget.is_symlink())
+    info, rights, profile, leaf = _read_mac_widget_role(widget)
+    require(all(type(value) is dict for value in (info, rights, profile))
+            and type(leaf) is bytes and bool(leaf) and leaf == host_leaf)
+    extension = info.get("NSExtension")
+    require(info.get("CFBundleIdentifier") == MAC_WIDGET and info.get("CFBundleVersion") == build
+            and info.get("CFBundlePackageType") == "XPC!" and info.get("CFBundleSupportedPlatforms") == ["MacOSX"]
+            and type(extension) is dict and extension.get("NSExtensionPointIdentifier") == "com.apple.widgetkit-extension")
+    granted = profile.get("Entitlements")
+    require(type(granted) is dict)
+    for evidence in (rights, granted):
+        require(evidence.get(APP_ID) == f"{TEAM_ID}.{MAC_WIDGET}" and evidence.get(TEAM) == TEAM_ID
+                and evidence.get(MAC_APS) == "development" and APP_ATTEST not in evidence
+                and MAC_APP_ATTEST_OPT_IN not in evidence
+                and evidence.get("com.apple.security.application-groups") == ["group.dev.djconnect"])
+    require(rights.get("com.apple.security.app-sandbox") is True and not any(rights.get(key, False) for key in (
+        "get-task-allow", "com.apple.security.get-task-allow", "com.apple.security.cs.disable-library-validation",
+        "com.apple.security.cs.allow-dyld-environment-variables", "com.apple.security.cs.allow-unsigned-executable-memory")))
+    expiry, provisions = profile.get("ExpirationDate"), profile.get("ProvisionedDevices")
+    require(isinstance(expiry, datetime) and profile.get("TeamIdentifier") == [TEAM_ID]
+            and profile.get("Platform") == ["OSX"] and not profile.get("ProvisionsAllDevices", False)
+            and type(provisions) is list and bool(provisions)
+            and all(type(value) is str and bool(value) for value in provisions)
+            and type(profile.get("DeveloperCertificates")) is list and leaf in profile["DeveloperCertificates"])
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    expiry_ms = int(expiry.timestamp() * 1000)
+    require(now_ms < expiry_ms and expires_at_ms <= expiry_ms)
+    executable_dir = widget / "Contents" / "MacOS"
+    name = info.get("CFBundleExecutable")
+    require(executable_dir.is_dir() and not executable_dir.is_symlink() and valid(r"[A-Za-z0-9_-]+", name))
+    digest = bounded_file_sha256(executable_dir / name, 134_217_728)
+    require(digest != host_executable)
+    return digest
+
+
+def inspect_development_macos_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms,
+                                   now_ms, require_widget_role=False):
     """Measure a stable exact, privately staged signed Mac tree and alert executable.
 
     Production in the descriptor represents the required live App Attest
@@ -77,13 +129,25 @@ def inspect_development_macos_tree(app: Path, *, source_sha, workflow_sha, run_i
     name = info.get("CFBundleExecutable")
     require(executable_dir.is_dir() and not executable_dir.is_symlink() and valid(r"[A-Za-z0-9_-]+", name))
     executable = bounded_file_sha256(executable_dir / name, 134_217_728)
+    require(type(require_widget_role) is bool)
+    widget = None
+    if require_widget_role:
+        require(info.get("CFBundleSupportedPlatforms") == ["MacOSX"])
+        widget = _widget_executable(app, host_leaf=leaf, build=build, now_ms=now_ms,
+                                    expires_at_ms=expires_at_ms, host_executable=executable)
     after = signed_tree_sha256(app)
     require(before == after)
-    return (canonical({
+    row = {
         "schema_version": 1, "kind": KIND, "profile": "macos_internal", "platform": "macos",
         "bundle_id": MAC_APP, "team_id": TEAM_ID, "build": build, "source_sha": source_sha,
         "signed_artifact_sha256": after, "signed_executable_sha256": executable,
         "artifact_format": TREE_FORMAT, "distribution": "development", "apns_environment": "sandbox",
         "app_attest_environment": "production", "app_attest_signing_shape": "mac_cdhash_no_environment",
         "roles": ["ask_dj", "moments"], "expires_at_ms": expires_at_ms,
-    }),)
+    }
+    if widget is None:
+        return (canonical(row),)
+    return (canonical(row), canonical(row | {
+        "profile": "macos_widget_internal", "roles": ["widgetkit"],
+        "extension_bundle_id": MAC_WIDGET, "extension_executable_sha256": widget,
+    }))

@@ -70,6 +70,29 @@ extension DJConnectWatchMomentEnrollment {
         }
     }
 
+    /// The ordinary ACK is only transport evidence from this direct request.
+    /// No cached Ask/mirrored ACK is an input. An independently signed scope
+    /// must return the same registration ID before the first-key path starts.
+    @MainActor static func withCurrentNativeRegistration<Result>(
+        expectedEnvironment: DJConnectPushEnvironment, isCurrent: @MainActor () -> Bool,
+        register: @MainActor () async throws -> DJConnectCommandResponse,
+        scope: @MainActor (String) async throws -> (registrationID: String, evidence: Result)
+    ) async throws -> Result {
+        try Task.checkCancellation()
+        guard isCurrent() else { throw Failure.closed }
+        let receipt = try await register()
+        try Task.checkCancellation()
+        guard isCurrent(), receipt.hasExplicitSuccess, receipt.success, receipt.pushRegistered == true,
+              receipt.pushEnvironment == expectedEnvironment,
+              let id = receipt.pushRegistrationID,
+              id.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil
+        else { throw Failure.closed }
+        let result = try await scope(id)
+        try Task.checkCancellation()
+        guard isCurrent(), result.registrationID == id else { throw Failure.closed }
+        return result.evidence
+    }
+
     #if os(watchOS) && !targetEnvironment(simulator) && canImport(DeviceCheck)
     @MainActor private struct DirectCoreOwner: ProtectedCoreOwner {
         let client: DJConnectClient
@@ -103,18 +126,21 @@ extension DJConnectWatchMomentEnrollment {
     /// No grant, key, proof or registration handle leaves this facade.
     @MainActor public static func presentProtectedFirstKey(on client: DJConnectClient,
         currentNativeToken: Data, currentConfirmedConsent: DJConnectWatchMomentPreference.Receipt,
+        ordinaryAskDJEnabled: Bool, locale: String, replacesRevokedRegistrationID: String?,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard isCurrent(), currentAvailability == .needsProtectedCoreOwner else { throw Failure.closed }
         let consent = try ConfirmedConsent(currentConfirmedConsent)
         _ = try await enrollViaPairedCore(on:client,currentNativeToken:currentNativeToken,
-            observedReceipt:currentConfirmedConsent,consent:consent,isCurrent:isCurrent)
+            observedReceipt:currentConfirmedConsent,consent:consent,ordinaryAskDJEnabled:ordinaryAskDJEnabled,
+            locale:locale,replacesRevokedRegistrationID:replacesRevokedRegistrationID,isCurrent:isCurrent)
     }
 
     /// Internal protected-only composition point. The product loader must
     /// hold the current confirmed signed consent and its fresh raw WatchKit
     /// token for the whole call. No public caller, opt-in, or fallback.
     @MainActor private static func enrollViaPairedCore(on client: DJConnectClient, currentNativeToken: Data,
-        observedReceipt: DJConnectWatchMomentPreference.Receipt, consent: ConfirmedConsent, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Retained {
+        observedReceipt: DJConnectWatchMomentPreference.Receipt, consent: ConfirmedConsent, ordinaryAskDJEnabled: Bool,
+        locale: String, replacesRevokedRegistrationID: String?, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Retained {
         guard !preKeyExchangeInFlight, currentAvailability == .needsProtectedCoreOwner,
               let release = liveRelease, let digest = nativeTokenDigest(currentNativeToken), isCurrent(),
               WKApplication.shared().applicationState == .active else { throw Failure.closed }
@@ -137,8 +163,19 @@ extension DJConnectWatchMomentEnrollment {
             .replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
         let local = PreKeyScope.NativeBinding(deviceID:client.identity.deviceID,tokenSHA256:digest,
             release:release,localPairingSHA256:pairing)
-        let freshness = try await PreKeyScope.read(nonce:nonce,local:local,clock:{.now()},isCurrent:current) { value in
-            try await client.watchMomentPreKeyScopeExchange(nonce:value,pairing:pairing,consent:consent,isCurrent:current)
+        let registration = DJConnectPushRegistrationRequest(identity:client.identity,
+            pushToken:currentNativeToken.map { String(format:"%02x",$0) }.joined(),
+            pushEnvironment:release.apns, appBundleID:"dev.djconnect.ios.watch",
+            locale:locale, notificationCategories:ordinaryAskDJEnabled ? ["ask_dj"] : [],
+            privateReplyReadback:ordinaryAskDJEnabled ? true : nil,
+            replacesRevokedRegistrationID:replacesRevokedRegistrationID)
+        let freshness = try await withCurrentNativeRegistration(expectedEnvironment:release.apns,isCurrent:current) {
+            try await client.registerPushNotifications(registration)
+        } scope: { _ in
+            let evidence = try await PreKeyScope.read(nonce:nonce,local:local,clock:{.now()},isCurrent:current) { value in
+                try await client.watchMomentPreKeyScopeExchange(nonce:value,pairing:pairing,consent:consent,isCurrent:current)
+            }
+            return (evidence.binding.registrationID, evidence)
         }
         guard current(), freshness.isCurrent(at:.now()) else { throw Failure.expired }
         // Only initial challenge dispatch consumes the projection lease;

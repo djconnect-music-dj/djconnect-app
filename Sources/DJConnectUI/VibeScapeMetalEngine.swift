@@ -7,6 +7,14 @@ import simd
 final class VibeScapeMetalEngine {
     private let queue: MTLCommandQueue
     private let solidPipeline: MTLRenderPipelineState
+    private let idlePipeline = IdlePipeline()
+
+    private final class IdlePipeline: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: MTLRenderPipelineState?
+        func publish(_ pipeline: MTLRenderPipelineState?) { lock.withLock { value = pipeline } }
+        func ready() -> MTLRenderPipelineState? { lock.withLock { value } }
+    }
     private let permits = DispatchSemaphore(value: 3)
     private struct SceneUniforms {
         var composition: SIMD4<Float>
@@ -41,11 +49,27 @@ final class VibeScapeMetalEngine {
     init(device: MTLDevice, library: MTLLibrary) throws {
         guard let queue = device.makeCommandQueue() else { throw Failure.unavailable }
         self.queue = queue
-        let solid = MTLRenderPipelineDescriptor()
-        solid.vertexFunction = library.makeFunction(name: "vibeScapeVertex")
-        solid.fragmentFunction = library.makeFunction(name: "vibeScapeFragment")
-        solid.colorAttachments[0].pixelFormat = .bgra8Unorm
+        let solid = try Self.pipelineDescriptor(library: library, idle: false)
         solidPipeline = try device.makeRenderPipelineState(descriptor: solid)
+
+        // Keep normal rendering available while this optional variant compiles.
+        // Leave the original path in place if the optional pipeline never arrives.
+        let idlePipeline = self.idlePipeline
+        Task.detached(priority: .utility) {
+            guard let idle = try? Self.pipelineDescriptor(library: library, idle: true) else { return }
+            idlePipeline.publish(try? await device.makeRenderPipelineState(descriptor: idle))
+        }
+    }
+
+    private static func pipelineDescriptor(library: MTLLibrary, idle: Bool) throws -> MTLRenderPipelineDescriptor {
+        let constants = MTLFunctionConstantValues()
+        var enabled = idle
+        constants.setConstantValue(&enabled, type: .bool, index: 0)
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = library.makeFunction(name: "vibeScapeVertex")
+        descriptor.fragmentFunction = try library.makeFunction(name: "vibeScapeFragment", constantValues: constants)
+        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        return descriptor
     }
     enum Failure: Error { case unavailable }
     func encode(texture: MTLTexture, scene: VibeScapeScene, clock: Float,
@@ -79,11 +103,13 @@ final class VibeScapeMetalEngine {
             radio: .init(frame.radio, dynamics: frame.dynamics, family: .radio),
             club: .init(frame.club, dynamics: frame.dynamics, family: .club),
             festival: .init(frame.festival, dynamics: frame.dynamics, family: .festival))
+        var hasAdmittedTouch = false
         for (index, touch) in touches.suffix(4).enumerated() {
             let elapsed = interactionUptime - touch.startedAt
             guard elapsed.isFinite, elapsed >= 0, elapsed < 2.6,
                   touch.position.x.isFinite, touch.position.y.isFinite,
                   touch.strength.isFinite, (0.5...2.5).contains(touch.strength) else { continue }
+            hasAdmittedTouch = true
             let value = SIMD4(touch.position.x, touch.position.y, reduceMotion ? 0.14 : Float(elapsed), touch.strength)
             switch index {
             case 0: uniforms.touch0 = value
@@ -92,7 +118,7 @@ final class VibeScapeMetalEngine {
             default: uniforms.touch3 = value
             }
         }
-        encoder.setRenderPipelineState(solidPipeline)
+        encoder.setRenderPipelineState(hasAdmittedTouch ? solidPipeline : idlePipeline.ready() ?? solidPipeline)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()

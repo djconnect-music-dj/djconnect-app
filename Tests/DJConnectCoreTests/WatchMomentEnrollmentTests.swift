@@ -382,8 +382,23 @@ import Testing
     #expect(!plist.contains("DJConnectProtectedWatchMomentsFirstKey"))
     #expect(!plist.contains("DJConnectProtectedWatchMomentsAppAttestEnvironment"))
     #expect(!entitlements.contains("appattest-environment"))
-    #expect(watch.components(separatedBy:"presentProtectedWatchMomentIfCurrent(binding:").count == 3)
-    #expect(watch.contains("signedWatchMomentNativeAPNs = (binding, deviceToken)"))
+    let presenter = "presentProtectedWatchMomentIfCurrent(binding:"
+    let callbackStart = try #require(watch.range(of: "func handleRemoteNotificationDeviceToken("))
+    let callbackEnd = try #require(watch.range(of: "func handleRemoteNotificationRegistrationError("))
+    let callback = watch[callbackStart.lowerBound..<callbackEnd.lowerBound]
+    let gateStart = try #require(watch.range(of: "private func presentProtectedWatchMomentIfCurrent("))
+    let gateEnd = try #require(watch.range(of: "private func storeSignedWatchMomentIntent("))
+    let gate = watch[gateStart.lowerBound..<gateEnd.lowerBound]
+    // Only the fresh native callback and the same presenter's deferred
+    // successor from that callback may enter (plus the declaration itself).
+    #expect(watch.components(separatedBy:presenter).count == 4)
+    let saved = try #require(callback.range(of:"signedWatchMomentNativeAPNs = (binding, deviceToken)"))
+    let entry = try #require(callback.range(of:presenter + "binding,nativeToken:deviceToken)"))
+    #expect(saved.lowerBound < entry.lowerBound)
+    #expect(gate.contains("let latest = self.signedWatchMomentNativeAPNs"))
+    #expect(gate.contains("latest.token != nativeToken"))
+    #expect(gate.contains(presenter + "latest.binding,nativeToken:latest.token)"))
+    #expect(watch.components(separatedBy:"signedWatchMomentNativeAPNs = (").count == 2)
     #expect(watch.contains("currentConfirmedConsent:binding.receipt"))
     #expect(watch.contains("self.currentSignedWatchMomentReceipt == binding.receipt"))
     #expect(watch.contains("protectedWatchMomentAttempted.insert(attempt).inserted"))
@@ -394,4 +409,72 @@ import Testing
     let privateScopeRead = try #require(core.range(of:"PreKeyScope.read"))
     let firstKey = try #require(core.range(of:"return try await enroll(scope:"))
     #expect(localCheck.lowerBound < privateScopeRead.lowerBound && privateScopeRead.lowerBound < firstKey.lowerBound)
+}
+
+@Test @MainActor func watchMomentFirstKeyWaitsForDirectRegistrationAndSameScope() async throws {
+    typealias Enrollment = DJConnectWatchMomentEnrollment
+    var steps: [String] = []
+    let admitted: Int = try await Enrollment.withCurrentNativeRegistration(expectedEnvironment: .sandbox, isCurrent: { true }) {
+        steps.append("native-register")
+        await Task.yield()
+        return DJConnectCommandResponse(success: true, pushRegistered: true, pushRegistrationID: "fresh-id", pushEnvironment: .sandbox)
+    } scope: { exact in
+        steps.append("scope")
+        #expect(exact == "fresh-id")
+        return (exact, 7)
+    }
+    #expect(admitted == 7)
+    #expect(steps == ["native-register", "scope"])
+}
+
+@Test @MainActor func watchMomentRegistrationNeverGrantsScopeAfterOffOrRoleWithdrawal() async throws {
+    typealias Enrollment = DJConnectWatchMomentEnrollment
+    for duringScope in [false, true] {
+        var current = true
+        var attemptedScope = false
+        do {
+            let _: Int = try await Enrollment.withCurrentNativeRegistration(expectedEnvironment: .sandbox, isCurrent: { current }) {
+                await Task.yield()
+                if !duringScope { current = false }
+                return DJConnectCommandResponse(success: true, pushRegistered: true, pushRegistrationID: "fresh-id", pushEnvironment: .sandbox)
+            } scope: { exact in
+                attemptedScope = true
+                await Task.yield()
+                current = false
+                return (exact, 7)
+            }
+            Issue.record("Revoked bound Watch scope was accepted")
+        } catch { #expect(error as? Enrollment.Failure == .closed) }
+        #expect(attemptedScope == duringScope)
+    }
+}
+
+@Test @MainActor func watchMomentNativeAckCannotBorrowOtherRealmOrUnrelatedScope() async throws {
+    typealias Enrollment = DJConnectWatchMomentEnrollment
+    let invalid = [
+        DJConnectCommandResponse(success: true, pushRegistered: true, pushRegistrationID: "ask-only"),
+        DJConnectCommandResponse(success: true, pushRegistered: true, pushRegistrationID: "phone-id", pushEnvironment: .production),
+        DJConnectCommandResponse(success: true, pushRegistered: false, pushRegistrationID: "inactive", pushEnvironment: .sandbox),
+        DJConnectCommandResponse(success: true, pushRegistered: true, pushEnvironment: .sandbox),
+        try JSONDecoder().decode(DJConnectCommandResponse.self, from: Data(#"{"push_registered":true,"push_registration_id":"implicit","push_environment":"sandbox"}"#.utf8))
+    ]
+    var attemptedScope = false
+    for response in invalid {
+        do {
+            let _: Int = try await Enrollment.withCurrentNativeRegistration(expectedEnvironment: .sandbox, isCurrent: { true }) {
+                response
+            } scope: { exact in
+                attemptedScope = true
+                return (exact, 7)
+            }
+            Issue.record("Inadequate ordinary evidence was accepted")
+        } catch { #expect(error as? Enrollment.Failure == .closed) }
+    }
+    #expect(!attemptedScope)
+    do {
+        let _: Int = try await Enrollment.withCurrentNativeRegistration(expectedEnvironment: .sandbox, isCurrent: { true }) {
+            DJConnectCommandResponse(success: true, pushRegistered: true, pushRegistrationID: "fresh-native", pushEnvironment: .sandbox)
+        } scope: { _ in ("other-retained", 7) }
+        Issue.record("A different scope registration was accepted")
+    } catch { #expect(error as? Enrollment.Failure == .closed) }
 }

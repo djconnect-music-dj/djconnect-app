@@ -115,11 +115,13 @@ final class DJConnectWatchApplicationDelegate: NSObject, WKApplicationDelegate, 
         }
         guard let intent = try? DJConnectWatchMomentOpenIntent(notification: payload)
         else { return [] }
-        let currentModel = await MainActor.run {
-            model?.shouldRefreshForForegroundWatchMoment(intent) == true ? model : nil
+        let settings = await center.notificationSettings()
+        let alertsAuthorized = settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
+        return await MainActor.run {
+            guard let model, model.shouldRefreshForForegroundWatchMoment(intent) else { return [] }
+            Task { await model.refreshForegroundSession(force: true) }
+            return alertsAuthorized && model.shouldPresentForegroundNativeWatchMoment(intent) ? [.banner, .list] : []
         }
-        await currentModel?.refreshForegroundSession(force: true)
-        return []
     }
 
     func didRegisterForRemoteNotifications(withDeviceToken deviceToken: Data) {
