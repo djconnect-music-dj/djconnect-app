@@ -10,6 +10,7 @@ on:
       artifact_sha256: {required: true, type: string}
       platform_version: {required: true, type: string}
       release_profile: {required: true, type: choice, options: [INTERNAL_RELEASE]}
+      core_signing_descriptor_sha: {required: false, type: string, description: Protected Core main commit for the 40591 sign-only descriptor.}
       operation:
         description: Install the approved iPad app or retain its signing evidence only.
         required: true
@@ -23,7 +24,7 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: [self-hosted, macOS, ARM64, internal-release]
+    runs-on: ${{ fromJSON(inputs.manifest_id == 'release-apple-internal-4.1.23-40591-ipad-mini' && '["self-hosted","macOS","ARM64","internal-release","macmini-build"]' || '["self-hosted","macOS","ARM64","internal-release"]') }}
     environment: apple-secure-distribution
     env:
       TARGET_DEVICE: ${{ inputs.target_device }}
@@ -39,6 +40,7 @@ jobs:
         env:
           DJCONNECT_ARTIFACT_READ_TOKEN: ${{ vars.DJCONNECT_APPLE_ARTIFACT_CREDENTIAL_OWNER == 'organization' && secrets.DJCONNECT_APPLE_ORG_ARTIFACT_READ_TOKEN || secrets.DJCONNECT_APPLE_ARTIFACT_READ_TOKEN }}
           ARTIFACT_REPOSITORY_ID: ${{ vars.DJCONNECT_APPLE_ARTIFACT_REPOSITORY_ID }}
+          CORE_SIGNING_DESCRIPTOR_SHA: ${{ inputs.core_signing_descriptor_sha }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           MANIFEST_ID: ${{ inputs.manifest_id }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
@@ -226,6 +228,13 @@ jobs:
               [[ "$TARGET_DEVICE" = ipad || "$TARGET_DEVICE" = ipad-mini ]]
               manifest_file=PLATFORM_4_1_APPLE_40587_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.19 ;;
+            release-apple-internal-4.1.23-40591-ipad-mini)
+              test "$GITHUB_REF" = refs/heads/main && test "$CANDIDATE_SHA" = a9bc496bd4bc78463c71c8febee1b481febf12bb
+              test "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only
+              test "$TARGET_DEVICE" = ipad-mini
+              manifest_file=PLATFORM_4_1_APPLE_40591_IPAD_MINI_SIGNING_MANIFEST.json
+              manifest_40591_sha256=ee5d5e67e93438ba9f2472388a9e24e2107e1970c57ae2834e236989433f2d29
+              manifest_version=4.1.23 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           core_manifest_ref=main
@@ -233,7 +242,22 @@ jobs:
             core_manifest_ref="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
             printf '%s' "$core_manifest_ref" | grep -Eq '^[0-9a-f]{40}$'
           fi
-          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$core_manifest_ref/docs/release/$manifest_file" --output "$manifest"
+          if [[ -n "${manifest_40591_sha256:-}" ]]; then
+            printf '%s' "$CORE_SIGNING_DESCRIPTOR_SHA" | grep -Eq '^[0-9a-f]{40}$'
+            protected_core_head="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
+            test "$CORE_SIGNING_DESCRIPTOR_SHA" = "$protected_core_head"
+            descriptor="$(mktemp)"
+            trap 'rm -f "$manifest" "$descriptor"' EXIT
+            curl --fail --silent --show-error --location \
+              "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$CORE_SIGNING_DESCRIPTOR_SHA/docs/release/PLATFORM_4_1_APPLE_40591_SIGNING_DESCRIPTOR.json" --output "$descriptor"
+            test "$(shasum -a 256 "$descriptor" | awk '{print $1}')" = 54d01d2bf336b75127e3492f5be54b202070eec9530b8334faf4c14b5d9f2952
+            /usr/bin/python3 Tools/release/private_apple_40591_manifest.py "$manifest_file" "$manifest_40591_sha256" "$manifest"
+          else
+            curl --fail --silent --show-error --location "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$core_manifest_ref/docs/release/$manifest_file" --output "$manifest"
+          fi
+          if [[ -n "${manifest_40591_sha256:-}" ]]; then
+            test "$(shasum -a 256 "$manifest" | awk '{print $1}')" = "$manifest_40591_sha256"
+          fi
           manifest_status="$(jq -r '.status' "$manifest")"
           case "$manifest_status" in
             APPROVED_DEPLOYMENT_DISPATCH_PENDING|APPROVED_PARTIAL_DEPLOYMENT_OPERATIONAL) ;;
@@ -305,6 +329,7 @@ jobs:
             release-apple-internal-4.1.17-40585-ipad-mini-moments) test "$release_build" = 40585 ;;
             release-apple-internal-4.1.18-40586-ipad-mini-renewal) test "$release_build" = 40586 ;;
             release-apple-internal-4.1.22-40590-performance-ipad-mini-mac-mini) test "$release_build" = 40590 ;;
+            release-apple-internal-4.1.23-40591-ipad-mini) test "$release_build" = 40591 ;;
             release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook) test "$release_build" = 40589 ;;
             release-apple-internal-4.1.19-40587-push-devices) test "$release_build" = 40587 ;;
             release-apple-internal-4.1.7-40575-ipad-mini) test "$release_build" = 40575 ;;
@@ -374,6 +399,13 @@ jobs:
             else
               test "$MANIFEST_ID" != release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook && test "$DJC_APPLE_RELAY_OPERATION" = deploy
             fi
+          fi
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.23-40591-ipad-mini ]]; then
+            test "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only
+            signed_archive="$staging/DJConnect-signed.zip"
+            ditto -c -k --norsrc --keepParent "$app_bundle" "$signed_archive"
+            /usr/bin/python3 Tools/release/private_apple_40591_custody.py "$signed_archive" "$receipt" "$widget_receipt"
+            exit 0
           fi
           if [[ "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only ]]; then exit 0; fi
           xcrun devicectl device install app --device "$IPAD_UDID" "$app_bundle"

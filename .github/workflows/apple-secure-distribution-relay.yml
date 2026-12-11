@@ -14,6 +14,7 @@ on:
       paired_watch_validation: {required: true, type: choice, options: [required, optional, disabled]}
       platform_version: {required: true, type: string}
       release_profile: {required: true, type: choice, options: [INTERNAL_RELEASE]}
+      core_signing_descriptor_sha: {required: false, type: string, description: Protected Core main commit for the 40591 sign-only descriptor.}
       operation:
         description: Install the approved Mac app or retain its signing evidence only.
         required: true
@@ -77,6 +78,7 @@ jobs:
         env:
           DJCONNECT_ARTIFACT_READ_TOKEN: ${{ vars.DJCONNECT_APPLE_ARTIFACT_CREDENTIAL_OWNER == 'organization' && secrets.DJCONNECT_APPLE_ORG_ARTIFACT_READ_TOKEN || secrets.DJCONNECT_APPLE_ARTIFACT_READ_TOKEN }}
           ARTIFACT_REPOSITORY_ID: ${{ vars.DJCONNECT_APPLE_ARTIFACT_REPOSITORY_ID }}
+          CORE_SIGNING_DESCRIPTOR_SHA: ${{ inputs.core_signing_descriptor_sha }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           MANIFEST_ID: ${{ inputs.manifest_id }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
@@ -249,6 +251,20 @@ jobs:
               [[ "$TARGET_DEVICE" = macmini || "$TARGET_DEVICE" = macbook ]]
               manifest_file=PLATFORM_4_1_APPLE_40587_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.19 ;;
+            release-apple-internal-4.1.23-40591-mac-mini)
+              test "$GITHUB_REF" = refs/heads/main && test "$CANDIDATE_SHA" = a9bc496bd4bc78463c71c8febee1b481febf12bb
+              test "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only
+              test "$TARGET_DEVICE" = macmini
+              manifest_file=PLATFORM_4_1_APPLE_40591_MAC_MINI_SIGNING_MANIFEST.json
+              manifest_40591_sha256=148959602d46dc5f4391b8499fb163503396999236ff16e7c724475ccf0a1a7a
+              manifest_version=4.1.23 ;;
+            release-apple-internal-4.1.23-40591-macbook)
+              test "$GITHUB_REF" = refs/heads/main && test "$CANDIDATE_SHA" = a9bc496bd4bc78463c71c8febee1b481febf12bb
+              test "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only
+              test "$TARGET_DEVICE" = macbook
+              manifest_file=PLATFORM_4_1_APPLE_40591_MACBOOK_SIGNING_MANIFEST.json
+              manifest_40591_sha256=0a5cfe91ae9beb9e581be42b1662cf1f9992166dc3221d4471038c41a50a72a6
+              manifest_version=4.1.23 ;;
             *) echo "Unrecognized Apple internal release manifest." >&2; exit 1 ;;
           esac
           core_manifest_ref=main
@@ -256,9 +272,24 @@ jobs:
             core_manifest_ref="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
             printf '%s' "$core_manifest_ref" | grep -Eq '^[0-9a-f]{40}$'
           fi
-          curl --fail --silent --show-error --location \
-            "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$core_manifest_ref/docs/release/$manifest_file" \
-            --output "$manifest"
+          if [[ -n "${manifest_40591_sha256:-}" ]]; then
+            printf '%s' "$CORE_SIGNING_DESCRIPTOR_SHA" | grep -Eq '^[0-9a-f]{40}$'
+            protected_core_head="$(git ls-remote --exit-code https://github.com/djconnect-music-dj/djconnect.git refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')"
+            test "$CORE_SIGNING_DESCRIPTOR_SHA" = "$protected_core_head"
+            descriptor="$(mktemp)"
+            trap 'rm -f "$manifest" "$descriptor"' EXIT
+            curl --fail --silent --show-error --location \
+              "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$CORE_SIGNING_DESCRIPTOR_SHA/docs/release/PLATFORM_4_1_APPLE_40591_SIGNING_DESCRIPTOR.json" --output "$descriptor"
+            test "$(shasum -a 256 "$descriptor" | awk '{print $1}')" = 54d01d2bf336b75127e3492f5be54b202070eec9530b8334faf4c14b5d9f2952
+            /usr/bin/python3 Tools/release/private_apple_40591_manifest.py "$manifest_file" "$manifest_40591_sha256" "$manifest"
+          else
+            curl --fail --silent --show-error --location \
+              "https://raw.githubusercontent.com/djconnect-music-dj/djconnect/$core_manifest_ref/docs/release/$manifest_file" \
+              --output "$manifest"
+          fi
+          if [[ -n "${manifest_40591_sha256:-}" ]]; then
+            test "$(shasum -a 256 "$manifest" | awk '{print $1}')" = "$manifest_40591_sha256"
+          fi
           manifest_status="$(jq -r '.status' "$manifest")"
           case "$manifest_status" in
             APPROVED_DEPLOYMENT_DISPATCH_PENDING|APPROVED_PARTIAL_DEPLOYMENT_OPERATIONAL) ;;
@@ -425,6 +456,11 @@ jobs:
           elif [ "$MANIFEST_ID" = release-apple-internal-4.1.0-40553-ipad-pro-mac-mini ]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40553
           fi
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.23-40591-mac-mini || "$MANIFEST_ID" = release-apple-internal-4.1.23-40591-macbook ]]; then
+            test "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only
+            test "$RELEASE_VERSION" = 4.1.23
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40591
+          fi
           bash Tools/release/sign_internal_macos_bundle.sh "$app_bundle" "$SIGNING_IDENTITY"
           signed_archive="$staging/DJConnect-signed.zip"
           ditto -c -k --keepParent "$app_bundle" "$signed_archive"
@@ -433,6 +469,10 @@ jobs:
           alert_receipt="ordinary-mac-alert-signed-distribution-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
           /usr/bin/python3 Tools/release/signed_macos_widget_distribution.py "$app_bundle" "$widget_receipt" \
             --archive-sha256 "$signed_sha" --alert-receipt "$alert_receipt"
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.23-40591-mac-mini || "$MANIFEST_ID" = release-apple-internal-4.1.23-40591-macbook ]]; then
+            test -s "$alert_receipt" && test -s "$widget_receipt"
+            /usr/bin/python3 Tools/release/private_apple_40591_custody.py "$signed_archive" "$alert_receipt" "$widget_receipt"
+          fi
           if [ -f "$alert_receipt" ]; then
             echo "ordinary_mac_alert_receipt=true" >> "$GITHUB_OUTPUT"
           fi

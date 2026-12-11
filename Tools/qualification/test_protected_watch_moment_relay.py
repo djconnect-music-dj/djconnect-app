@@ -216,6 +216,7 @@ class ProtectedWatchMomentRelayTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/apple-iphone-secure-distribution-relay.yml").read_text()
         branch = re.search(r'if \[\[ "\$MANIFEST_ID" = '+relay.MANIFEST_ID+
                            r' \|\| "\$MANIFEST_ID" = '+relay.SUCCESSOR_MANIFEST_ID+
+                           r' \|\| "\$MANIFEST_ID" = '+relay.CONSOLIDATED_MANIFEST_ID+
                            r' \]\]; then\n            test "\$OPERATION" = signed_host_receipt_only.*?\n          fi',
                            workflow, re.S).group()
         self.assertIn("protected_watch_moment_relay.py prepare", branch)
@@ -225,7 +226,8 @@ class ProtectedWatchMomentRelayTests(unittest.TestCase):
         self.assertNotIn("archive", workflow.split("name: Retain redacted receipt-only Watch Moment signed distribution")[1])
         signer = ROOT / "Tools/release/resign_internal_ios_bundle.sh"
         for manifest, op in (("release-apple-internal-4.1.19-40587-push-devices", "signed_host_receipt_only"),
-                             (relay.MANIFEST_ID, "deploy"), (relay.SUCCESSOR_MANIFEST_ID, "deploy")):
+                             (relay.MANIFEST_ID, "deploy"), (relay.SUCCESSOR_MANIFEST_ID, "deploy"),
+                             (relay.CONSOLIDATED_MANIFEST_ID, "deploy")):
             reply = subprocess.run(["/bin/bash", str(signer), "/no-app", "fixture", "fixture", "fixture", "/no-plan"],
                                    env={"GITHUB_REF":"refs/heads/main","MANIFEST_ID":manifest,"OPERATION":op},
                                    capture_output=True)
