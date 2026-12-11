@@ -469,6 +469,9 @@ jobs:
           alert_receipt="ordinary-mac-alert-signed-distribution-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
           /usr/bin/python3 Tools/release/signed_macos_widget_distribution.py "$app_bundle" "$widget_receipt" \
             --archive-sha256 "$signed_sha" --alert-receipt "$alert_receipt"
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.23-40591-mac-mini || "$MANIFEST_ID" = release-apple-internal-4.1.23-40591-macbook ]]; then
+            test -s "$alert_receipt" && test -s "$widget_receipt"
+          fi
           if [ -f "$alert_receipt" ]; then
             echo "ordinary_mac_alert_receipt=true" >> "$GITHUB_OUTPUT"
           fi
