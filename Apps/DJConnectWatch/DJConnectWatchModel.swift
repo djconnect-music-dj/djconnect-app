@@ -283,6 +283,9 @@ extension DJConnectWatchModel: WCSessionDelegate {
             }
             applyLoggingConfiguration(applicationContext[DJConnectWatchLoggingConfiguration.contextKey] as? Data)
             readCompanionDemoSession()
+            // An archived context is not authority to write a credential.
+            // Legacy iPhones still send through interactive/userInfo channels.
+            guard applicationContext["type"] as? String != "watch_proxy_pair_result" else { return }
             handleCompanionMessage(applicationContext)
         }
     }
@@ -574,6 +577,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var companionPairingRegistrationWatchdogTask: Task<Void, Never>?
     private var hasReceivedCompanionPairingReady = false
     private var companionPairingIntent: DJConnectWatchPairingIntent?
+    private var pendingCompanionPairingPull: UUID?
+    private var consumedCompanionPairingNotice: UUID?
     private let companionRequests = DJConnectWatchProxyRequests()
     #endif
 
@@ -809,6 +814,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             foregroundSession.suspendForResume(owner: foregroundSessionOwner)
         }
         if !foreground {
+            pendingCompanionPairingPull = nil
             settingsOperationConfirmation = nil
             privateAskDJPushOpen = nil
             liveAnswerActions = []
@@ -2052,9 +2058,44 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         #if canImport(WatchConnectivity)
         guard !isDemoMode, WCSession.default.activationState == .activated else { return }
         let context = WCSession.default.receivedApplicationContext
-        guard context["type"] as? String == "watch_proxy_pair_result" else { return }
-        // The receiver still validates device, intent, code and existing token.
-        applyCompanionPairingResult(context)
+        if let notice = context[DJConnectWatchPairingResultNotice.contextKey] as? Data {
+            pullCompanionPairingResult(notice)
+        }
+        #endif
+    }
+
+    private func pullCompanionPairingResult(_ bytes: Data) {
+        #if canImport(WatchConnectivity)
+        guard isAppForeground, !isDemoMode, WCSession.default.activationState == .activated,
+              WCSession.default.isReachable, bytes.count <= 256, pendingCompanionPairingPull == nil,
+              let receiver = companionPairingIntent,
+              let notice = try? JSONDecoder().decode(DJConnectWatchPairingResultNotice.self, from: bytes),
+              consumedCompanionPairingNotice != notice.noticeID,
+              let request = try? JSONEncoder().encode(DJConnectWatchPairingResultRequest(notice: notice, receiver: receiver))
+        else { return }
+        let operation = UUID()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        pendingCompanionPairingPull = operation
+        WCSession.default.sendMessageData(request, replyHandler: { @Sendable [weak self] data in
+            Task { @MainActor in
+                guard let self, self.pendingCompanionPairingPull == operation else { return }
+                self.pendingCompanionPairingPull = nil
+                guard self.isAppForeground, !self.isDemoMode, self.companionPairingIntent == receiver,
+                      ContinuousClock.now < deadline, data.count <= 24_000, !data.isEmpty,
+                      let result = Self.unarchiveCompanionMessage(data),
+                      result["type"] as? String == "watch_proxy_pair_result",
+                      self.applyCompanionPairingResult(result) else { return }
+                self.consumedCompanionPairingNotice = notice.noticeID
+            }
+        }, errorHandler: { @Sendable [weak self] _ in
+            Task { @MainActor in
+                if self?.pendingCompanionPairingPull == operation { self?.pendingCompanionPairingPull = nil }
+            }
+        })
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(until: deadline)
+            if self?.pendingCompanionPairingPull == operation { self?.pendingCompanionPairingPull = nil }
+        }
         #endif
     }
 
@@ -2082,6 +2123,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             "protocol_version": identity.protocolVersion ?? identity.firmware,
             "platform": identity.platform.rawValue,
             "pair_code": pairingCode,
+            "pair_result_pull_version": 1,
             "paired": paired
         ]
         if !paired {
@@ -2142,6 +2184,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         if handleCompanionDemoMessage(type: type, message: message) { return }
         guard leaveDemoForFreshPairing(type: type, message: message) else { return }
         dispatchCompanionProxyMessage(type: type, message: message)
+        if let notice = message[DJConnectWatchPairingResultNotice.contextKey] as? Data {
+            pullCompanionPairingResult(notice)
+        }
     }
 
     private func handleCompanionDemoMessage(type: String, message: [String: Any]) -> Bool {
@@ -2184,6 +2229,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         case "watch_proxy_pair_result":
             applyCompanionPairingResult(message)
         case "watch_proxy_pair_request":
+            pendingCompanionPairingPull = nil
+            consumedCompanionPairingNotice = nil
             foregroundSessionAuthorizationEpoch = UUID()
             cancelForegroundSessionWake()
             foregroundSession.bind(owner: nil, active: false)
@@ -2254,8 +2301,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private func applyCompanionPairingResult(_ message: [String: Any]) {
-        guard let intent = companionPairingIntent else { return }
+    @discardableResult
+    private func applyCompanionPairingResult(_ message: [String: Any]) -> Bool {
+        guard let intent = companionPairingIntent else { return false }
         let previousWatchVisiblePushScope = watchVisiblePushScope
         do {
             guard try intent.receive(deviceID: message["device_id"] as? String,
@@ -2263,13 +2311,13 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 token: message["device_token"] as? String, existingToken: try tokenStore.loadToken(),
                 save: { try tokenStore.saveToken($0) }) else {
                 appendDiagnosticLog("Companion pairing result rejected: receiver correlation or existing credential did not match", level: .warning)
-                return
+                return false
             }
         } catch {
             companionPairingStatus = "Watch kon device-token niet opslaan"
             statusMessage = companionPairingStatus
             appendDiagnosticLog("Companion pairing token opslaan mislukt: \(error.localizedDescription)", level: .error)
-            return
+            return false
         }
         hasReceivedCompanionPairingReady = true
         cancelCompanionPairingRegistrationWatchdog()
@@ -2314,6 +2362,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         restoreWatchVisiblePushChoice()
         requestRemoteNotificationRegistration()
         Task { await refreshStatus() }
+        return true
     }
 
     private func handleCompanionHAResponse(_ message: [String: Any]) {
@@ -4011,6 +4060,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
 
     func resetPairing() {
+        pendingCompanionPairingPull = nil
+        consumedCompanionPairingNotice = nil
         foregroundSessionAuthorizationEpoch = UUID()
         cancelForegroundSessionWake()
         needsCompanionPairingRepair = false
