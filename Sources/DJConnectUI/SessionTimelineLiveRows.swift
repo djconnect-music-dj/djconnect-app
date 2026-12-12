@@ -21,17 +21,44 @@ enum SessionTimelineLiveRow: Identifiable {
     /// Existing retention and original live presentation deadlines feed the
     /// same local schedule; this never requests or renews source authority.
     static func refreshDeadlines(retained: [SessionTimelineRenderEntry], broadcast: DJConnectBroadcastState?) -> [Date] {
-        let retainedDeadlines = retained.flatMap { [$0.deadline, $0.artworkDeadline].compactMap { $0 } }
-        let liveDeadlines = (broadcast?.nativeDelivery?.admissions ?? []).flatMap {
-            [$0.sourceExpiresAt, $0.displayExpiresAt].compactMap { $0.flatMap(DJConnectHistoryEntry.date) }
+        var deadlines: [Date] = []
+        deadlines.reserveCapacity(retained.count)
+        for row in retained {
+            if let date = row.deadline { deadlines.append(date) }
+            if let date = row.artworkDeadline { deadlines.append(date) }
         }
-        return retainedDeadlines + liveDeadlines
+        for admission in broadcast?.nativeDelivery?.admissions ?? [] {
+            if let date = admission.sourceExpiresAt.flatMap(DJConnectHistoryEntry.date) { deadlines.append(date) }
+            if let date = admission.displayExpiresAt.flatMap(DJConnectHistoryEntry.date) { deadlines.append(date) }
+        }
+        return deadlines
     }
     static func merge(retained: [SessionTimelineRenderEntry], bulletins: [DJConnectMoment], at now: Date, omittingMomentIDs: Set<String> = []) -> [Self] {
         var seen = Set<String>()
         let unique = bulletins.filter { $0.isBulletinV1 && seen.insert($0.id).inserted }
         var published = omittingMomentIDs
         for item in unique { published.insert(item.id) }
+
+        func includes(_ row: SessionTimelineRenderEntry) -> Bool {
+            row.isRetained(at: now) && !(row.entry.momentID.map(published.contains) ?? false)
+        }
+        // History rows already carry parsed dates. Only mixed live/history
+        // projections need the auxiliary positions and parsed bulletin dates.
+        if unique.isEmpty {
+            var rows: [Self] = []
+            rows.reserveCapacity(retained.count)
+            var previous: Date?
+            var ordered = true
+            for row in retained.reversed() {
+                guard includes(row) else { continue }
+                let date = row.occurredAt ?? .distantPast
+                if let previous, previous < date { ordered = false }
+                previous = date
+                rows.append(.history(row))
+            }
+            if !ordered { rows.sort { $0.date > $1.date } }
+            return rows
+        }
 
         enum Source {
             case history(Int)
@@ -53,7 +80,7 @@ enum SessionTimelineLiveRow: Identifiable {
         }
         for index in retained.indices.reversed() {
             let row = retained[index]
-            guard row.isRetained(at: now), !(row.entry.momentID.map(published.contains) ?? false) else { continue }
+            guard includes(row) else { continue }
             append(.history(index), date: row.occurredAt ?? .distantPast)
         }
         for (index, item) in unique.enumerated() {

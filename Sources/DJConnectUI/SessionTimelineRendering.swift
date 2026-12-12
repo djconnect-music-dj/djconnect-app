@@ -88,6 +88,11 @@ final class SessionTimelineRenderEntry: Equatable, Identifiable {
             ? source.filter { $0.kind != .djPublication } : source
         var live: [String: Int] = [:]
         var result: [SessionTimelineRenderEntry] = []
+        var nextExpiry: Date?
+        func considerExpiry(_ expiry: Date?) {
+            guard let expiry, expiry > date else { return }
+            if nextExpiry.map({ expiry < $0 }) ?? true { nextExpiry = expiry }
+        }
         for entry in visible {
             let previous = positionsByID[entry.id].map { preparedSnapshot[$0] }
             let prepared: SessionTimelineRenderEntry
@@ -106,6 +111,8 @@ final class SessionTimelineRenderEntry: Equatable, Identifiable {
             guard prepared.isRetained(at: date) else { continue }
             live[entry.id] = result.count
             result.append(prepared)
+            considerExpiry(prepared.deadline)
+            considerExpiry(prepared.artworkDeadline)
         }
         // Keep positions instead of a second full-width entry in a dictionary.
         // The last row for duplicate IDs remains the reusable row.
@@ -126,8 +133,7 @@ final class SessionTimelineRenderEntry: Equatable, Identifiable {
             preparedSnapshot = unique
         }
         validFrom = date
-        validUntil = result.flatMap { [$0.deadline, $0.artworkDeadline].compactMap { $0 } }
-            .filter { $0 > date }.min()
+        validUntil = nextExpiry
         return result
     }
     /// Compare the visible projection without copying wide retained rows on
