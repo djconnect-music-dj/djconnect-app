@@ -191,7 +191,7 @@ targets:
     info:
       path: Apps/DJConnectMac/Info.plist
       properties:
-        DJConnectMacNativeAttestationProfile: macos_sandbox_apns_production_app_attest_v1
+        DJConnectMacNativeAttestationProfile: macos_project_release_v1
         DJConnectTrustedPairingIssuerBaseURL: https://api.djconnect.dev
         CFBundleDisplayName: DJConnect
         CFBundleIconFile: AppIconAdaptive
