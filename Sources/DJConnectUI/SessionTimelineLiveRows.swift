@@ -39,6 +39,27 @@ enum SessionTimelineLiveRow: Identifiable {
         var published = omittingMomentIDs
         for item in unique { published.insert(item.id) }
 
+        func includes(_ row: SessionTimelineRenderEntry) -> Bool {
+            row.isRetained(at: now) && !(row.entry.momentID.map(published.contains) ?? false)
+        }
+        // History rows already carry parsed dates. Only mixed live/history
+        // projections need the auxiliary positions and parsed bulletin dates.
+        if unique.isEmpty {
+            var rows: [Self] = []
+            rows.reserveCapacity(retained.count)
+            var previous: Date?
+            var ordered = true
+            for row in retained.reversed() {
+                guard includes(row) else { continue }
+                let date = row.occurredAt ?? .distantPast
+                if let previous, previous < date { ordered = false }
+                previous = date
+                rows.append(.history(row))
+            }
+            if !ordered { rows.sort { $0.date > $1.date } }
+            return rows
+        }
+
         enum Source {
             case history(Int)
             case bulletin(Int)
@@ -59,7 +80,7 @@ enum SessionTimelineLiveRow: Identifiable {
         }
         for index in retained.indices.reversed() {
             let row = retained[index]
-            guard row.isRetained(at: now), !(row.entry.momentID.map(published.contains) ?? false) else { continue }
+            guard includes(row) else { continue }
             append(.history(index), date: row.occurredAt ?? .distantPast)
         }
         for (index, item) in unique.enumerated() {

@@ -2700,6 +2700,34 @@ private func activeMoodRuntimeWire() throws -> Data {
         == [deadline, artworkDeadline, artworkDeadline, deadline])
 }
 
+@Test @MainActor func historyOnlyFlowOrdersTiesAndHonorsWithdrawalsAndExactExpiry() throws {
+    let archive = try #require(historyObject()["archived_timeline"] as? [String: Any])
+    let entries = try #require(archive["entries"] as? [[String: Any]])
+    let seed = try #require(entries.first { $0["kind"] as? String != "dj_publication" })
+    let start = "2026-03-29T00:00:00Z"
+    let soon = "2026-03-29T01:00:00Z"
+    let later = "2026-03-29T02:00:00Z"
+    let inputs = ["tie-a", "withdrawn", "older", "tie-b", "expiring"]
+    let wire = inputs.enumerated().map { index, id in
+        var item = seed
+        item["entry_id"] = id
+        item["order"] = index + 1
+        item["occurred_at"] = id == "older" ? "2026-03-28T23:59:59Z" : start
+        item["retained_until"] = id == "expiring" ? soon : later
+        if id == "withdrawn" { item["moment_id"] = "withdrawn-moment" }
+        return item
+    }
+    let source = try JSONDecoder().decode([DJConnectHistoryEntry].self, from: historyData(wire))
+    let initially = try #require(DJConnectHistoryEntry.date(start))
+    let expiry = try #require(DJConnectHistoryEntry.date(soon))
+    let retained = SessionTimelineRenderCache().snapshot(source, sessionID: source[0].sessionID,
+                                                          epoch: UUID(), at: initially)
+    #expect(retained.count == inputs.count)
+    let rows = SessionTimelineLiveRow.merge(retained: retained, bulletins: [], at: expiry,
+                                            omittingMomentIDs: ["withdrawn-moment"])
+    #expect(rows.map(\.id) == ["tie-b", "tie-a", "older"])
+}
+
 @Test(.isolatedClientResources) @MainActor func sessionRenderCacheKeepsStableRowsAndHonorsExactExpiryAndEpoch() throws {
     let data = try DJConnectDemoSessionData.make(language: "nl")
     let entries = try #require(data.timelines[data.active.id]?.entries)
