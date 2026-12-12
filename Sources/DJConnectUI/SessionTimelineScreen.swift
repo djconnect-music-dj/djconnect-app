@@ -3062,18 +3062,19 @@ struct ActiveSessionMoodToolbar: View {
 struct SessionEntryRefreshSchedule: TimelineSchedule {
     let deadlines: [Date]
     func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnySequence<Date> {
-        let future = deadlines.filter { $0 > startDate }.sorted()
+        let start = startDate.timeIntervalSinceReferenceDate
+        let future = deadlines.lazy.map(\.timeIntervalSinceReferenceDate).filter { $0 > start }.sorted()
         return AnySequence {
             var index = 0
             var first = true
             var nextMinute = Date(timeIntervalSince1970: (floor(startDate.timeIntervalSince1970 / 60) + 1) * 60)
             return AnyIterator<Date> {
                 if first { first = false; return startDate }
-                if index < future.count, future[index] <= nextMinute {
+                if index < future.count, future[index] <= nextMinute.timeIntervalSinceReferenceDate {
                     let deadline = future[index]
                     while index < future.count && future[index] == deadline { index += 1 }
-                    if deadline == nextMinute { nextMinute = nextMinute.addingTimeInterval(60) }
-                    return deadline
+                    if deadline == nextMinute.timeIntervalSinceReferenceDate { nextMinute = nextMinute.addingTimeInterval(60) }
+                    return Date(timeIntervalSinceReferenceDate: deadline)
                 }
                 let tick = nextMinute; nextMinute = nextMinute.addingTimeInterval(60)
                 return tick

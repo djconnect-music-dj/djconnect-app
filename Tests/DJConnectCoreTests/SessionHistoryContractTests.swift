@@ -2459,6 +2459,14 @@ private func activeMoodRuntimeWire() throws -> Data {
     #expect(dates == [start, expires, start.addingTimeInterval(60), start.addingTimeInterval(120)])
 }
 
+@Test func sessionTimelineRefreshPreservesAdjacentRepresentableExpirations() {
+    let first = Date(timeIntervalSinceReferenceDate: 1)
+    let second = Date(timeIntervalSinceReferenceDate: Double(1).nextUp)
+    let start = Date(timeIntervalSinceReferenceDate: 0)
+    let schedule = SessionEntryRefreshSchedule(deadlines: [second, first, second, start])
+    #expect(Array(schedule.entries(from: start, mode: .normal).prefix(3)) == [start, first, second])
+}
+
 @Test(.isolatedClientResources) func sessionTimelineMinuteBoundaryExpiryDoesNotDuplicateTicks() {
     let start = Date(timeIntervalSince1970: 119)
     let boundary = Date(timeIntervalSince1970: 120)
