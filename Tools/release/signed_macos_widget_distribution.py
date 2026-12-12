@@ -19,6 +19,7 @@ from signed_iphone_host_receipt import REPOSITORY, canonical, require, valid
 MAC_APP = "dev.djconnect.mac"
 MAC_WIDGET = "dev.djconnect.mac.track-insight-widget"
 MAC_ATTESTATION_PROFILE = "macos_sandbox_apns_production_app_attest_v1"
+MAC_PROJECT_PROFILE = "macos_project_release_v1"
 MAC_ATTESTATION_PROFILE_KEY = "DJConnectMacNativeAttestationProfile"
 MAC_APS = "com.apple.developer.aps-environment"
 APP_ID = "com.apple.application-identifier"
@@ -122,9 +123,9 @@ def build_receipt(evidence, metadata, artifact_sha256):
     }
 
 
-def validate_mac_alert_v2_shape(info, entitlements, profile_entitlements, build):
+def validate_mac_alert_v2_shape(info, entitlements, profile_entitlements, build, *, expected_profile=MAC_ATTESTATION_PROFILE):
     """Reusable signed-profile predicate; it does not select a release or device."""
-    require(info.get(MAC_ATTESTATION_PROFILE_KEY) == MAC_ATTESTATION_PROFILE)
+    require(info.get(MAC_ATTESTATION_PROFILE_KEY) == expected_profile)
     require(
         exact_mac_development_shape(entitlements)
         and APP_ATTEST not in entitlements
@@ -145,6 +146,10 @@ def validate_mac_alert_v2_shape(info, entitlements, profile_entitlements, build)
 def build_alert_receipt(evidence, metadata, artifact_sha256, entitlements, *, info=None, profile_entitlements=None):
     """Prove the signed distribution shape, never a live Apple AAGUID or key."""
     marker = (info or {}).get(MAC_ATTESTATION_PROFILE_KEY)
+    if marker == MAC_PROJECT_PROFILE:
+        validate_mac_alert_v2_shape(info, entitlements, profile_entitlements, evidence["host"]["build"],
+                                    expected_profile=MAC_PROJECT_PROFILE)
+        return None  # The protected project controller owns this catalog record.
     if marker is not None:
         require(marker == MAC_ATTESTATION_PROFILE)
         validate_mac_alert_v2_shape(info, entitlements, profile_entitlements, evidence["host"]["build"])
@@ -233,7 +238,7 @@ def main():
             require(isinstance(info, dict))
             profile_entitlements = None
             if MAC_ATTESTATION_PROFILE_KEY in info:
-                require(info.get(MAC_ATTESTATION_PROFILE_KEY) == MAC_ATTESTATION_PROFILE)
+                require(info.get(MAC_ATTESTATION_PROFILE_KEY) in (MAC_ATTESTATION_PROFILE, MAC_PROJECT_PROFILE))
                 profile_entitlements = read_bound_mac_development_profile(args.app, env["SIGNING_IDENTITY"],
                     [env["MAC_MINI_PROVISIONING_UDID"], env["MACBOOK_PROVISIONING_UDID"]])
             alert = build_alert_receipt(evidence, alert_metadata, args.archive_sha256, grants,
@@ -242,7 +247,7 @@ def main():
                 with args.alert_receipt.open("xb") as output:
                     output.write(canonical(alert) + b"\n")
             else:
-                print("Mac host App Attest not granted; no ordinary alert evidence emitted.", file=sys.stderr)
+                print("No legacy ordinary Mac alert receipt emitted.", file=sys.stderr)
         with args.receipt.open("xb") as output:
             output.write(canonical(document) + b"\n")
     except (KeyError, ValueError, OSError, RuntimeError, plistlib.InvalidFileException, subprocess.SubprocessError):

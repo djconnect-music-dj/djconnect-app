@@ -161,6 +161,9 @@ class SignedHostDistributionTests(unittest.TestCase):
                  mac.MAC_APS: "development", mac.MAC_APP_ATTEST_OPT_IN: ["CDhash"]}
         info = {mac.MAC_ATTESTATION_PROFILE_KEY: mac.MAC_ATTESTATION_PROFILE, "CFBundleIdentifier": mac.MAC_APP,
                 "CFBundlePackageType": "APPL", "CFBundleVersion": "40587"}
+        project = info | {mac.MAC_ATTESTATION_PROFILE_KEY: mac.MAC_PROJECT_PROFILE}
+        self.assertIsNone(mac.build_alert_receipt(evidence, metadata, "c" * 64, exact,
+                                                  info=project, profile_entitlements=exact))
         output = mac.build_alert_receipt(evidence, metadata, "c" * 64, exact, info=info, profile_entitlements=exact)
         self.assertEqual(output["payload"], {
             "kind": "ordinary_mac_alert_signed_distribution_v2", "schema_version": 2,

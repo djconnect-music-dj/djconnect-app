@@ -33,7 +33,7 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
         binary.write_bytes(executable)
         info = {"CFBundleIdentifier": shape.MAC_APP, "CFBundlePackageType": "APPL",
                 "CFBundleExecutable": "DJConnect", "CFBundleVersion": build,
-                shape.MAC_ATTESTATION_PROFILE_KEY: shape.MAC_ATTESTATION_PROFILE}
+                shape.MAC_ATTESTATION_PROFILE_KEY: shape.MAC_PROJECT_PROFILE}
         grants = {shape.APP_ID: shape.TEAM_ID+"."+shape.MAC_APP, shape.TEAM: shape.TEAM_ID,
                   shape.MAC_APS: "development", shape.MAC_APP_ATTEST_OPT_IN: ["CDhash"],
                   "com.apple.security.app-sandbox": True,
@@ -73,6 +73,7 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
         app, info, grants, profile, leaf, _ = self.inputs()
         bad = [
             (info | {shape.MAC_ATTESTATION_PROFILE_KEY: ""}, grants, profile, leaf),
+            (info | {shape.MAC_ATTESTATION_PROFILE_KEY: shape.MAC_ATTESTATION_PROFILE}, grants, profile, leaf),
             ({key: value for key, value in info.items() if key != shape.MAC_ATTESTATION_PROFILE_KEY}, grants, profile, leaf),
             (info, {key: value for key, value in grants.items() if key != shape.MAC_APP_ATTEST_OPT_IN}, profile, leaf),
             (info, grants | {shape.MAC_APS:"production"}, profile, leaf),
