@@ -3460,6 +3460,29 @@ private final class ProfileConsentServer: @unchecked Sendable {
     #expect(json["categories"] as? [String] == ["ask_dj"])
 }
 
+@Test(.isolatedClientResources) func deviceTestPushRegisterDoesNotEnableAnyProductChannel() throws {
+    let identity = DJConnectIdentity(
+        deviceID: "djconnect-ios-8F3A2C91B45D",
+        deviceName: "DJConnect iPad",
+        clientType: .ios,
+        firmware: "4.1.0",
+        appVersion: "4.1.0",
+        platform: .ios
+    )
+    let payload = DJConnectPushRegistrationRequest(
+        identity: identity,
+        pushToken: "fixture-push-token",
+        pushEnvironment: .sandbox,
+        appBundleID: "dev.djconnect.ios",
+        notificationCategories: [DJConnectPushRegistrationRequest.testNotificationCategory]
+    )
+    let data = try JSONEncoder().encode(payload)
+    let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(json["categories"] as? [String] == [])
+    #expect(json["test_push_authorized"] as? Bool == true)
+    #expect(try JSONDecoder().decode(DJConnectPushRegistrationRequest.self, from: data) == payload)
+}
+
 @Test(.isolatedClientResources) func iOSPushRegisterRequestUsesCanonicalIdentityAndBootstrapProofWhenProvided() throws {
     let identity = DJConnectIdentity(
         deviceID: "djconnect-ios-8F3A2C91B45D",
