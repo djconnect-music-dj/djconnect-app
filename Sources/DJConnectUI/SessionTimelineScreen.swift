@@ -607,7 +607,6 @@ struct SessionTimelineScreen: View {
     private var filtersTimeline: Bool {
         searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    private var selectedIndex: Int { matches.firstIndex(where: { $0.id == selectedMatchID }) ?? 0 }
     private var canSend: Bool {
         (model.isDemoMode ? model.canUseAskDJFeatures : history.profileScopeActive && model.canUseProfileConversation) && !model.isSendingAskDJText &&
         !model.askDJDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1578,20 +1577,30 @@ struct SessionTimelineScreen: View {
         guard searching, history.acceptedSearchSessionID == sessionID,
               history.acceptedSearchQuery == query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               history.searchErrorKey == nil, let cursor = history.searchNextCursor else { return }
-        let visibleIndex = visibleMatchID.flatMap { id in matches.firstIndex { $0.id == id } } ?? 0
+        let retainedMatches = matches
         // Fill a modest search buffer automatically; after that, prefetch only
         // when scrolling to or navigating near the end of the known matches.
-        guard matches.count < 100 || max(selectedIndex, visibleIndex) >= matches.count - 3 else { return }
+        if retainedMatches.count >= 100 {
+            let selectedIndex = retainedMatches.firstIndex { $0.id == selectedMatchID } ?? 0
+            let visibleIndex = visibleMatchID.flatMap { id in retainedMatches.firstIndex { $0.id == id } } ?? 0
+            guard max(selectedIndex, visibleIndex) >= retainedMatches.count - 3 else { return }
+        }
         await history.moreSearch(expectedCursor: cursor)
     }
 
     private func moveMatch(_ delta: Int, proxy: ScrollViewProxy) {
-        guard !matches.isEmpty else { return }
-        let index = selectedMatchID == nil
-            ? (delta < 0 ? matches.count - 1 : 0)
-            : (selectedIndex + delta + matches.count) % matches.count
-        selectedMatchID = matches[index].id
-        let id = matches[index].id
+        let retainedMatches = matches
+        guard !retainedMatches.isEmpty else { return }
+        let count = retainedMatches.count
+        let index: Int
+        if let selectedMatchID {
+            let previous = retainedMatches.firstIndex { $0.id == selectedMatchID } ?? 0
+            index = (previous + delta + count) % count
+        } else {
+            index = delta < 0 ? count - 1 : 0
+        }
+        let id = retainedMatches[index].id
+        selectedMatchID = id
         Task { await selectAnchor(id, proxy: proxy, searchRequest: true) }
     }
     private var sessionComposer: some View {
