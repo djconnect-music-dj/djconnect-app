@@ -25,7 +25,7 @@ jobs:
     if: >-
       github.repository_id == '1264041589' &&
       github.ref == 'refs/heads/project-release-controller' && github.ref_protected
-    environment: apple-secure-distribution
+    environment: apple-project-release-signing
     runs-on: [self-hosted, macOS, ARM64, internal-release, macmini-build]
     timeout-minutes: 20
     steps:
