@@ -21,11 +21,17 @@ enum SessionTimelineLiveRow: Identifiable {
     /// Existing retention and original live presentation deadlines feed the
     /// same local schedule; this never requests or renews source authority.
     static func refreshDeadlines(retained: [SessionTimelineRenderEntry], broadcast: DJConnectBroadcastState?) -> [Date] {
-        let retainedDeadlines = retained.flatMap { [$0.deadline, $0.artworkDeadline].compactMap { $0 } }
-        let liveDeadlines = (broadcast?.nativeDelivery?.admissions ?? []).flatMap {
-            [$0.sourceExpiresAt, $0.displayExpiresAt].compactMap { $0.flatMap(DJConnectHistoryEntry.date) }
+        var deadlines: [Date] = []
+        deadlines.reserveCapacity(retained.count)
+        for row in retained {
+            if let date = row.deadline { deadlines.append(date) }
+            if let date = row.artworkDeadline { deadlines.append(date) }
         }
-        return retainedDeadlines + liveDeadlines
+        for admission in broadcast?.nativeDelivery?.admissions ?? [] {
+            if let date = admission.sourceExpiresAt.flatMap(DJConnectHistoryEntry.date) { deadlines.append(date) }
+            if let date = admission.displayExpiresAt.flatMap(DJConnectHistoryEntry.date) { deadlines.append(date) }
+        }
+        return deadlines
     }
     static func merge(retained: [SessionTimelineRenderEntry], bulletins: [DJConnectMoment], at now: Date, omittingMomentIDs: Set<String> = []) -> [Self] {
         var seen = Set<String>()

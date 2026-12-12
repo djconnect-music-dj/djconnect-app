@@ -2677,6 +2677,21 @@ private func activeMoodRuntimeWire() throws -> Data {
     #expect(preparations == 4)
 }
 
+@Test(.isolatedClientResources) @MainActor func flowRefreshDeadlinesPreserveRowAndArtworkExpiryOrder() throws {
+    let data = try DJConnectDemoSessionData.make(language: "nl")
+    let entry = try #require(data.timelines[data.active.id]?.entries.first)
+    let deadline = try #require(DJConnectHistoryEntry.date(entry.retainedUntil))
+    let artworkDeadline = deadline.addingTimeInterval(-15)
+    let message = DJConnectAskDJMessage(role: .dj, text: "fixture")
+    func row(_ expiry: Date?, _ artwork: Date?) -> SessionTimelineRenderEntry {
+        SessionTimelineRenderEntry(entry: entry, occurredAt: nil, deadline: expiry,
+            artworkDeadline: artwork, message: message)
+    }
+    let rows = [row(deadline, artworkDeadline), row(nil, nil), row(nil, artworkDeadline), row(deadline, nil)]
+    #expect(SessionTimelineLiveRow.refreshDeadlines(retained: rows, broadcast: nil)
+        == [deadline, artworkDeadline, artworkDeadline, deadline])
+}
+
 @Test(.isolatedClientResources) @MainActor func sessionRenderCacheKeepsStableRowsAndHonorsExactExpiryAndEpoch() throws {
     let data = try DJConnectDemoSessionData.make(language: "nl")
     let entries = try #require(data.timelines[data.active.id]?.entries)
