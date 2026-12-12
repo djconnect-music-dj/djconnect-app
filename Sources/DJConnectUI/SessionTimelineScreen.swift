@@ -601,13 +601,15 @@ struct SessionTimelineScreen: View {
         return String(decoding: bytes, as: UTF8.self)
     }
     #endif
+    private var acceptedSearchMatches: [DJConnectHistoryEntry] {
+        history.acceptedSearchSessionID == sessionID && history.acceptedSearchQuery == query ? history.searchMatches : []
+    }
     private var matches: [DJConnectHistoryEntry] {
-        history.acceptedSearchSessionID == sessionID && history.acceptedSearchQuery == query ? history.searchMatches.reversed().filter { $0.isRetained() } : []
+        acceptedSearchMatches.reversed().filter { $0.isRetained() }
     }
     private var filtersTimeline: Bool {
         searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    private var selectedIndex: Int { matches.firstIndex(where: { $0.id == selectedMatchID }) ?? 0 }
     private var canSend: Bool {
         (model.isDemoMode ? model.canUseAskDJFeatures : history.profileScopeActive && model.canUseProfileConversation) && !model.isSendingAskDJText &&
         !model.askDJDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1554,7 +1556,7 @@ struct SessionTimelineScreen: View {
             // Do not hydrate a surrounding, unfiltered timeline window to select it.
             await Task.yield()
             guard generation == anchorGeneration, searching, capturedQuery == query,
-                  selectedMatchID == id, matches.contains(where: { $0.id == id && $0.isRetained() }) else { return }
+                  selectedMatchID == id, acceptedSearchMatches.contains(where: { $0.id == id && $0.isRetained() }) else { return }
             jump(id, proxy: proxy)
             return
         }
@@ -1578,20 +1580,30 @@ struct SessionTimelineScreen: View {
         guard searching, history.acceptedSearchSessionID == sessionID,
               history.acceptedSearchQuery == query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               history.searchErrorKey == nil, let cursor = history.searchNextCursor else { return }
-        let visibleIndex = visibleMatchID.flatMap { id in matches.firstIndex { $0.id == id } } ?? 0
+        let retainedMatches = matches
         // Fill a modest search buffer automatically; after that, prefetch only
         // when scrolling to or navigating near the end of the known matches.
-        guard matches.count < 100 || max(selectedIndex, visibleIndex) >= matches.count - 3 else { return }
+        if retainedMatches.count >= 100 {
+            let selectedIndex = retainedMatches.firstIndex { $0.id == selectedMatchID } ?? 0
+            let visibleIndex = visibleMatchID.flatMap { id in retainedMatches.firstIndex { $0.id == id } } ?? 0
+            guard max(selectedIndex, visibleIndex) >= retainedMatches.count - 3 else { return }
+        }
         await history.moreSearch(expectedCursor: cursor)
     }
 
     private func moveMatch(_ delta: Int, proxy: ScrollViewProxy) {
-        guard !matches.isEmpty else { return }
-        let index = selectedMatchID == nil
-            ? (delta < 0 ? matches.count - 1 : 0)
-            : (selectedIndex + delta + matches.count) % matches.count
-        selectedMatchID = matches[index].id
-        let id = matches[index].id
+        let retainedMatches = matches
+        guard !retainedMatches.isEmpty else { return }
+        let count = retainedMatches.count
+        let index: Int
+        if let selectedMatchID {
+            let previous = retainedMatches.firstIndex { $0.id == selectedMatchID } ?? 0
+            index = (previous + delta + count) % count
+        } else {
+            index = delta < 0 ? count - 1 : 0
+        }
+        let id = retainedMatches[index].id
+        selectedMatchID = id
         Task { await selectAnchor(id, proxy: proxy, searchRequest: true) }
     }
     private var sessionComposer: some View {
@@ -2336,14 +2348,10 @@ private struct SessionFlowArtworkVisibility: ViewModifier {
 enum SessionStartMetadata {
     static func text(startedAt: String, language: String, timeZone: TimeZone = .current) -> String? {
         guard let start = DJConnectHistoryEntry.date(startedAt) else { return nil }
-        let locale = Locale(identifier: language)
-        let date = DateFormatter()
-        date.locale = locale; date.timeZone = timeZone
-        date.setLocalizedDateFormatFromTemplate("d MMMM yyyy")
-        let time = DateFormatter()
-        time.locale = locale; time.timeZone = timeZone; time.dateFormat = "HH:mm"
-        return String(format: DJConnectLocalization.localized(key: "ui.session.start_metadata", language: language),
-                      locale: locale, time.string(from: start), date.string(from: start))
+        return SessionHistoryFormatters.shared.withStyles(language: language, timeZone: timeZone) { styles in
+            String(format: DJConnectLocalization.localized(key: "ui.session.start_metadata", language: language),
+                   locale: styles.locale, styles.time.string(from: start), styles.startDate.string(from: start))
+        }
     }
 }
 
@@ -2358,7 +2366,7 @@ enum SessionArchiveSummary {
     static func timing(_ session: DJConnectSavedSession, language: String,
                        timeZone: TimeZone = .current) -> (title: String, start: String, end: String, hasDuration: Bool)? {
         guard let created = DJConnectHistoryEntry.date(session.createdAt) else { return nil }
-        return SessionArchiveFormatters.shared.withStyles(language: language, timeZone: timeZone) { format in
+        return SessionHistoryFormatters.shared.withStyles(language: language, timeZone: timeZone) { format in
             let date = format.date, time = format.time
             let endValue = session.endedAt.isEmpty && session.lifecycleStatus == "INTERRUPTED" ? session.interruptedAt : session.endedAt
             let unknownEnd = DJConnectLocalization.localized(key: "ui.session.history.end_unknown", language: language)
@@ -2383,10 +2391,10 @@ enum SessionArchiveSummary {
 
 }
 
-/// Reuse immutable formatting configuration as rows enter the viewport. One
+/// Reuse formatting configuration for the timeline start and archive rows. One
 /// locale/time-zone environment only; retain no session values or rendered labels.
-private final class SessionArchiveFormatters: @unchecked Sendable {
-    static let shared = SessionArchiveFormatters()
+private final class SessionHistoryFormatters: @unchecked Sendable {
+    static let shared = SessionHistoryFormatters()
 
     private struct Key: Equatable {
         let language: String
@@ -2395,28 +2403,41 @@ private final class SessionArchiveFormatters: @unchecked Sendable {
         let systemCalendar: Calendar
     }
 
-    struct Styles {
-        let date = DateFormatter()
+    final class Styles {
+        let locale: Locale
+        private let timeZone: TimeZone
+        // Formatters are first accessed under withStyles' lock.
+        lazy var startDate = localizedDate("d MMMM yyyy")
+        lazy var date = localizedDate("EEE d MMMM yyyy")
         let time = DateFormatter()
-        let minutes = DateComponentsFormatter()
-        let hoursAndMinutes = DateComponentsFormatter()
+        lazy var minutes = duration([.minute])
+        lazy var hoursAndMinutes = duration([.hour, .minute])
         let calendar: Calendar
 
+        private func localizedDate(_ template: String) -> DateFormatter {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.timeZone = timeZone
+            formatter.setLocalizedDateFormatFromTemplate(template)
+            return formatter
+        }
+
+        private func duration(_ units: NSCalendar.Unit) -> DateComponentsFormatter {
+            let formatter = DateComponentsFormatter()
+            formatter.calendar = calendar
+            formatter.unitsStyle = .full
+            formatter.zeroFormattingBehavior = .dropAll
+            formatter.allowedUnits = units
+            return formatter
+        }
+
         init(language: String, timeZone: TimeZone) {
-            let locale = Locale(identifier: language)
-            date.locale = locale; date.timeZone = timeZone
-            date.setLocalizedDateFormatFromTemplate("EEE d MMMM yyyy")
+            self.locale = Locale(identifier: language)
+            self.timeZone = timeZone
             time.locale = locale; time.timeZone = timeZone; time.dateFormat = "HH:mm"
             var calendar = Calendar(identifier: .gregorian)
             calendar.locale = locale; calendar.timeZone = timeZone
             self.calendar = calendar
-            for formatter in [minutes, hoursAndMinutes] {
-                formatter.calendar = calendar
-                formatter.unitsStyle = .full
-                formatter.zeroFormattingBehavior = .dropAll
-            }
-            minutes.allowedUnits = [.minute]
-            hoursAndMinutes.allowedUnits = [.hour, .minute]
         }
     }
 
@@ -3062,18 +3083,19 @@ struct ActiveSessionMoodToolbar: View {
 struct SessionEntryRefreshSchedule: TimelineSchedule {
     let deadlines: [Date]
     func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnySequence<Date> {
-        let future = deadlines.filter { $0 > startDate }.sorted()
+        let start = startDate.timeIntervalSinceReferenceDate
+        let future = deadlines.lazy.map(\.timeIntervalSinceReferenceDate).filter { $0 > start }.sorted()
         return AnySequence {
             var index = 0
             var first = true
             var nextMinute = Date(timeIntervalSince1970: (floor(startDate.timeIntervalSince1970 / 60) + 1) * 60)
             return AnyIterator<Date> {
                 if first { first = false; return startDate }
-                if index < future.count, future[index] <= nextMinute {
+                if index < future.count, future[index] <= nextMinute.timeIntervalSinceReferenceDate {
                     let deadline = future[index]
                     while index < future.count && future[index] == deadline { index += 1 }
-                    if deadline == nextMinute { nextMinute = nextMinute.addingTimeInterval(60) }
-                    return deadline
+                    if deadline == nextMinute.timeIntervalSinceReferenceDate { nextMinute = nextMinute.addingTimeInterval(60) }
+                    return Date(timeIntervalSinceReferenceDate: deadline)
                 }
                 let tick = nextMinute; nextMinute = nextMinute.addingTimeInterval(60)
                 return tick

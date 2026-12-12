@@ -112,16 +112,18 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         guard !visibleIDs.isEmpty else { return [] }
         // Identify visible positions before parsing rights/retention. Offscreen
         // history must not be revalidated in full on every visibility callback.
-        let rows = entries
-        let visible = rows.indices.filter { visibleIDs.contains(rows[$0].id) && rows[$0].isRetained(at: now) }
-        guard let first = visible.first, let last = visible.last else { return [] }
-        let eligible: (DJConnectHistoryEntry) -> Bool = {
-            ([.playbackObserved, .djMoment].contains($0.kind) || (includeReplies && $0.kind == .conversationDJ)) && $0.isRetained(at: now)
+        func supportsArtwork(_ entry: DJConnectHistoryEntry) -> Bool {
+            entry.kind == .playbackObserved || entry.kind == .djMoment || (includeReplies && entry.kind == .conversationDJ)
         }
-        var indices = visible.filter { eligible(rows[$0]) }
-        if let before = rows.indices.prefix(first).last(where: { eligible(rows[$0]) }) { indices.append(before) }
-        if let after = rows.indices.dropFirst(last + 1).first(where: { eligible(rows[$0]) }) { indices.append(after) }
-        return indices.map { rows[$0].reference }
+        let visible = entries.indices.filter { visibleIDs.contains(entries[$0].id) && entries[$0].isRetained(at: now) }
+        guard let first = visible.first, let last = visible.last else { return [] }
+        var indices = visible.filter { supportsArtwork(entries[$0]) }
+        func eligibleNeighbor(_ index: Int) -> Bool {
+            supportsArtwork(entries[index]) && entries[index].isRetained(at: now)
+        }
+        if let before = entries.indices.prefix(first).last(where: eligibleNeighbor) { indices.append(before) }
+        if let after = entries.indices.dropFirst(last + 1).first(where: eligibleNeighbor) { indices.append(after) }
+        return indices.map { entries[$0].reference }
     }
 
     public func prefetchArtwork(sessionID: String, visibleIDs: Set<String>) {
@@ -1967,6 +1969,15 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         positionByID.reserveCapacity(old.count + new.count)
         for index in old.indices { positionByID[old[index].id] = index }
         for index in new.indices { positionByID[new[index].id] = old.count + index }
+
+        // A single page can keep its storage only after ID uniqueness and strict order are known.
+        if old.isEmpty || new.isEmpty {
+            let page = old.isEmpty ? new : old
+            if positionByID.count == page.count,
+               page.indices.dropFirst().allSatisfy({ page[$0 - 1].order < page[$0].order }) {
+                return page
+            }
+        }
 
         func order(at position: Int) -> Int {
             position < old.count ? old[position].order : new[position - old.count].order
