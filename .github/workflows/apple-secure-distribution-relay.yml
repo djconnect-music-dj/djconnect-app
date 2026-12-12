@@ -251,6 +251,11 @@ jobs:
               [[ "$TARGET_DEVICE" = macmini || "$TARGET_DEVICE" = macbook ]]
               manifest_file=PLATFORM_4_1_APPLE_40587_PUSH_DEVICES_OPERATIONAL_MANIFEST.json
               manifest_version=4.1.19 ;;
+            release-apple-internal-4.1.24-40592-mac-mini)
+              test "$GITHUB_REF" = refs/heads/main && test "$PLATFORM_VERSION" = 4.1
+              test "$TARGET_DEVICE" = macmini && test "$DJC_APPLE_RELAY_OPERATION" = deploy
+              manifest_file=PLATFORM_4_1_APPLE_40592_MAC_MINI_OPERATIONAL_MANIFEST.json
+              manifest_version=4.1.24 ;;
             release-apple-internal-4.1.23-40591-mac-mini)
               test "$GITHUB_REF" = refs/heads/main && test "$CANDIDATE_SHA" = a9bc496bd4bc78463c71c8febee1b481febf12bb
               test "$DJC_APPLE_RELAY_OPERATION" = signed_host_receipt_only
@@ -334,6 +339,18 @@ jobs:
                 and all(.[]; .target == "apple_private_device" and .signing == "local_developer_provisioning_required"
                   and (if .target_device == "ipad-mini" then has("paired_watch_validation") | not
                        else .paired_watch_validation == "disabled" end)))
+            ' "$manifest" >/dev/null
+          fi
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.24-40592-mac-mini ]]; then
+            jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .release_version == "4.1.24" and .platform_version == "4.1" and
+              (.deployment_constraints as $c | $c.dispatch_now == ["macmini"]
+                and $c.signing_receipt_only == [] and $c.watch_action == "none") and
+              (.repositories | length == 1) and
+              ([.repositories[] | select(.repository == $repo and .source_sha == $sha
+                and .version == "4.1.24" and (.build_number | tostring) == "40592")] | length == 1) and
+              (.artifact_bindings | length == 1 and .[0].target == "apple_private_device"
+                and .[0].target_device == "macmini" and .[0].paired_watch_validation == "disabled")
             ' "$manifest" >/dev/null
           fi
           test "$(jq -r '.release_profile' "$manifest")" = "$RELEASE_PROFILE"
@@ -461,6 +478,9 @@ jobs:
             test "$RELEASE_VERSION" = 4.1.23
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40591
           fi
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.24-40592-mac-mini ]]; then
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Contents/Info.plist")" = 40592
+          fi
           bash Tools/release/sign_internal_macos_bundle.sh "$app_bundle" "$SIGNING_IDENTITY"
           signed_archive="$staging/DJConnect-signed.zip"
           ditto -c -k --keepParent "$app_bundle" "$signed_archive"
@@ -475,6 +495,9 @@ jobs:
           fi
           if [ -f "$alert_receipt" ]; then
             echo "ordinary_mac_alert_receipt=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$MANIFEST_ID" = release-apple-internal-4.1.24-40592-mac-mini ]]; then
+            test -s "$alert_receipt" && test -s "$widget_receipt"
           fi
           if [[ "$MANIFEST_ID" = release-apple-internal-4.1.21-40589-iphone-ipad-mini-macbook ]]; then
             test "$TARGET_DEVICE" = macbook
