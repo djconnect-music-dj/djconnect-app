@@ -25,12 +25,12 @@ extension Data.WritingOptions {
 /// A closed policy selector, not evidence that the SDK returned a specific
 /// AAGUID. Only the API can verify that from the original Apple proof.
 enum NeutralPairedTransportAttestationProfile: String {
-    case nativeMacDevelopment = "macos_sandbox_apns_production_app_attest_v1"
+    case macProjectRelease = "macos_project_release_v1"
 
     static func permits(_ profile: Self?, clientType: String, apnsEnvironment: String) -> Bool {
         switch (clientType, apnsEnvironment, profile) {
         case ("ios", "sandbox", nil), ("ios", "production", nil),
-             ("macos", "sandbox", .nativeMacDevelopment): return true
+             ("macos", "sandbox", .macProjectRelease): return true
         default: return false
         }
     }
@@ -43,7 +43,7 @@ enum NeutralPairedTransportAttestationProfile: String {
         bundleID == "dev.djconnect.mac" && teamID == "ZEML4LPXH4" &&
             applicationID == "ZEML4LPXH4.dev.djconnect.mac" &&
             aps == "development" && optIn == ["CDhash"] &&
-            !appAttestEnvironmentPresent && releaseProfile == Self.nativeMacDevelopment.rawValue
+            !appAttestEnvironmentPresent && releaseProfile == Self.macProjectRelease.rawValue
     }
 
     static func matches(_ object: [String: DirectRichWireJSON], profile: Self?) -> Bool {
@@ -646,7 +646,7 @@ public extension DJConnectClient {
                 (try? self.tokenStore.loadToken()) == token
         }
         let clientType = identity.clientType.rawValue
-        let profile: NeutralPairedTransportAttestationProfile? = identity.clientType == .macos ? .nativeMacDevelopment : nil
+        let profile: NeutralPairedTransportAttestationProfile? = identity.clientType == .macos ? .macProjectRelease : nil
         guard NeutralPairedTransportAttestationProfile.permits(profile, clientType: clientType,
                                                               apnsEnvironment: environment) else {
             throw DJConnectError.invalidResponse
@@ -1217,7 +1217,7 @@ extension DJConnectClient {
               identity.clientType != .macos || environment == "sandbox",
               let token = try tokenStore.loadToken(), !token.isEmpty, isCurrent()
         else { throw DJConnectError.invalidResponse }
-        let profile: NeutralPairedTransportAttestationProfile? = identity.clientType == .macos ? .nativeMacDevelopment : nil
+        let profile: NeutralPairedTransportAttestationProfile? = identity.clientType == .macos ? .macProjectRelease : nil
         let neutralScope = neutralPairedKeyScope(installation: installation, environment: environment,
                                                token: token, profile: profile)
         let established = NeutralPairedTransportEstablishedKey(scope: neutralScope)

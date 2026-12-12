@@ -25,7 +25,10 @@ sign_bundle() {
   local signing_flags=()
   if test "$expected_id" = dev.djconnect.mac &&
       claim="$(/usr/libexec/PlistBuddy -c 'Print :DJConnectMacNativeAttestationProfile' "$bundle/Contents/Info.plist" 2>/dev/null)"; then
-    test "$claim" = macos_sandbox_apns_production_app_attest_v1
+    case "$claim" in
+      macos_sandbox_apns_production_app_attest_v1|macos_project_release_v1) ;;
+      *) return 1 ;;
+    esac
     signing_flags+=(--options runtime)
   fi
   /usr/bin/codesign --force --sign "$signing_identity" --timestamp=none \
