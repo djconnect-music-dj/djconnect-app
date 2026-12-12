@@ -129,3 +129,10 @@ the dedicated protected branch and exact environment branch policy, and a
 qualified custody installation. A successful internal Mac run yields two
 redacted release artifacts. Physical delivery and native Watch signing each
 require their own evidence.
+
+Use `Tools/release/build_apple_project_controller.py` to assemble the archive
+from the reviewed Git revision and the independently supplied custody module.
+It verifies the separately recorded module digest, reads the release modules
+from that immutable Git object and emits a reproducible zipapp with the
+controller entry point. It refuses to overwrite an existing artifact. The
+printed digest identifies the archive for independent installation review.

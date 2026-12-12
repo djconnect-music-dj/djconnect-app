@@ -47,3 +47,25 @@ class AppleProjectControllerTests(unittest.TestCase):
                 runner.execute(request, custody)
             sign.assert_not_called()
         custody.open_exact_attempt.assert_called_once_with(request)
+
+    def test_isolated_archive_executes_entrypoint_and_denies_an_unbound_run(self):
+        import hashlib
+        import subprocess
+        import tempfile
+        from build_apple_project_controller import assemble
+
+        repo = Path(__file__).resolve().parents[2]
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        custody = b"raise RuntimeError('fixture custody must never be reached')\n"
+        digest = hashlib.sha256(custody).hexdigest()
+        with self.assertRaises(ValueError):
+            assemble(revision, custody, "0"*64, repo=repo)
+        payload = assemble(revision, custody, digest, repo=repo)
+        self.assertEqual(payload, assemble(revision, custody, digest, repo=repo))
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "controller.pyz"
+            archive.write_bytes(payload)
+            proc = subprocess.run([sys.executable, "-I", "-S", "-B", str(archive)], env={},
+                                  cwd=directory, text=True, capture_output=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.stderr.strip(), "Protected Apple signing controller unavailable")
