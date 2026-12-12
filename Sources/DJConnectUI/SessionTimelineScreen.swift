@@ -2348,14 +2348,10 @@ private struct SessionFlowArtworkVisibility: ViewModifier {
 enum SessionStartMetadata {
     static func text(startedAt: String, language: String, timeZone: TimeZone = .current) -> String? {
         guard let start = DJConnectHistoryEntry.date(startedAt) else { return nil }
-        let locale = Locale(identifier: language)
-        let date = DateFormatter()
-        date.locale = locale; date.timeZone = timeZone
-        date.setLocalizedDateFormatFromTemplate("d MMMM yyyy")
-        let time = DateFormatter()
-        time.locale = locale; time.timeZone = timeZone; time.dateFormat = "HH:mm"
-        return String(format: DJConnectLocalization.localized(key: "ui.session.start_metadata", language: language),
-                      locale: locale, time.string(from: start), date.string(from: start))
+        return SessionHistoryFormatters.shared.withStyles(language: language, timeZone: timeZone) { styles in
+            String(format: DJConnectLocalization.localized(key: "ui.session.start_metadata", language: language),
+                   locale: styles.locale, styles.time.string(from: start), styles.startDate.string(from: start))
+        }
     }
 }
 
@@ -2370,7 +2366,7 @@ enum SessionArchiveSummary {
     static func timing(_ session: DJConnectSavedSession, language: String,
                        timeZone: TimeZone = .current) -> (title: String, start: String, end: String, hasDuration: Bool)? {
         guard let created = DJConnectHistoryEntry.date(session.createdAt) else { return nil }
-        return SessionArchiveFormatters.shared.withStyles(language: language, timeZone: timeZone) { format in
+        return SessionHistoryFormatters.shared.withStyles(language: language, timeZone: timeZone) { format in
             let date = format.date, time = format.time
             let endValue = session.endedAt.isEmpty && session.lifecycleStatus == "INTERRUPTED" ? session.interruptedAt : session.endedAt
             let unknownEnd = DJConnectLocalization.localized(key: "ui.session.history.end_unknown", language: language)
@@ -2395,10 +2391,10 @@ enum SessionArchiveSummary {
 
 }
 
-/// Reuse immutable formatting configuration as rows enter the viewport. One
+/// Reuse formatting configuration for the timeline start and archive rows. One
 /// locale/time-zone environment only; retain no session values or rendered labels.
-private final class SessionArchiveFormatters: @unchecked Sendable {
-    static let shared = SessionArchiveFormatters()
+private final class SessionHistoryFormatters: @unchecked Sendable {
+    static let shared = SessionHistoryFormatters()
 
     private struct Key: Equatable {
         let language: String
@@ -2407,28 +2403,41 @@ private final class SessionArchiveFormatters: @unchecked Sendable {
         let systemCalendar: Calendar
     }
 
-    struct Styles {
-        let date = DateFormatter()
+    final class Styles {
+        let locale: Locale
+        private let timeZone: TimeZone
+        // Formatters are first accessed under withStyles' lock.
+        lazy var startDate = localizedDate("d MMMM yyyy")
+        lazy var date = localizedDate("EEE d MMMM yyyy")
         let time = DateFormatter()
-        let minutes = DateComponentsFormatter()
-        let hoursAndMinutes = DateComponentsFormatter()
+        lazy var minutes = duration([.minute])
+        lazy var hoursAndMinutes = duration([.hour, .minute])
         let calendar: Calendar
 
+        private func localizedDate(_ template: String) -> DateFormatter {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.timeZone = timeZone
+            formatter.setLocalizedDateFormatFromTemplate(template)
+            return formatter
+        }
+
+        private func duration(_ units: NSCalendar.Unit) -> DateComponentsFormatter {
+            let formatter = DateComponentsFormatter()
+            formatter.calendar = calendar
+            formatter.unitsStyle = .full
+            formatter.zeroFormattingBehavior = .dropAll
+            formatter.allowedUnits = units
+            return formatter
+        }
+
         init(language: String, timeZone: TimeZone) {
-            let locale = Locale(identifier: language)
-            date.locale = locale; date.timeZone = timeZone
-            date.setLocalizedDateFormatFromTemplate("EEE d MMMM yyyy")
+            self.locale = Locale(identifier: language)
+            self.timeZone = timeZone
             time.locale = locale; time.timeZone = timeZone; time.dateFormat = "HH:mm"
             var calendar = Calendar(identifier: .gregorian)
             calendar.locale = locale; calendar.timeZone = timeZone
             self.calendar = calendar
-            for formatter in [minutes, hoursAndMinutes] {
-                formatter.calendar = calendar
-                formatter.unitsStyle = .full
-                formatter.zeroFormattingBehavior = .dropAll
-            }
-            minutes.allowedUnits = [.minute]
-            hoursAndMinutes.allowedUnits = [.hour, .minute]
         }
     }
 
