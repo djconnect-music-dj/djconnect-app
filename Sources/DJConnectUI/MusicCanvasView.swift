@@ -27,7 +27,12 @@ struct MusicCanvasView: View {
     @State private var width = ""
     @State private var height = ""
     @State private var orientation = "portrait"
-    @State private var preview: DJConnectSessionArtworkImage?
+    @State private var preview: LoadedPreview?
+
+    private struct LoadedPreview {
+        let artwork: DJConnectSessionArtworkImage
+        let lastConfirmedRevision: String?
+    }
 
     private struct ScreenList {
         let scope: String
@@ -47,6 +52,7 @@ struct MusicCanvasView: View {
         let targetID: String
         let revision: String?
         let artworkRevision: String?
+        let lastConfirmedRevision: String?
         let scope: String
     }
 
@@ -58,7 +64,8 @@ struct MusicCanvasView: View {
     private var previewRequest: PreviewRequest? {
         guard let selected, selected.preview_available, current(scope) else { return nil }
         return PreviewRequest(targetID: selected.id, revision: selected.preview_revision,
-                              artworkRevision: selected.artwork_preview_revision, scope: scope)
+                              artworkRevision: selected.artwork_preview_revision,
+                              lastConfirmedRevision: selected.last_confirmed_preview_revision, scope: scope)
     }
 
     private var scope: String {
@@ -365,15 +372,21 @@ struct MusicCanvasView: View {
             Color.clear
                 .aspectRatio(screenRatio, contentMode: .fit)
                 .overlay {
-                    if let preview {
+                    if let preview, preview.lastConfirmedRevision == target.last_confirmed_preview_revision {
                         MusicCanvasFramedPreview(
-                            artwork: preview,
+                            artwork: preview.artwork,
                             isSwitchBot: isSwitchBot,
                             finish: finish
                         )
                     }
                 }
                 .accessibilityHidden(true)
+            if let revision = target.last_confirmed_preview_revision, preview?.lastConfirmedRevision == revision {
+                Text(text("last_confirmed_artwork"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("music-canvas-last-confirmed-artwork")
+            }
         }
     }
 
@@ -625,25 +638,27 @@ struct MusicCanvasView: View {
     private func loadPreview(_ request: PreviewRequest?) async {
         guard !Task.isCancelled, previewRequest == request, scenePhase == .active else { return }
         guard let request else { preview = nil; return }
+        let hasStableRevision = request.revision != nil || request.lastConfirmedRevision != nil
         while !Task.isCancelled, previewRequest == request {
             let expectedRevision = request.artworkRevision == shownArtworkPreviewRevision ? nil : request.artworkRevision
             do {
                 let bytes = try await model.withHomeAssistantClient(notifiesTransportFailure: false) {
-                    try await $0.musicCanvasPreview(targetID: request.targetID, artworkRevision: expectedRevision)
+                    try await $0.musicCanvasPreview(targetID: request.targetID, artworkRevision: expectedRevision,
+                                                    lastConfirmedRevision: request.lastConfirmedRevision)
                 }
                 guard !Task.isCancelled, previewRequest == request else { return }
-                preview = bytes
+                preview = LoadedPreview(artwork: bytes, lastConfirmedRevision: request.lastConfirmedRevision)
                 if let expectedRevision {
                     shownArtworkPreviewRevision = expectedRevision
                     await refresh(request.scope)
                 }
-                if request.revision != nil { return }
+                if hasStableRevision { return }
             } catch {
                 guard !Task.isCancelled, previewRequest == request else { return }
                 if expectedRevision == nil && selected?.artwork_request_pending != true { preview = nil }
             }
             let pendingArtwork = selected?.artwork_request_pending == true || expectedRevision != nil
-            try? await Task.sleep(for: .seconds(pendingArtwork || request.revision != nil ? 5 : 15))
+            try? await Task.sleep(for: .seconds(pendingArtwork || hasStableRevision ? 5 : 15))
         }
     }
 }

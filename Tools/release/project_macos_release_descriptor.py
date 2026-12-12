@@ -14,7 +14,7 @@ from signed_iphone_host_receipt import (
 from signed_macos_widget_distribution import (
     APP_ATTEST, APP_ID, MAC_APP, MAC_APS, MAC_APP_ATTEST_OPT_IN, MAC_WIDGET, SIGNING_REQUIREMENT,
     TEAM, TEAM_ID, read_macos_signing_leaf,
-    validate_mac_alert_v2_shape, verify_hardened_runtime,
+    MAC_PROJECT_PROFILE, validate_mac_alert_v2_shape, verify_hardened_runtime,
 )
 
 # Native Apple Development signing, not generic Developer ID notarization.
@@ -108,7 +108,7 @@ def inspect_development_macos_tree(app: Path, *, source_sha, workflow_sha, run_i
     require(all(type(value) is dict for value in (info, grants, profile)) and type(leaf) is bytes and bool(leaf))
     build = info.get("CFBundleVersion")
     require(valid(r"[1-9][0-9]{0,15}", build))
-    validate_mac_alert_v2_shape(info, grants, profile.get("Entitlements"), build)
+    validate_mac_alert_v2_shape(info, grants, profile.get("Entitlements"), build, expected_profile=MAC_PROJECT_PROFILE)
     require(grants.get("com.apple.security.app-sandbox") is True
             and grants.get("com.apple.security.application-groups") == ["group.dev.djconnect"])
     expiry = profile.get("ExpirationDate")
