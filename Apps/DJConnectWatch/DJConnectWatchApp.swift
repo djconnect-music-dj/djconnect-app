@@ -108,6 +108,11 @@ final class DJConnectWatchApplicationDelegate: NSObject, WKApplicationDelegate, 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let payload = notification.request.content.userInfo
+        if payload["event_type"] as? String == "test_push" {
+            let settings = await center.notificationSettings()
+            return settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
+                ? [.banner, .list, .sound] : []
+        }
         if let notice = DJConnectWatchAskDJNotice(payload) {
             let currentModel = await MainActor.run { model }
             await currentModel?.syncAskDJHistoryFromPush(notice)

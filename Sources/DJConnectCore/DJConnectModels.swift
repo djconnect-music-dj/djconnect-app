@@ -7191,6 +7191,7 @@ public struct DJConnectPrivateAskDJNotice: Equatable, Sendable {
 
 public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
     public static let defaultNotificationCategories = ["ask_dj"]
+    public static let testNotificationCategory = "test_push_v1"
 
     public var deviceID: String
     public var clientType: DJConnectClientType
@@ -7201,6 +7202,7 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
     public var protocolVersion: String?
     public var locale: String?
     public var notificationCategories: [String]
+    public var testPushAuthorized: Bool?
     public var bootstrapProof: String?
     public var privateReplyReadback: Bool?
     public var replacesRevokedRegistrationID: String?
@@ -7225,7 +7227,8 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
         self.appVersion = appVersion ?? identity.appVersion
         self.protocolVersion = identity.protocolVersion ?? identity.firmware
         self.locale = locale
-        self.notificationCategories = notificationCategories
+        self.notificationCategories = notificationCategories.filter { $0 != Self.testNotificationCategory }
+        self.testPushAuthorized = notificationCategories.contains(Self.testNotificationCategory) ? true : nil
         self.bootstrapProof = bootstrapProof
         self.privateReplyReadback = privateReplyReadback
         self.replacesRevokedRegistrationID = replacesRevokedRegistrationID
@@ -7241,6 +7244,7 @@ public struct DJConnectPushRegistrationRequest: Codable, Equatable, Sendable {
         case protocolVersion = "protocol_version"
         case locale
         case notificationCategories = "categories"
+        case testPushAuthorized = "test_push_authorized"
         case bootstrapProof = "bootstrap_proof"
         case privateReplyReadback = "private_reply_readback"
         case replacesRevokedRegistrationID = "replaces_revoked_registration_id"

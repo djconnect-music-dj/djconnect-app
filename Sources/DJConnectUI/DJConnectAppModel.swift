@@ -3139,9 +3139,13 @@ public final class DJConnectAppModel: ObservableObject {
                     saveVisiblePushChoices(askDJ: requested.askDJ, moments: requested.moments)
                 }
             } else if notificationPermissionStatus == .denied || notificationPermissionStatus == .restricted {
-                if pairingStatus == .paired, !isDemoMode, !visiblePushCategories.isEmpty {
+                if pairingStatus == .paired, !isDemoMode,
+                   oldValue == .granted || !visiblePushCategories.isEmpty {
                     saveVisiblePushChoices(askDJ: false, moments: false)
                 }
+            }
+            if notificationPermissionStatus == .granted, oldValue != .granted {
+                requestRemoteNotificationRegistration()
             }
         }
     }
@@ -16742,6 +16746,7 @@ public final class DJConnectAppModel: ObservableObject {
             appVersion,
             locale,
             visiblePushCategories.joined(separator: ","),
+            notificationPermissionStatus == .granted ? defaults.string(forKey: integrationVersionKey) ?? "" : "",
             askDJNotificationsEnabled ? "ask_dj_private_reply_v1" : "",
             localHomeAssistantURL(),
             haRemoteURL,
@@ -17776,6 +17781,7 @@ public final class DJConnectAppModel: ObservableObject {
     private var visiblePushCategories: [String] {
         (askDJNotificationsEnabled ? DJConnectPushRegistrationRequest.defaultNotificationCategories : [])
             + (momentNotificationsEnabled ? ["dj_moments_v1"] : [])
+            + (notificationPermissionStatus == .granted ? [DJConnectPushRegistrationRequest.testNotificationCategory] : [])
     }
 
     func setMomentNotificationsEnabled(_ enabled: Bool) {
@@ -17853,7 +17859,10 @@ public final class DJConnectAppModel: ObservableObject {
 
     public func shouldPresentRemoteNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
         // This method is used only by UNUserNotificationCenter.willPresent.
-        !RegisteredHostWakeRefreshOwner.isContentFreeHint(userInfo)
+        if Self.pushEventType(in: userInfo) == "test_push" {
+            return pairingStatus == .paired && !isDemoMode && notificationPermissionStatus == .granted
+        }
+        return !RegisteredHostWakeRefreshOwner.isContentFreeHint(userInfo)
             && Self.pushEventType(in: userInfo) != "dj_moment_published"
             && userInfo["open_target"] as? String != "ask_dj_private"
             && askDJNotificationsEnabled
@@ -17982,6 +17991,7 @@ public final class DJConnectAppModel: ObservableObject {
             return await registeredHostWakeRefresh.run(reads) > 0
         }
         let event = Self.pushEventType(in: userInfo)
+        if event == "test_push" { return true }
         if userInfo["open_target"] as? String == "ask_dj_private" {
             if openedFromTap, let notice = DJConnectPrivateAskDJNotice(notification: userInfo) {
                 await openPrivateAskDJNotice(notice)
