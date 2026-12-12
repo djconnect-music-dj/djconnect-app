@@ -1803,10 +1803,13 @@ public final class DJConnectClient: Sendable {
         return try await canvasReceipt("forget", body: body)
     }
 
-    public func musicCanvasPreview(targetID: String, artworkRevision: String? = nil) async throws -> DJConnectSessionArtworkImage {
+    public func musicCanvasPreview(targetID: String, artworkRevision: String? = nil,
+                                   lastConfirmedRevision: String? = nil) async throws -> DJConnectSessionArtworkImage {
+        guard artworkRevision == nil || lastConfirmedRevision == nil else { throw DJConnectError.invalidResponse }
         var body = canvasIdentity()
         body.target_id = targetID
         body.preview_revision = artworkRevision
+        body.last_confirmed_preview_revision = lastConfirmedRevision
         return try await sessionArtworkTransport.loadForecast(canvasRequest("preview", body: body))
     }
 

@@ -1866,6 +1866,7 @@
 "ui.canvas.cadence.1800" = "Every half hour";
 "ui.canvas.cadence.3600" = "Every hour";
 "ui.canvas.details" = "Details";
+"ui.canvas.last_confirmed_artwork" = "Last confirmed artwork";
 "ui.canvas.new_artwork" = "Refresh artwork";
 "ui.canvas.state.alternative_unchanged" = "The image provider returned the same artwork.";
 "ui.canvas.done" = "Done";
