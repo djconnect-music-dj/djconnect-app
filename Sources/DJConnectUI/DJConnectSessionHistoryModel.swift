@@ -1970,6 +1970,15 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         for index in old.indices { positionByID[old[index].id] = index }
         for index in new.indices { positionByID[new[index].id] = old.count + index }
 
+        // A single page can keep its storage only after ID uniqueness and strict order are known.
+        if old.isEmpty || new.isEmpty {
+            let page = old.isEmpty ? new : old
+            if positionByID.count == page.count,
+               page.indices.dropFirst().allSatisfy({ page[$0 - 1].order < page[$0].order }) {
+                return page
+            }
+        }
+
         func order(at position: Int) -> Int {
             position < old.count ? old[position].order : new[position - old.count].order
         }
