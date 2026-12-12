@@ -2,7 +2,7 @@ name: Trusted Delivery
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, project-release-controller]
 
 permissions:
   contents: read
