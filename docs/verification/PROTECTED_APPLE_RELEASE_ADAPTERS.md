@@ -100,3 +100,39 @@ not automatically activate it. This role describes **updates to an existing
 activity only**. Independent Relay release authority, current signed
 installation, per-activity token, explicit current owner consent and
 generation/expiry still gate every delivery. No new start capability exists.
+
+## Installing the project controller
+
+The manual workflow `.github/workflows/apple-project-release-controller.yml`
+accepts the protected application commit and unsigned package run and attempt.
+Its single job uses the existing internal Mac mini runner. It checks the
+protected controller ref, the exact approved controller commit and the digest
+of the installed archive before opening release custody.
+
+Install the independently reviewed Python zipapp at
+`/Library/DJConnect/AppleProjectController/controller.pyz` under root-owned,
+non-writable-by-runner directories. Its entry point is
+`apple_project_release_controller:main`. Bundle the reviewed release modules
+and the deployment-owned `apple_project_controller_custody` adapter. That
+adapter's `open_exact_attempt` context manager authenticates the live job,
+package collector, private asset and expiry and provides the scoped signer and
+exclusive two-artifact publisher ports described above. Keep keys outside the
+archive. The controller checks the requested coordinates against these
+authenticated records before calling the existing guarded handoff. The
+workflow executes from the installed archive without checking out candidate
+code. Keep its approved Git revision and SHA-256 digest in the independently
+managed environment variables `APPLE_PROJECT_RELEASE_CONTROLLER_SHA` and
+`APPLE_PROJECT_RELEASE_CONTROLLER_ARCHIVE_SHA256`.
+
+Activation requires independent review of the controller revision and archive,
+the dedicated protected branch and exact environment branch policy, and a
+qualified custody installation. A successful internal Mac run yields two
+redacted release artifacts. Physical delivery and native Watch signing each
+require their own evidence.
+
+Use `Tools/release/build_apple_project_controller.py` to assemble the archive
+from the reviewed Git revision and the independently supplied custody module.
+It verifies the separately recorded module digest, reads the release modules
+from that immutable Git object and emits a reproducible zipapp with the
+controller entry point. It refuses to overwrite an existing artifact. The
+printed digest identifies the archive for independent installation review.

@@ -21,7 +21,7 @@ Once-only controller pin: repository ID `1264041589`, controller workflow
 `.github/workflows/apple-project-release-controller.yml`, protected
 `refs/heads/project-release-controller`, one vetted immutable controller commit
 and workflow content blob, independent vetted verifier revision, protected
-`apple-secure-distribution` environment, existing qualified runner
+`apple-project-release-signing` environment, existing qualified runner
 `djconnect-apple-macos-macmini`, and sole trusted job
 **Sign and verify exact Apple push release**. Separately pin unchanged
 qualification and package workflow content. These controller objects are

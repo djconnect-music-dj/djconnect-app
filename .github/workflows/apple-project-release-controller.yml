@@ -1,0 +1,65 @@
+name: Apple project release controller
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        required: true
+        description: Exact protected application source commit
+      package_run:
+        required: true
+        description: Approved unsigned package run ID
+      package_attempt:
+        required: true
+        description: Exact unsigned package attempt
+
+permissions: {}
+
+concurrency:
+  group: apple-project-release-controller
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    name: Sign and verify exact Apple push release
+    if: >-
+      github.repository_id == '1264041589' &&
+      github.ref == 'refs/heads/project-release-controller' && github.ref_protected
+    environment: apple-project-release-signing
+    runs-on: [self-hosted, macOS, ARM64, internal-release, macmini-build]
+    timeout-minutes: 20
+    steps:
+      - name: Verify installed controller and sign exact promoted package
+        shell: /bin/bash --noprofile --norc -e {0}
+        env:
+          SIGNER_RUNNER: ${{ runner.name }}
+          APPROVED_CONTROLLER_SHA: ${{ vars.APPLE_PROJECT_RELEASE_CONTROLLER_SHA }}
+          CONTROLLER_ARCHIVE_SHA256: ${{ vars.APPLE_PROJECT_RELEASE_CONTROLLER_ARCHIVE_SHA256 }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          PACKAGE_RUN: ${{ inputs.package_run }}
+          PACKAGE_ATTEMPT: ${{ inputs.package_attempt }}
+        run: |
+          cd /
+          /usr/bin/python3 -I -S -B - <<'PY'
+          import hashlib, os, re, stat
+          from pathlib import Path
+          import sys
+          path = Path("/Library/DJConnect/AppleProjectController/controller.pyz")
+          expected = os.environ.get("CONTROLLER_ARCHIVE_SHA256", "")
+          if (not re.fullmatch("[0-9a-f]{64}", expected)
+              or not re.fullmatch("[0-9a-f]{40}", os.environ.get("APPROVED_CONTROLLER_SHA", ""))
+              or os.environ["APPROVED_CONTROLLER_SHA"] != os.environ["GITHUB_SHA"]
+              or os.environ.get("SIGNER_RUNNER") != "djconnect-apple-macos-macmini"
+              or os.geteuid() == 0):
+              sys.exit("Controller approval unavailable")
+          for item in (*path.parents, path):
+              meta = item.lstat()
+              kind = stat.S_ISREG if item == path else stat.S_ISDIR
+              if not kind(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
+                  sys.exit("Controller installation unavailable")
+          if meta.st_nlink != 1 or not 0 < meta.st_size <= 16 * 1024 * 1024:
+              sys.exit("Controller archive unavailable")
+          if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+              sys.exit("Controller archive mismatch")
+          os.execv("/usr/bin/python3", ["python3", "-I", "-S", "-B", str(path)])
+          PY
