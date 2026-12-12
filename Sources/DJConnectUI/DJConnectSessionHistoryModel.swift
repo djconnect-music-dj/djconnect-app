@@ -112,16 +112,18 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         guard !visibleIDs.isEmpty else { return [] }
         // Identify visible positions before parsing rights/retention. Offscreen
         // history must not be revalidated in full on every visibility callback.
-        let rows = entries
-        let visible = rows.indices.filter { visibleIDs.contains(rows[$0].id) && rows[$0].isRetained(at: now) }
-        guard let first = visible.first, let last = visible.last else { return [] }
-        let eligible: (DJConnectHistoryEntry) -> Bool = {
-            ([.playbackObserved, .djMoment].contains($0.kind) || (includeReplies && $0.kind == .conversationDJ)) && $0.isRetained(at: now)
+        func supportsArtwork(_ entry: DJConnectHistoryEntry) -> Bool {
+            entry.kind == .playbackObserved || entry.kind == .djMoment || (includeReplies && entry.kind == .conversationDJ)
         }
-        var indices = visible.filter { eligible(rows[$0]) }
-        if let before = rows.indices.prefix(first).last(where: { eligible(rows[$0]) }) { indices.append(before) }
-        if let after = rows.indices.dropFirst(last + 1).first(where: { eligible(rows[$0]) }) { indices.append(after) }
-        return indices.map { rows[$0].reference }
+        let visible = entries.indices.filter { visibleIDs.contains(entries[$0].id) && entries[$0].isRetained(at: now) }
+        guard let first = visible.first, let last = visible.last else { return [] }
+        var indices = visible.filter { supportsArtwork(entries[$0]) }
+        func eligibleNeighbor(_ index: Int) -> Bool {
+            supportsArtwork(entries[index]) && entries[index].isRetained(at: now)
+        }
+        if let before = entries.indices.prefix(first).last(where: eligibleNeighbor) { indices.append(before) }
+        if let after = entries.indices.dropFirst(last + 1).first(where: eligibleNeighbor) { indices.append(after) }
+        return indices.map { entries[$0].reference }
     }
 
     public func prefetchArtwork(sessionID: String, visibleIDs: Set<String>) {
