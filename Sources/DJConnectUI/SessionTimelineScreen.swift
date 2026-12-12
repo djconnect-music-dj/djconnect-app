@@ -601,8 +601,11 @@ struct SessionTimelineScreen: View {
         return String(decoding: bytes, as: UTF8.self)
     }
     #endif
+    private var acceptedSearchMatches: [DJConnectHistoryEntry] {
+        history.acceptedSearchSessionID == sessionID && history.acceptedSearchQuery == query ? history.searchMatches : []
+    }
     private var matches: [DJConnectHistoryEntry] {
-        history.acceptedSearchSessionID == sessionID && history.acceptedSearchQuery == query ? history.searchMatches.reversed().filter { $0.isRetained() } : []
+        acceptedSearchMatches.reversed().filter { $0.isRetained() }
     }
     private var filtersTimeline: Bool {
         searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1553,7 +1556,7 @@ struct SessionTimelineScreen: View {
             // Do not hydrate a surrounding, unfiltered timeline window to select it.
             await Task.yield()
             guard generation == anchorGeneration, searching, capturedQuery == query,
-                  selectedMatchID == id, matches.contains(where: { $0.id == id && $0.isRetained() }) else { return }
+                  selectedMatchID == id, acceptedSearchMatches.contains(where: { $0.id == id && $0.isRetained() }) else { return }
             jump(id, proxy: proxy)
             return
         }
