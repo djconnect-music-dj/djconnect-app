@@ -77,7 +77,7 @@ import Testing
         typealias Profile = NeutralPairedTransportAttestationProfile
         let now: Int64 = 1_798_000_000_000
         let (mobileChallenge, mobileOriginal) = fields(now: now)
-        let profile = Profile.nativeMacDevelopment
+        let profile = Profile.macProjectRelease
         let named = DirectRichWireJSON.string(profile.rawValue)
         var challenge = mobileChallenge
         challenge["attestation_profile"] = named
@@ -85,7 +85,7 @@ import Testing
         original["client_type"] = .string("macos")
         original["attestation_profile"] = named
         func parse(_ challenge: [String: DirectRichWireJSON], _ original: [String: DirectRichWireJSON],
-                   client: String = "macos", apns: String = "sandbox", profile: Profile? = .nativeMacDevelopment) throws
+                   client: String = "macos", apns: String = "sandbox", profile: Profile? = .macProjectRelease) throws
             -> NeutralPairedTransportChallenge {
             let envelope = try DirectRichWireJSON.object(["version": .integer(1), "challenge": .object(challenge),
                                                         "original": .object(original)]).canonicalData()
@@ -94,7 +94,7 @@ import Testing
         }
         let bound = try parse(challenge, original)
         let digest = bound.clientDataHash.map { String(format: "%02x", $0) }.joined()
-        #expect(digest == "12c5e8968ac2604dc9ced6094445fc5fdb35b8c6533786db892579de657e8f37")
+        #expect(digest == "9c5cebdab3c6db03a50b79c3fb3e6f60e3ca3453058952d12f09ab8d344058ee")
         let exactTranscript = try DirectRichWireJSON.array([
             .string("DJC-INSTALLATION-PAIRED-TRANSPORT-V1"), .string("POST"),
             .string("/v1/push/native/installation/transport/register"), .object(challenge), .object(original),
@@ -142,7 +142,7 @@ import Testing
         typealias Profile = NeutralPairedTransportAttestationProfile
         func valid(bundle: String? = "dev.djconnect.mac", appID: String? = "ZEML4LPXH4.dev.djconnect.mac",
                    team: String? = "ZEML4LPXH4", aps: String? = "development", optIn: [String]? = ["CDhash"],
-                   explicit: Bool = false, release: String? = Profile.nativeMacDevelopment.rawValue) -> Bool {
+                   explicit: Bool = false, release: String? = Profile.macProjectRelease.rawValue) -> Bool {
             Profile.nativeMacSigningShape(bundleID: bundle, applicationID: appID, teamID: team, aps: aps, optIn: optIn,
                                           appAttestEnvironmentPresent: explicit, releaseProfile: release)
         }
@@ -155,6 +155,7 @@ import Testing
         #expect(!valid(aps: nil))
         #expect(!valid(optIn: ["CDhash", "*"]))
         #expect(!valid(release: nil))
+        #expect(!valid(release: "macos_sandbox_apns_production_app_attest_v1"))
         #expect(!valid(release: "allow_all"))
     }
 
