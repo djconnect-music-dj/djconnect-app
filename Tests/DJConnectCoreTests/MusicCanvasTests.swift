@@ -115,6 +115,45 @@ private func canvasFixture() throws -> Data {
     }
 }
 
+@Test func musicCanvasLastConfirmedPreviewHasASeparateRevision() throws {
+    var raw = try #require(JSONSerialization.jsonObject(with: canvasFixture()) as? [String: Any])
+    var targets = try #require(raw["targets"] as? [[String: Any]])
+    let index = try #require(targets.firstIndex { $0["adapter"] as? String == "samsung" })
+    let targetID = try #require(targets[index]["id"] as? String)
+    var preferences = try #require(raw["preferences"] as? [String: Any])
+    preferences["selected_targets"] = [targetID]
+    raw["preferences"] = preferences
+    targets[index]["preview_available"] = true
+    let revision = String(repeating: "a", count: 64)
+    targets[index]["last_confirmed_preview_revision"] = revision
+    raw["targets"] = targets
+    let snapshot = try JSONDecoder().decode(DJConnectCanvasSnapshot.self,
+        from: JSONSerialization.data(withJSONObject: raw))
+    #expect(snapshot.isValid)
+    #expect(snapshot.targets[index].last_confirmed_preview_revision == revision)
+    #expect(snapshot.targets[index].artwork_preview_revision == nil)
+
+    var request = DJConnectCanvasRequest(device_id: "djconnect-ios-SYNTHETIC", client_type: "ios")
+    request.target_id = targetID
+    request.last_confirmed_preview_revision = revision
+    let body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+    #expect(body["last_confirmed_preview_revision"] as? String == revision)
+    #expect(body["preview_revision"] == nil)
+
+    for malformed in [
+        ["last_confirmed_preview_revision": "short"],
+        ["artwork_preview_revision": revision],
+        ["preview_available": false] as [String: Any]
+    ] {
+        var invalidTargets = targets
+        invalidTargets[index].merge(malformed, uniquingKeysWith: { _, latest in latest })
+        raw["targets"] = invalidTargets
+        let invalid = try JSONDecoder().decode(DJConnectCanvasSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: raw))
+        #expect(!invalid.isValid)
+    }
+}
+
 @Test(arguments: ["cadence", "composition", "matte", "cadence_overrides"])
 func musicCanvasRejectsMalformedPreferences(field: String) throws {
     var raw = try #require(JSONSerialization.jsonObject(with: canvasFixture()) as? [String: Any])
