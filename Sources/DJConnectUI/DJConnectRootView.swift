@@ -15207,17 +15207,25 @@ struct QueueView: View {
     // Rebuild only for list/search changes, never for unrelated playback ticks.
     private func rebuildQueueRows() {
         let items = model.queueItems
-        filteredQueueItems = DJConnectQueuePresentation.rows(items).filter {
-            queueSearchQuery.isEmpty || queueSearchMatches($0.item)
-        }
-        queueSearchResultIDs = queueSearchQuery.isEmpty ? [] : filteredQueueItems.map(\.index)
-        let signatures = Set(items.map {
-            [$0.uri ?? "", $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-             $0.artist?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""].joined(separator: "|")
-        })
-        shouldShowEmptyQueueState = items.isEmpty ||
-            (items.count >= 4 && signatures.count == 1 && items.allSatisfy { !model.canStartQueueItem($0) })
+        let query = queueSearchQuery
+        let rows = DJConnectQueuePresentation.rows(items)
+        filteredQueueItems = query.isEmpty ? rows : rows.filter { queueSearchMatches($0.item, query: query) }
+        queueSearchResultIDs = query.isEmpty ? [] : filteredQueueItems.map(\.index)
+        shouldShowEmptyQueueState = isEmptyQueue(items)
     }
+
+    private func isEmptyQueue(_ items: [DJConnectQueueItem]) -> Bool {
+        guard let first = items.first else { return true }
+        guard items.count >= 4, !model.canStartQueueItem(first) else { return false }
+
+        func signature(_ item: DJConnectQueueItem) -> String {
+            [item.uri ?? "", item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+             item.artist?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""].joined(separator: "|")
+        }
+        let expected = signature(first)
+        return items.dropFirst().allSatisfy { !model.canStartQueueItem($0) && signature($0) == expected }
+    }
+
     private var activeQueueSearchResultID: Int? {
         guard queueSearchResultIDs.indices.contains(selectedSearchResultIndex) else {
             return nil
@@ -15404,18 +15412,12 @@ struct QueueView: View {
         }
     }
 
-    private func queueSearchMatches(_ item: DJConnectQueueItem) -> Bool {
-        let searchable = [
-            item.displayTitle,
-            item.title,
-            item.artist,
-            item.album,
-            item.displaySubtitle,
-            item.uri
-        ]
-        return searchable.contains { value in
-            value?.localizedCaseInsensitiveContains(queueSearchQuery) == true
+    private func queueSearchMatches(_ item: DJConnectQueueItem, query: String) -> Bool {
+        func matches(_ value: String?) -> Bool {
+            value?.localizedCaseInsensitiveContains(query) == true
         }
+        return matches(item.displayTitle) || matches(item.title) || matches(item.artist)
+            || matches(item.album) || matches(item.displaySubtitle) || matches(item.uri)
     }
 
     private func showQueueSearch() {
