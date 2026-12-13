@@ -8928,22 +8928,24 @@ public final class DJConnectAppModel: ObservableObject {
     private func normalizedQueueItems(_ items: [DJConnectQueueItem]) -> [DJConnectQueueItem] {
         // Identity must be unique even when the same URI carries different
         // metadata, and generated suffixes must not collide with real IDs.
-        let reserved = Set(items.map(\.id))
-        var used = Set<String>()
+        guard items.count > 1 else { return items }
+        let reserved = Set(items.lazy.map(\.id))
+        guard reserved.count != items.count else { return items }
+
+        var used = Set<String>(minimumCapacity: items.count)
         var nextSuffix: [String: Int] = [:]
         return items.map { original in
-            var item = original
-            if used.contains(item.id) {
-                var suffix = nextSuffix[original.id, default: 2]
-                var candidate = "\(original.id)#\(suffix)"
-                while reserved.contains(candidate) || used.contains(candidate) {
-                    suffix += 1
-                    candidate = "\(original.id)#\(suffix)"
-                }
-                item.id = candidate
-                nextSuffix[original.id] = suffix + 1
+            if used.insert(original.id).inserted { return original }
+            var suffix = nextSuffix[original.id, default: 2]
+            var candidate = "\(original.id)#\(suffix)"
+            while reserved.contains(candidate) || used.contains(candidate) {
+                suffix += 1
+                candidate = "\(original.id)#\(suffix)"
             }
-            used.insert(item.id)
+            used.insert(candidate)
+            nextSuffix[original.id] = suffix + 1
+            var item = original
+            item.id = candidate
             return item
         }
     }
