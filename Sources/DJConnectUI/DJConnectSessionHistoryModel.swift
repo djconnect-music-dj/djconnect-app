@@ -1970,12 +1970,20 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         for index in old.indices { positionByID[old[index].id] = index }
         for index in new.indices { positionByID[new[index].id] = old.count + index }
 
-        // A single page can keep its storage only after ID uniqueness and strict order are known.
-        if old.isEmpty || new.isEmpty {
-            let page = old.isEmpty ? new : old
-            if positionByID.count == page.count,
-               page.indices.dropFirst().allSatisfy({ page[$0 - 1].order < page[$0].order }) {
-                return page
+        func strictlyOrdered(_ page: [DJConnectHistoryEntry]) -> Bool {
+            page.indices.dropFirst().allSatisfy { page[$0 - 1].order < page[$0].order }
+        }
+
+        // Adjacent history pages can be joined directly once every ID is
+        // unique and both the boundary and the pages are strictly ordered.
+        if positionByID.count == old.count + new.count {
+            if old.isEmpty || new.isEmpty {
+                let page = old.isEmpty ? new : old
+                if strictlyOrdered(page) { return page }
+            } else if old[old.count - 1].order < new[0].order {
+                if strictlyOrdered(old), strictlyOrdered(new) { return old + new }
+            } else if new[new.count - 1].order < old[0].order {
+                if strictlyOrdered(new), strictlyOrdered(old) { return new + old }
             }
         }
 
