@@ -136,3 +136,25 @@ It verifies the separately recorded module digest, reads the release modules
 from that immutable Git object and emits a reproducible zipapp with the
 controller entry point. It refuses to overwrite an existing artifact. The
 printed digest identifies the archive for independent installation review.
+
+## Optional private standalone iPad mini retention
+
+The installed custodian may supply an IPadReview for a separately approved
+standalone release. Its resolver must freshly authenticate protected Core
+main at the approved revision, fetch the exact private signing descriptor,
+verify current authorization and match the enrolled iPad mini against the
+signer device. It must refuse stale heads, unapproved targets or unavailable
+authority. The manifest comes from the authenticated private release.
+No workflow input supplies a resolver, directory or approval.
+
+Provision the private directory under the signing account in a protected
+hierarchy with mode 0700 and no ACL access for candidate or builder accounts.
+The package digest reserves one attempt before signing. An existing slot,
+including a partial attempt, requires independent readback. The signer
+verifies the mobile playback role and both published evidence records before
+creating a local archive. Only retained.json commits a successful round trip.
+No signed bytes travel through the evidence publisher.
+
+An installation needs its own protected authorization binding the exact signed
+digest, signed tree, signing job, previous build and enrolled target. This
+operation neither distributes the archive nor authorizes installation.

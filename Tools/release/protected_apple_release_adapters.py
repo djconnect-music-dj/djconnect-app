@@ -370,6 +370,7 @@ def sign_checked_bundle(*, opened_package, package, policy):
 def run_authenticated_development_release(
     *, pin, job, collector_policy, signer_policy, seal, signature, qualification, packaging,
     asset, source, private_unsigned_path, publish_redacted, now_ms, expires_at_ms, exclusive_job_guard=None,
+    ipad_review=None,
 ):
     """End-to-end protected entry point for the one internal platform artifact.
 
@@ -386,10 +387,30 @@ def run_authenticated_development_release(
     require(0 < now_ms < expires_at_ms <= _exact_object(seal)["expires_at_ms"]
             and private_unsigned_path.lstat().st_size == asset.size)
 
+    @contextmanager
     def signer(*, opened_package, package):
         if exclusive_job_guard is not None:
             require(exclusive_job_guard() is True)
-        return sign_checked_bundle(opened_package=opened_package, package=package, policy=signer_policy)
+        if ipad_review is not None:
+            from ipad_signed_custody import check_review, reserve, retain
+            from signed_iphone_host_receipt import signed_tree_sha256
+            require(pin.mobile_playback_activity_role is True)
+
+            def validate():
+                check_review(ipad_review, package, signer_policy.ios_device_udid,
+                             exclusive_job_guard, expires_at_ms)
+
+            validate()
+            slot = reserve(ipad_review.directory, package)
+            validate()
+        with sign_checked_bundle(opened_package=opened_package, package=package, policy=signer_policy) as app:
+            if ipad_review is not None:
+                original = signed_tree_sha256(app)
+            yield app
+            # Exceptions from either evidence readback skip retention.
+            if ipad_review is not None:
+                require(publish_redacted.complete and not publish_redacted.failed)
+                retain(slot, app, original, package, job, ipad_review, validate)
 
     return run_internal_controller_reference(
         pin=pin, job=job, package=package, private_unsigned_path=private_unsigned_path, signing_adapter=signer,

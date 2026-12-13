@@ -50,6 +50,7 @@ def execute(request, custody, *, clock=time.time_ns):
                 and (authority.packaging.run, authority.packaging.attempt) ==
                 (request.packaging_run, request.packaging_attempt))
         return run_authenticated_development_handoff(
+            ipad_review=getattr(authority, "ipad_review", None),
             pin=pin, job=job, collector_policy=authority.collector_policy, signer_policy=authority.signer_policy,
             seal=authority.seal, signature=authority.signature, qualification=authority.qualification,
             packaging=authority.packaging, asset=authority.asset, source=request.candidate,
