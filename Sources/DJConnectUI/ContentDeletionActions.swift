@@ -275,13 +275,13 @@ struct ContentSwipeTapDismissal: NSViewRepresentable {
             detach()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-                self?.observe(event)
+                self?.observeClick(at: event.locationInWindow, in: event.window)
                 return event
             }
         }
-        func observe(_ event: NSEvent) {
-            guard let window, event.window === window,
-                  !bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        func observeClick(at point: NSPoint, in eventWindow: NSWindow?) {
+            guard let window, eventWindow === window,
+                  !bounds.contains(convert(point, from: nil)) else { return }
             dismiss?()
         }
         func detach() {
