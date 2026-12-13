@@ -2078,6 +2078,31 @@ private func stopPairedRedirectFixture(_ process: Process) async {
     await stopPairedRedirectFixture(process)
 }
 
+@Test(.isolatedClientResources) @MainActor func savedSessionTitlesFollowLanguageAndSessionChanges() throws {
+    let name = "session-title-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let model = DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(), startBackgroundTasks: false)
+    model.startDemoMode()
+    defer { model.stopDemoMode() }
+    let history = model.sessionHistory
+    #expect(history.sessions.count >= 2)
+    for language in ["nl", "en", "de", "fr", "es", "nl"] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: language)
+        formatter.timeZone = .current
+        formatter.setLocalizedDateFormatFromTemplate("d MMM")
+        let title = DJConnectLocalization.localized(key: "ui.session.history.detail.title", language: language)
+        for session in history.sessions {
+            let start = try #require(DJConnectHistoryEntry.date(session.startedAt))
+            let expected = String(format: title, formatter.string(from: start))
+            #expect(savedSessionNavigationTitle(session.id, history: history, language: language) == expected)
+        }
+        let fallback = DJConnectLocalization.localized(key: "ui.session.history.detail.label", language: language)
+        #expect(savedSessionNavigationTitle("missing", history: history, language: language) == fallback)
+    }
+}
+
 @Test(.isolatedClientResources) func sessionArchiveSummarySwitchesLocaleAndZoneWithoutReusingLabels() throws {
     let source = #"{"session_id":"dst","lifecycle_status":"INTERRUPTED","created_at":"2026-03-29T00:55:00Z","started_at":"2026-03-29T00:55:00Z","ended_at":"","interrupted_at":"2026-03-29T01:20:00Z","revision":"r1","read_only":true,"history_coverage":"retained"}"#
     let session = try JSONDecoder().decode(DJConnectSavedSession.self, from: Data(source.utf8))

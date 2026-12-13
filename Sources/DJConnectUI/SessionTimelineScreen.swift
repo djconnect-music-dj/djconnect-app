@@ -16,11 +16,10 @@ func savedSessionNavigationTitle(_ sessionID: String, history: DJConnectSessionH
           let date = DJConnectHistoryEntry.date(session.startedAt) ?? DJConnectHistoryEntry.date(session.createdAt) else {
         return DJConnectLocalization.localized(key: "ui.session.history.detail.label", language: language)
     }
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: language)
-    formatter.timeZone = .current
-    formatter.setLocalizedDateFormatFromTemplate("d MMM")
-    return String(format: DJConnectLocalization.localized(key: "ui.session.history.detail.title", language: language), formatter.string(from: date))
+    let label = SessionHistoryFormatters.shared.withStyles(language: language, timeZone: .current) {
+        $0.navigationDate.string(from: date)
+    }
+    return String(format: DJConnectLocalization.localized(key: "ui.session.history.detail.title", language: language), label)
 }
 
 /// Use only the admitted aggregate, never infer a historical mood from tracks.
@@ -2407,6 +2406,7 @@ private final class SessionHistoryFormatters: @unchecked Sendable {
         let locale: Locale
         private let timeZone: TimeZone
         // Formatters are first accessed under withStyles' lock.
+        lazy var navigationDate = localizedDate("d MMM")
         lazy var startDate = localizedDate("d MMMM yyyy")
         lazy var date = localizedDate("EEE d MMMM yyyy")
         let time = DateFormatter()
