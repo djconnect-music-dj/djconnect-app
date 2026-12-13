@@ -8823,7 +8823,7 @@ public final class DJConnectAppModel: ObservableObject {
         let shouldApplyPlaylists = command == nil || command == "playlists"
         if shouldApplyQueue, let responseQueue = response.queue {
             let normalizedQueue = normalizedQueueItems(responseQueue)
-            if command == "queue" {
+            if command == "queue", shouldLog(.info) {
                 let distinctTracks = Set(responseQueue.map(queueItemSignature)).count
                 log(.info, "Queue snapshot decoded_count=\(responseQueue.count) normalized_count=\(normalizedQueue.count) distinct_tracks=\(distinctTracks) distinct_row_ids=\(Set(normalizedQueue.map(\.id)).count)")
             }
@@ -21222,11 +21222,13 @@ public final class DJConnectAppModel: ObservableObject {
         log(.info, "For you observation state=\(safeState) remaining=\(seconds) outputs=\(max(0, min(32, outputs))) replacement=\(replacement)")
     }
 
-    private func log(_ level: DJConnectAppLogLevel, _ message: String) {
+    private func shouldLog(_ level: DJConnectAppLogLevel) -> Bool {
         let configuredLevel = DJConnectAppLogLevel.parse(logLevel)
-        guard configuredLevel != .off, level != .off, level.priority >= configuredLevel.priority else {
-            return
-        }
+        return configuredLevel != .off && level != .off && level.priority >= configuredLevel.priority
+    }
+
+    private func log(_ level: DJConnectAppLogLevel, _ message: String) {
+        guard shouldLog(level) else { return }
         let message = DJConnectLogRedactor.redactText(message)
 
         switch level {
