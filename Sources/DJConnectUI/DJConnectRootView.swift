@@ -8698,7 +8698,7 @@ private struct TrackHeartbeatRunner: View {
     let accent: Color
     let reduceMotion: Bool
 
-    private let points = [
+    private static let points = [
         CGPoint(x: 0.04, y: 0.54),
         CGPoint(x: 0.28, y: 0.54),
         CGPoint(x: 0.38, y: 0.22),
@@ -8708,11 +8708,16 @@ private struct TrackHeartbeatRunner: View {
         CGPoint(x: 0.96, y: 0.54)
     ]
 
+    private static let segmentLengths = zip(points, points.dropFirst()).map { lhs, rhs in
+        hypot(rhs.x - lhs.x, rhs.y - lhs.y)
+    }
+    private static let totalLength = segmentLengths.reduce(0, +)
+
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
             let path = heartbeatPath(in: size)
-            let dot = point(at: progress, in: size)
+            let dot = point(in: size)
             let dotRadius = max(5, min(size.width, size.height) * 0.075)
             let bounce = reduceMotion ? 0 : CGFloat(sin(progress * .pi * 2)) * -2
 
@@ -8752,7 +8757,7 @@ private struct TrackHeartbeatRunner: View {
 
     private func heartbeatPath(in size: CGSize) -> Path {
         var path = Path()
-        for (index, point) in points.enumerated() {
+        for (index, point) in Self.points.enumerated() {
             let mapped = CGPoint(x: point.x * size.width, y: point.y * size.height)
             if index == 0 {
                 path.move(to: mapped)
@@ -8763,20 +8768,16 @@ private struct TrackHeartbeatRunner: View {
         return path
     }
 
-    private func point(at progress: Double, in size: CGSize) -> CGPoint {
+    private func point(in size: CGSize) -> CGPoint {
         let t = normalizedProgress
-        let segmentLengths = zip(points, points.dropFirst()).map { lhs, rhs in
-            hypot(rhs.x - lhs.x, rhs.y - lhs.y)
-        }
-        let totalLength = segmentLengths.reduce(0, +)
-        var remaining = t * totalLength
+        var remaining = t * Self.totalLength
 
-        for index in segmentLengths.indices {
-            let length = segmentLengths[index]
+        for index in Self.segmentLengths.indices {
+            let length = Self.segmentLengths[index]
             if remaining <= length {
                 let local = length == 0 ? 0 : remaining / length
-                let lhs = points[index]
-                let rhs = points[index + 1]
+                let lhs = Self.points[index]
+                let rhs = Self.points[index + 1]
                 return CGPoint(
                     x: (lhs.x + (rhs.x - lhs.x) * local) * size.width,
                     y: (lhs.y + (rhs.y - lhs.y) * local) * size.height
@@ -8785,7 +8786,7 @@ private struct TrackHeartbeatRunner: View {
             remaining -= length
         }
 
-        let fallback = points.last ?? .zero
+        let fallback = Self.points.last ?? .zero
         return CGPoint(x: fallback.x * size.width, y: fallback.y * size.height)
     }
 }
