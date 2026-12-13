@@ -493,6 +493,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     @Published private var watchWidgetPlacement: (pairing: String, placed: Bool)?
     private var watchWidgetPlacementEpoch = UUID()
     private var watchAlertPermission: (pairing: String, authorized: Bool)?
+    private var watchPushRegistrationVersion: (pairing: String, version: String)?
     private var pushChannelCoreObservation: (pairing: String, origin: String,
         expiresAt: ContinuousClock.Instant, status: DJConnectPushChannelStatus)?
     private var watchWidgetRefreshing = false
@@ -682,8 +683,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         let preference = watchNotificationPreferenceRequest
         Task { @MainActor in
             guard !isDemoMode, watchVisiblePushScope == scope,
-                  watchNotificationPreferenceRequest == preference,
-                  (!watchNotificationCategories.isEmpty || signedWatchMomentConsentOn) else { return }
+                  watchNotificationPreferenceRequest == preference else { return }
             guard let environment = Self.pushEnvironment else {
                 recordPushRegistrationFailure("apns_signing_environment_unverified")
                 return
@@ -692,9 +692,11 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             logPush("init platform=\(identity.platform.rawValue) client_type=\(identity.clientType.rawValue) bundle_id=\(Bundle.main.bundleIdentifier ?? "<missing>") app_version=\(identity.appVersion ?? "<missing>") app_build=\(DJConnectApplicationVersion.buildVersion) protocol_version=\(identity.protocolVersion ?? identity.firmware) env=\(environment.rawValue)")
             let authorized = await watchOSAllowsAlerts(center: center)
             guard !isDemoMode, watchVisiblePushScope == scope,
-                  watchNotificationPreferenceRequest == preference, (!watchNotificationCategories.isEmpty || signedWatchMomentConsentOn) else { return }
+                  watchNotificationPreferenceRequest == preference else { return }
+            let wasAuthorized = watchAlertPermission?.pairing == scope && watchAlertPermission?.authorized == true
             watchAlertPermission = (scope, authorized)
             guard authorized else {
+                if wasAuthorized { unregisterPushNotifications(permissionRevoked: true) }
                 logPush("remote notification registration not started permission_granted=false", level: .warning)
                 return
             }
@@ -835,7 +837,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             startForegroundSessionWake()
             commitPendingWatchAlertPermissionIfForeground()
             if pendingScopedWatchMomentOpen != nil { Task { await refreshSignedWatchMomentPreference() } }
-            if protectedWatchMomentReleaseEligible, signedWatchMomentConsentOn { requestRemoteNotificationRegistration() }
+            requestRemoteNotificationRegistration()
         } else {
             stopAskDJAudio()
             runtimeDiagnosticsTask?.cancel()
@@ -2623,6 +2625,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             if let visiblePushScope, watchVisiblePushScope == visiblePushScope,
                watchNotificationPreferenceRequest == pushPreference, !Task.isCancelled,
                response.success, response.clientType == .watchos {
+                if let version = response.integrationVersion {
+                    watchPushRegistrationVersion = (visiblePushScope, version)
+                }
                 applyConfirmedWatchPushStatus(response, scope: visiblePushScope)
             }
             applyBackendSummary(response.musicBackendSummary)
@@ -3545,6 +3550,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var watchNotificationCategories: [String] {
         (watchAskDJNotificationsEnabled ? DJConnectPushRegistrationRequest.defaultNotificationCategories : [])
             + (hasCurrentSignedWatchMomentNativeToken ? ["dj_moments_v1"] : [])
+            + (watchAlertPermission?.pairing == watchVisiblePushScope && watchAlertPermission?.authorized == true
+                ? [DJConnectPushRegistrationRequest.testNotificationCategory] : [])
     }
 
     private func restoreWatchVisiblePushChoice() {
@@ -6190,7 +6197,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         logPush("registered with Home Assistant client_type=\(identity.clientType.rawValue) env=\(canonicalEnvironment.rawValue) push_registered=true", level: .info)
     }
 
-    private func unregisterPushNotifications() {
+    private func unregisterPushNotifications(permissionRevoked: Bool = false) {
         let scope = watchVisiblePushScope
         let token = currentAPNsPushToken ?? UserDefaults.standard.string(forKey: legacyPushTokenKey)
         let previous = pushRegistrationTask
@@ -6211,7 +6218,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         pushRegistrationTask = Task { @MainActor in
             await previous?.value
             await pendingNative?.value
-            guard !Task.isCancelled, watchVisiblePushScope == scope, watchNotificationCategories.isEmpty else { return }
+            let stillRevoked = permissionRevoked && watchAlertPermission?.pairing == scope && watchAlertPermission?.authorized == false
+            guard !Task.isCancelled, watchVisiblePushScope == scope,
+                  stillRevoked || watchNotificationCategories.isEmpty else { return }
             do {
                 let _: DJConnectCommandResponse = try await sendCompanionHARequest(
                     .pushUnregister,
@@ -6252,6 +6261,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             locale,
             bootstrapProof ?? "",
             watchNotificationCategories.joined(separator: ","),
+            watchPushRegistrationVersion?.pairing == scope ? watchPushRegistrationVersion?.version ?? "" : "",
             watchAskDJNotificationsEnabled ? "ask_dj_private_reply_v1" : "",
             haBaseURL
         ].joined(separator: "|")

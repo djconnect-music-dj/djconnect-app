@@ -33,7 +33,7 @@ class ObserveDiagnosticTests(unittest.TestCase):
             fake = binary / "tde"
             assessment = b'{"status":"BLOCKED","reason":"original failure"}\n\n'
             qualification = b'{"status":"BLOCKED","reason":"different failure"}\n'
-            fake.write_text("#!" + sys.executable + "\n" + textwrap.dedent(f"""
+            fake.write_text("#!/usr/bin/env python3.14\n" + textwrap.dedent(f"""
                 import sys
                 if '--version' in sys.argv:
                     print('synthetic fixture runtime'); raise SystemExit(0)

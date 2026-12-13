@@ -104,6 +104,7 @@ public struct DJConnectCanvasTarget: Decodable, Equatable, Identifiable, Sendabl
     public let artwork_request_pending: Bool?
     public let artwork_preview_revision: String?
     public let preview_revision: String?
+    public let last_confirmed_preview_revision: String?
     public let shared_profiles: Int
     public let forgetting: Bool?
 }
@@ -139,6 +140,11 @@ public struct DJConnectCanvasSnapshot: Decodable, Equatable, Sendable {
             (target.artwork_preview_revision.map { revision in
                 revision.utf8.count == 64 && revision.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
             } ?? true) &&
+            (target.last_confirmed_preview_revision.map { revision in
+                target.adapter == "samsung" && target.preview_available && target.artwork_preview_revision == nil &&
+                target.preview_revision == nil && preferences.selected_targets.contains(target.id) &&
+                revision.utf8.count == 64 && revision.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            } ?? true) &&
             (target.adapter != "switchbot" || !target.remote_cleanup) &&
             (target.screen.width.map { (256...8192).contains($0) } ?? true) &&
             (target.screen.height.map { (256...8192).contains($0) } ?? true) &&
@@ -169,6 +175,7 @@ struct DJConnectCanvasRequest: Encodable {
     var patch: DJConnectCanvasPreferences?
     var target_id: String?
     var preview_revision: String?
+    var last_confirmed_preview_revision: String?
     var screen: DJConnectCanvasScreen?
     var cleanup_remote: Bool?
     var allow_remaining_art: Bool?
