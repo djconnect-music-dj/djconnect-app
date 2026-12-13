@@ -6277,6 +6277,25 @@ func missingOptionalSpeechRouteKeepsReachableOriginAndNeverReplays(_ mode: DJCon
 }
 
 
+@Test(.isolatedClientResources) @MainActor func nameOnlyPlaybackRequiresOneUnambiguousOutput() {
+    let wire = HistoryWireFixture { _ in (200, Data(#"{"success":true}"#.utf8), 0) }
+    defer { wire.close() }
+    let (model, defaults, name) = wire.model()
+    defer { defaults.removePersistentDomain(forName: name) }
+    let rows: [DJConnectOutputDevice] = [
+        .init(id: "first", name: "Office", active: true),
+        .init(id: "second", name: "OFFICE", active: false),
+        .init(id: "third", name: "Kitchen", active: false)
+    ]
+    model.apply(commandResponse: .init(success: true, devices: rows))
+    model.apply(playback: .init(device: .init(name: "Office")))
+    #expect(model.availableOutputs.map(\.active) == [true, false, false])
+    model.apply(playback: .init(device: .init(name: "Kitchen")))
+    #expect(model.availableOutputs.map(\.active) == [false, false, true])
+    model.apply(playback: .init(device: .init(name: "Missing")))
+    #expect(model.availableOutputs.map(\.active) == [false, false, false])
+}
+
 @Test(.isolatedClientResources) @MainActor func externalPlaybackChangeUpdatesOutputRowsAndSameSnapshotWinsOverOldFlags() async throws {
     let wire = HistoryWireFixture { _ in (200, Data(#"{"success":true}"#.utf8), 0) }; defer { wire.close() }
     let (model, defaults, name) = wire.model(); defer { defaults.removePersistentDomain(forName: name) }

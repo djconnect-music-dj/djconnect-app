@@ -8895,8 +8895,16 @@ public final class DJConnectAppModel: ObservableObject {
         guard let device = playback?.device,
               device.id?.isEmpty == false || device.name?.isEmpty == false else { return devices }
         // An ambiguous legacy display name cannot identify one physical device.
-        if device.id?.isEmpty != false,
-           devices.filter({ $0.matchesPlaybackDevice(id: nil, name: device.name) }).count > 1 { return devices }
+        if device.id?.isEmpty != false {
+            var match: Int?
+            for index in devices.indices where devices[index].matchesPlaybackDevice(id: nil, name: device.name) {
+                guard match == nil else { return devices }
+                match = index
+            }
+            var rows = devices
+            for index in rows.indices { rows[index].active = index == match }
+            return rows
+        }
         return devices.map { output in
             var result = output
             result.active = output.matchesPlaybackDevice(id: device.id, name: device.name)
