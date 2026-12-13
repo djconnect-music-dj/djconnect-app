@@ -12045,6 +12045,7 @@ private struct AskDJView: View {
                                             }
                                         )
                                     } else {
+                                        let highlightID = activeSearchResultID
                                         ForEach(askDJTimelineMessages) { message in
                                             let isTransientMessage = isTransientAskDJMessage(message)
                                             let contextEntry = isTransientMessage || isAskDJHistoryStale ? nil : history.contextEntry(for: message)
@@ -12059,7 +12060,7 @@ private struct AskDJView: View {
                                                 playingActionID: model.playingAskDJActionID,
                                                 currentMood: model.confirmedSessionMoodInt,
                                                 isSearchResult: searchResultIDSet.contains(message.id),
-                                                isActiveSearchResult: activeSearchResultID == message.id,
+                                                isActiveSearchResult: highlightID == message.id,
                                                 searchText: askDJSearchText,
                                                 retryAction: {
                                                     guard !isTransientMessage, !isAskDJHistoryStale else { return }
