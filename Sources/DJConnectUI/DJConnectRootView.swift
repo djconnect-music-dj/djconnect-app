@@ -11839,13 +11839,19 @@ private struct AskDJView: View {
     @State private var searchResultIDs: [UUID] = []
     @State private var searchResultIDSet: Set<UUID> = []
 
+    private func orderedAskDJRows(_ messages: [DJConnectAskDJMessage]) -> [DJConnectAskDJMessage] {
+        // Sort lightweight positions and copy rich messages only into the final display order.
+        let positions = messages.indices.sorted { askDJTimelineMessagePrecedes(messages[$0], messages[$1]) }
+        return positions.reversed().map { messages[$0] }
+    }
+
     private func rebuildAskDJRows() {
-        orderedPersistentMessages = Array(model.askDJMessages.sorted(by: askDJTimelineMessagePrecedes).reversed())
-        var messages = model.askDJMessages
+        let persistent = model.askDJMessages
+        orderedPersistentMessages = orderedAskDJRows(persistent)
+        var messages = persistent
         if let listening = model.transientAskDJListeningMessage { messages.append(listening) }
         if let mood = model.transientAskDJMoodMessage { messages.append(mood) }
-        askDJTimelineMessages = messages.count == model.askDJMessages.count ? orderedPersistentMessages :
-            Array(messages.sorted(by: askDJTimelineMessagePrecedes).reversed())
+        askDJTimelineMessages = messages.count == persistent.count ? orderedPersistentMessages : orderedAskDJRows(messages)
         if let submittedQuestionID, !askDJTimelineMessages.contains(where: { $0.id == submittedQuestionID }) {
             self.submittedQuestionID = nil
             followsSubmittedQuestion = false
