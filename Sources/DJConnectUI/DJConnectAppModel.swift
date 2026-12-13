@@ -8857,9 +8857,10 @@ public final class DJConnectAppModel: ObservableObject {
     private func uniqueDisplayOutputDevices(_ devices: [DJConnectOutputDevice]) -> [DJConnectOutputDevice] {
         // Stable identities are unique SwiftUI row identities as well as command
         // targets. Prefer the live observation over an old cached duplicate.
+        lazy var placeholder = noOutputName()
         var uniqueDevices: [DJConnectOutputDevice] = []
         for output in devices where !output.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            output.id != Self.syntheticNoOutputID && output.name != noOutputName() &&
+            output.id != Self.syntheticNoOutputID && output.name != placeholder &&
             !Self.legacyNoOutputNames.contains(output.name) {
             if let index = uniqueDevices.firstIndex(where: { $0.id == output.id }) {
                 if uniqueDevices[index].cached == true && output.cached != true { uniqueDevices[index] = output }
