@@ -120,7 +120,7 @@ class ProtectedAppleReleaseAdapters(unittest.TestCase):
 
 
 class OfflineExtraction(unittest.TestCase):
-    def extract(self, entries, *, anonymous=True, verify=lambda _: None):
+    def extract(self, entries, *, anonymous=True, verify=lambda _: None, ipad=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             package = root / "sealed.zip"
@@ -128,15 +128,41 @@ class OfflineExtraction(unittest.TestCase):
                 for path, contents, kind in entries:
                     member = ZipInfo(path)
                     member.create_system = 3
-                    member.external_attr = (kind | (0o755 if kind != stat.S_IFLNK else 0o777)) << 16
+                    member.external_attr = (kind | (0 if stat.S_IMODE(kind) else 0o755 if kind != stat.S_IFLNK else 0o777)) << 16
                     archive.writestr(member, contents)
             sandbox = root / "output"
             sandbox.mkdir(mode=0o700)
             with package.open("rb") as sealed:
                 if anonymous:
                     package.unlink()
-                app = adapters.extract_sealed_unsigned_app(sealed, sandbox)
+                app = adapters.extract_sealed_unsigned_app(sealed, sandbox, standalone_ipad=ipad)
                 verify(app)
+
+    def test_adjacent_provenance_is_not_a_second_extension(self):
+        import struct
+        root = "DJConnect.app/PlugIns/"
+        path = root + "._Widget.appex"
+        widget = root + "Widget.appex/"
+        entries = [(widget, b"", stat.S_IFDIR),
+                   (widget + "Info.plist", plistlib.dumps({
+                       "CFBundleIdentifier": "dev.djconnect.ios.track-insight-widget"}), stat.S_IFREG)]
+        blob = (struct.pack(">II16sH6I", 0x51607, 0x20000, b"Mac OS X        ", 2, 9, 50, 113, 2, 163, 0)
+                + bytes(34) + struct.pack(">4s7IHHIIHB", b"ATTR", 0, 163, 152, 11, 0, 0, 0, 0, 1, 152, 11, 0, 21)
+                + b"com.apple.provenance\0" + bytes(11))
+
+        def verify(app):
+            adapters._qualify_ios_bundle_paths(app)
+            self.assertFalse((app / "PlugIns/._Widget.appex").exists())
+
+        self.extract(entries + [(path, blob, stat.S_IFREG | 0o600)], verify=verify, ipad=True)
+        with self.assertRaises(ControllerUnavailable):
+            self.extract(entries + [(path, blob, stat.S_IFREG | 0o600)], verify=verify)
+        for name, data, kind in [(path, blob, stat.S_IFREG), (path, blob[:-1], stat.S_IFREG | 0o600),
+                                 (path, bytes(163), stat.S_IFREG | 0o600),
+                                 (root + "._Absent.appex", blob, stat.S_IFREG | 0o600),
+                                 (path, b"Widget.appex", stat.S_IFLNK)]:
+            with self.subTest(name=name, kind=kind), self.assertRaises(ControllerUnavailable):
+                self.extract(entries + [(name, data, kind)], ipad=True)
 
     def test_extracts_only_app_structure_and_contained_framework_aliases(self):
         root = "DJConnect.app/Contents/Frameworks/Fixture.framework"

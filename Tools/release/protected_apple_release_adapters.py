@@ -207,7 +207,31 @@ def _inside_link(key, raw):
     return tuple(result)
 
 
-def extract_sealed_unsigned_app(source, destination):
+# ditto can put one com.apple.provenance attribute beside a real file or
+# directory instead of under __MACOSX. No resource fork or other attributes.
+_PROVENANCE_HEADER = bytes.fromhex(
+    "00051607000200004d6163204f5320582020202020202020000200000009000000320000007100000002000000a300000000"
+) + bytes(34) + bytes.fromhex(
+    "4154545200000000000000a3000000980000000b00000000000000000000000000000001000000980000000b000015"
+) + b"com.apple.provenance\0"
+
+
+def _exclude_provenance(archive, paths):
+    for key in list(paths):
+        if not key[-1].startswith("._"):
+            continue
+        entry, kind, mode = paths[key]
+        sibling = key[:-1] + (key[-1][2:],)
+        require(sibling in paths and not sibling[-1].startswith("._")
+                and paths[sibling][1] != stat.S_IFLNK and kind == stat.S_IFREG
+                and not mode & 0o111 and not entry.is_dir() and entry.file_size == 163)
+        with archive.open(entry) as stream:
+            data = stream.read(164)
+            require(len(data) == 163 and data[:-11] == _PROVENANCE_HEADER)
+        del paths[key]
+
+
+def extract_sealed_unsigned_app(source, destination, *, standalone_ipad=False):
     """Read the checked, anonymous snapshot only. Do not execute archive members."""
     require(source.readable() and not source.writable() and stat.S_ISREG(os.fstat(source.fileno()).st_mode)
             and os.fstat(source.fileno()).st_nlink == 0 and not any(destination.iterdir()))
@@ -218,6 +242,8 @@ def extract_sealed_unsigned_app(source, destination):
             members = archive.infolist()
             require(len(members) == entry_count)
             paths = _paths(members)
+            if standalone_ipad is True:
+                _exclude_provenance(archive, paths)
             links = {}
             directories = {(ROOT,)}
             for key, (entry, kind, _) in paths.items():
@@ -324,7 +350,7 @@ def _qualify_ios_bundle_paths(app):
 
 
 @contextmanager
-def sign_checked_bundle(*, opened_package, package, policy):
+def sign_checked_bundle(*, opened_package, package, policy, standalone_ipad=False):
     """Invoke only a pinned existing sign-only recipe; final tree stays private."""
     require(sys.platform == "darwin" and type(policy) is InstalledSignerPolicy
             and type(package) is PackageWitness and package.platform in PLATFORMS
@@ -338,7 +364,7 @@ def sign_checked_bundle(*, opened_package, package, policy):
         host_home = pwd.getpwuid(os.geteuid()).pw_dir
         with tempfile.TemporaryDirectory(prefix="djc-protected-signing-") as work:
             directory = Path(work)
-            signed = extract_sealed_unsigned_app(opened_package, directory)
+            signed = extract_sealed_unsigned_app(opened_package, directory, standalone_ipad=standalone_ipad)
             environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": host_home,
                            "TMPDIR": work, "PYTHONNOUSERSITE": "1"}
             arguments = ["/bin/bash", str(policy.tools_root / files[0]), str(signed), policy.signing_identity]
@@ -403,7 +429,8 @@ def run_authenticated_development_release(
             validate()
             slot = reserve(ipad_review.directory, package)
             validate()
-        with sign_checked_bundle(opened_package=opened_package, package=package, policy=signer_policy) as app:
+        with sign_checked_bundle(opened_package=opened_package, package=package, policy=signer_policy,
+                                 standalone_ipad=ipad_review is not None) as app:
             if ipad_review is not None:
                 original = signed_tree_sha256(app)
             yield app
