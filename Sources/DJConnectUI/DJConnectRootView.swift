@@ -7705,21 +7705,20 @@ private struct MusicDNAHelixMoodPalette {
     let colors: [Color]
     let glow: Double
 
+    private static let palettes = [
+        MusicDNAHelixMoodPalette(["#4DA3FF", "#7B61FF", "#D184FF"], glow: 0.36),
+        MusicDNAHelixMoodPalette(["#2EC4B6", "#7B61FF", "#D184FF"], glow: 0.46),
+        MusicDNAHelixMoodPalette(["#8AC926", "#FFD166", "#FF6A3D"], glow: 0.58),
+        MusicDNAHelixMoodPalette(["#FF2E63", "#A855F7", "#FFD166"], glow: 0.66)
+    ]
+
+    private init(_ hex: [String], glow: Double) {
+        colors = hex.compactMap(Color.init(hex:))
+        self.glow = glow
+    }
+
     init(stepIndex: Int) {
-        switch max(0, min(3, stepIndex)) {
-        case 0:
-            colors = ["#4DA3FF", "#7B61FF", "#D184FF"].compactMap(Color.init(hex:))
-            glow = 0.36
-        case 1:
-            colors = ["#2EC4B6", "#7B61FF", "#D184FF"].compactMap(Color.init(hex:))
-            glow = 0.46
-        case 2:
-            colors = ["#8AC926", "#FFD166", "#FF6A3D"].compactMap(Color.init(hex:))
-            glow = 0.58
-        default:
-            colors = ["#FF2E63", "#A855F7", "#FFD166"].compactMap(Color.init(hex:))
-            glow = 0.66
-        }
+        self = Self.palettes[max(0, min(Self.palettes.count - 1, stepIndex))]
     }
 }
 
