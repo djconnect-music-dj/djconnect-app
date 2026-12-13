@@ -129,8 +129,11 @@ public actor DJConnectHomeAssistantWebSocketFastPath: DJConnectWebSocketFastPath
     }
 
     deinit {
-        readerTask?.cancel(); negotiationTask?.cancel(); negotiationTimer?.cancel()
+        // Request the WebSocket close before cancelling its Swift receiver.
         task?.cancel(with: .goingAway, reason: nil) // Never invalidate the supplied URLSession.
+        readerTask?.cancel()
+        negotiationTask?.cancel()
+        negotiationTimer?.cancel()
     }
 
     var startupIsActive: Bool { negotiationID != nil }
@@ -665,7 +668,10 @@ public actor DJConnectHomeAssistantWebSocketFastPath: DJConnectWebSocketFastPath
     private func retireSocket(epoch: UUID, error: Error, backoff: Bool) {
         guard socketEpoch == epoch else { return }
         socketEpoch = UUID(); authenticated = false
-        readerTask?.cancel(); readerTask = nil; task?.cancel(with: .goingAway, reason: nil); task = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        readerTask?.cancel()
+        readerTask = nil
         commands = []; capabilitiesLoadedAt = nil
         if backoff { unhealthyUntil = timing.now().addingTimeInterval(10); lastError = Self.redactedError(error) }
         let values = pending; pending.removeAll()
