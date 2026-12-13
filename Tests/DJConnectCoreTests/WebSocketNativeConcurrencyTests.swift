@@ -168,13 +168,14 @@ import Testing
     func droppingTheAdapterClosesOnlyItsSocketNotTheSuppliedSession() async throws {
         try await withFixture { f in
             try await f.ready()
+            try #require(try await f.control("state").openSockets == 1)
             weak var weakAdapter = f.adapter
             f.dropAdapter()
             for _ in 0..<200 {
                 if weakAdapter == nil { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            #expect(weakAdapter == nil)
+            try #require(weakAdapter == nil)
             _ = try await f.waitFor { $0.openSockets == 0 }
             #expect(try await f.control("state").connections == 1) // The supplied HTTP session remains usable.
         }
@@ -354,7 +355,7 @@ import Testing
             do { try await body(f) }
             catch {
                 if let state = try? await f.control("state") {
-                    print("Native wire failure trace: connections=\(state.connections), auth=\(state.auth), capabilities=\(state.capabilities), commands=\(state.commands.count), premature=\(state.premature), http=\(state.httpCommands.count)")
+                    print("Native wire failure trace: connections=\(state.connections), auth=\(state.auth), capabilities=\(state.capabilities), commands=\(state.commands.count), premature=\(state.premature), http=\(state.httpCommands.count), open_sockets=\(state.openSockets), close_frames=\(state.closeFrames), peer_eof=\(state.peerEnds)")
                 }
                 throw error
             }
@@ -367,7 +368,7 @@ import Testing
     struct Command: Decodable { let id: Int; let command: String }
     struct State: Decodable {
         let connections: Int; let auth: Int; let capabilities: Int
-        let commands: [Command]; let httpCommands: [String]; let premature: Int; let openSockets: Int
+        let commands: [Command]; let httpCommands: [String]; let premature: Int; let openSockets: Int; let closeFrames: Int; let peerEnds: Int
     }
     enum Failure: Error { case startup, conditionTimeout }
     let identity = DJConnectIdentity(deviceID: "djconnect-macos-fixture", deviceName: "Wire fixture", clientType: .macos, firmware: "fixture", platform: .macos)
