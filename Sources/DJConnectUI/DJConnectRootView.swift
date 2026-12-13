@@ -15531,9 +15531,21 @@ struct PlaylistsView: View {
     @State private var playlistSearchResultIDs: [String] = []
 
     private func rebuildPlaylistRows() {
-        filteredPlaylistItems = playlistSearchQuery.isEmpty ? model.playlistItems : model.playlistItems.filter(playlistSearchMatches)
-        playlistSearchResultIDs = playlistSearchQuery.isEmpty ? [] : filteredPlaylistItems.map(\.id)
+        let query = playlistSearchQuery
+        guard !query.isEmpty else {
+            filteredPlaylistItems = model.playlistItems
+            playlistSearchResultIDs = []
+            return
+        }
+        let matches = model.playlistItems.filter { playlist in
+            playlist.name.localizedCaseInsensitiveContains(query)
+                || playlist.subtitle?.localizedCaseInsensitiveContains(query) == true
+                || playlist.uri?.localizedCaseInsensitiveContains(query) == true
+        }
+        filteredPlaylistItems = matches
+        playlistSearchResultIDs = matches.map(\.id)
     }
+
     private var activePlaylistSearchResultID: String? {
         guard playlistSearchResultIDs.indices.contains(selectedSearchResultIndex) else {
             return nil
@@ -15712,17 +15724,6 @@ struct PlaylistsView: View {
             .frame(maxWidth: .infinity, alignment: .top)
             .padding(.horizontal, djConnectScreenHorizontalPadding)
             .padding(.vertical, djConnectScreenVerticalPadding)
-        }
-    }
-
-    private func playlistSearchMatches(_ playlist: DJConnectPlaylist) -> Bool {
-        let searchable = [
-            playlist.name,
-            playlist.subtitle,
-            playlist.uri
-        ]
-        return searchable.contains { value in
-            value?.localizedCaseInsensitiveContains(playlistSearchQuery) == true
         }
     }
 
