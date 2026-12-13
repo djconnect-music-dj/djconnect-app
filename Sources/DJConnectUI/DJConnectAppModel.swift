@@ -21227,6 +21227,18 @@ public final class DJConnectAppModel: ObservableObject {
         return configuredLevel != .off && level != .off && level.priority >= configuredLevel.priority
     }
 
+    // Keep only the current formatting environment, never a timestamp or log line.
+    private var diagnosticClock: (key: (Locale, Calendar, TimeZone), formatter: DateFormatter)?
+
+    private func diagnosticTimeFormatter() -> DateFormatter {
+        let key = (Locale.current, Calendar.current, NSTimeZone.default)
+        if let diagnosticClock, diagnosticClock.key == key { return diagnosticClock.formatter }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        diagnosticClock = (key, formatter)
+        return formatter
+    }
+
     private func log(_ level: DJConnectAppLogLevel, _ message: String) {
         guard shouldLog(level) else { return }
         let message = DJConnectLogRedactor.redactText(message)
@@ -21244,8 +21256,7 @@ public final class DJConnectAppModel: ObservableObject {
             logger.error("\(message, privacy: .public)")
         }
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
+        let formatter = diagnosticTimeFormatter()
         let line = "[\(formatter.string(from: Date()))] \(Self.logAbbreviation(for: level)) \(message)"
         diagnosticLogLines.insert(DJConnectDiagnosticLogLine(text: line), at: 0)
         if diagnosticLogLines.count > maxDiagnosticLogLines {
