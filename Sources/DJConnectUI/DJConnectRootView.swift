@@ -8655,33 +8655,28 @@ private struct TrackHeartbeatIcon: View {
     let isActive: Bool
 
     var body: some View {
-        Group {
-            if !isActive {
-                icon(phase: TrackVibePlaybackPhase(playback: playback, date: Date()), reduceMotion: true)
-            } else if reduceMotion {
-                TimelineView(.periodic(from: .now, by: 60)) { timeline in
-                    icon(phase: TrackVibePlaybackPhase(playback: playback, date: timeline.date), reduceMotion: true)
-                }
-            } else {
-                TimelineView(.animation) { timeline in
-                    icon(phase: TrackVibePlaybackPhase(playback: playback, date: timeline.date), reduceMotion: false)
-                }
+        let colors = profile.colors
+        if !isActive || reduceMotion {
+            icon(phase: nil, colors: colors)
+        } else {
+            TimelineView(.animation) { timeline in
+                icon(phase: TrackVibePlaybackPhase(playback: playback, date: timeline.date), colors: colors)
             }
         }
     }
 
-    private func icon(phase: TrackVibePlaybackPhase, reduceMotion: Bool) -> some View {
-        let pulse = reduceMotion ? 0.45 : (sin(phase.positionSeconds * profile.pulseSpeed * 1.8) * 0.5 + 0.5)
+    private func icon(phase: TrackVibePlaybackPhase?, colors: [Color]) -> some View {
+        let pulse = phase.map { sin($0.positionSeconds * profile.pulseSpeed * 1.8) * 0.5 + 0.5 } ?? 0.45
         let strokeOpacity = 0.12 + pulse * 0.18
 
         return RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(profile.gradient)
+            .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
                 TrackHeartbeatRunner(
-                    progress: reduceMotion ? 0.58 : phase.positionSeconds * profile.pulseSpeed * 0.34,
+                    progress: phase.map { $0.positionSeconds * profile.pulseSpeed * 0.34 } ?? 0.58,
                     pulse: pulse,
-                    accent: profile.colors.last ?? djConnectAccent,
-                    reduceMotion: reduceMotion
+                    accent: colors.last ?? djConnectAccent,
+                    reduceMotion: phase == nil
                 )
                 .padding(24)
             }
