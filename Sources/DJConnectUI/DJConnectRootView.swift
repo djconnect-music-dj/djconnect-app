@@ -7654,16 +7654,18 @@ private struct MusicDNAHelixView: View {
     let moodStepIndex: Int
     @State private var isInScrollViewport = true
 
-    private var moodPalette: MusicDNAHelixMoodPalette {
-        MusicDNAHelixMoodPalette(stepIndex: moodStepIndex)
-    }
-
     var body: some View {
+        // Only the phase changes on each tick. Resolve platform colors once per view update.
+        let palette = MusicDNAHelixMoodPalette(stepIndex: moodStepIndex)
+        let colors = palette.colors
+        let strandCount = 28
+        let strands = (0..<strandCount).map { index in
+            let progress = CGFloat(index) / CGFloat(strandCount - 1)
+            return (progress, interpolatedMusicDNAHelixColor(colors: colors, progress: progress))
+        }
         TimelineView(.animation(paused: !isInScrollViewport)) { timeline in
             Canvas { context, size in
                 let time = timeline.date.timeIntervalSinceReferenceDate
-                let palette = moodPalette
-                let colors = palette.colors
                 let primary = colors[safe: 0] ?? Color(red: 0.18, green: 0.78, blue: 1.0)
                 let secondary = colors[safe: 1] ?? djConnectAccent
                 let tertiary = colors[safe: 2] ?? Color(red: 0.33, green: 0.96, blue: 0.72)
@@ -7678,14 +7680,11 @@ private struct MusicDNAHelixView: View {
                     endPoint: CGPoint(x: size.width, y: size.height)
                 ))
 
-                let strandCount = 28
-                for index in 0..<strandCount {
-                    let progress = CGFloat(index) / CGFloat(max(strandCount - 1, 1))
+                for (progress, color) in strands {
                     let y = size.height * (0.12 + progress * 0.76)
                     let phase = Double(progress) * .pi * 4 + time * 0.9
                     let leftX = size.width * (0.50 + CGFloat(sin(phase)) * 0.24)
                     let rightX = size.width * (0.50 + CGFloat(sin(phase + .pi)) * 0.24)
-                    let color = interpolatedMusicDNAHelixColor(colors: colors, progress: progress)
 
                     var connector = Path()
                     connector.move(to: CGPoint(x: leftX, y: y))
