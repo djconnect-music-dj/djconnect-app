@@ -8853,14 +8853,14 @@ struct TrackVibePlaybackAnchor: Equatable {
         let nextProgressMS = max(playback?.progressMS ?? 0, 0)
         let nextDurationMS = max(playback?.durationMS ?? 0, 0)
         let nextIsPlaying = playback?.isPlaying == true
-        let estimatedMS = Int((positionSeconds(
-            for: playback,
-            fallbackProgressMS: progressMS,
+        let didChangeTrack = nextSignature != signature
+        let estimatedMS = Int((projectedSeconds(
+            baseMS: !didChangeTrack && !signature.isEmpty ? progressMS : max(playback?.progressMS ?? progressMS, 0),
+            playing: nextIsPlaying,
             durationSeconds: nextDurationMS > 0 ? Double(nextDurationMS) / 1_000 : 240,
             at: date, uptime: uptime
         ) * 1_000).rounded())
 
-        let didChangeTrack = nextSignature != signature
         let didSeekBackward = nextProgressMS + 2_000 < estimatedMS
         let anchoredProgressMS = didChangeTrack || didSeekBackward ? nextProgressMS : max(nextProgressMS, estimatedMS)
 
@@ -8879,13 +8879,19 @@ struct TrackVibePlaybackAnchor: Equatable {
         at date: Date,
         uptime: TimeInterval? = nil
     ) -> TimeInterval {
-        let playbackSignature = Self.signature(for: playback)
-        let baseMS = playbackSignature == signature && !signature.isEmpty ? progressMS : max(playback?.progressMS ?? fallbackProgressMS, 0)
+        let matches = !signature.isEmpty && Self.signature(for: playback) == signature
+        let baseMS = matches ? progressMS : max(playback?.progressMS ?? fallbackProgressMS, 0)
+        return projectedSeconds(baseMS: baseMS, playing: playback?.isPlaying == true,
+                                durationSeconds: durationSeconds, at: date, uptime: uptime)
+    }
+
+    private func projectedSeconds(baseMS: Int, playing: Bool, durationSeconds: TimeInterval,
+                                  at date: Date, uptime: TimeInterval?) -> TimeInterval {
         let clockElapsed: TimeInterval
         if let snapshotUptime, let uptime, uptime.isFinite {
             clockElapsed = max(0, uptime - snapshotUptime)
         } else { clockElapsed = max(0, date.timeIntervalSince(snapshotDate)) }
-        let elapsed = playback?.isPlaying == true && isPlaying ? clockElapsed : 0
+        let elapsed = playing && isPlaying ? clockElapsed : 0
         return min(Double(baseMS) / 1_000 + elapsed, durationSeconds)
     }
 }
