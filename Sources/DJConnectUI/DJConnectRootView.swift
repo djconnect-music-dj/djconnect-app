@@ -8191,6 +8191,7 @@ struct TrackInsightPremiumSpectrum: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let colors = profile.colors
             let isCompact = geometry.size.width < 420
             let count = isCompact ? 40 : 52
             let spacing: CGFloat = isCompact ? 2.5 : 4
@@ -8199,10 +8200,11 @@ struct TrackInsightPremiumSpectrum: View {
             let clampedProgress = min(max(phase.progress, 0), 1)
             let progressX = spectrumWidth * clampedProgress
             ZStack(alignment: .bottomLeading) {
-                progressRail(width: spectrumWidth, progressX: progressX, height: geometry.size.height)
+                progressRail(colors: colors, width: spectrumWidth, progressX: progressX, height: geometry.size.height)
 
                 Canvas { context, size in
-                    let colors = profile.colors
+                    let stops = [colors.first ?? .blue, colors[safe: 1] ?? djConnectAccent, colors.last ?? .pink]
+                    let baseGradient = Gradient(colors: stops.map { playheadColor($0, playhead: 0) })
                     for index in 0..<count {
                         let height = max(8, size.height * spectrumValue(index: index, count: count))
                         let position = Double(index) / Double(max(count - 1, 1))
@@ -8211,17 +8213,17 @@ struct TrackInsightPremiumSpectrum: View {
                         var barContext = context
                         barContext.opacity = position <= clampedProgress ? 1 : 0.52
                         let glow = max(0, 1 - abs(position - clampedProgress) * 10)
-                        let shades = [colors.first ?? .blue, colors[safe: 1] ?? djConnectAccent, colors.last ?? .pink]
-                            .map { playheadColor($0, playhead: glow) }
+                        let gradient = glow == 0 ? baseGradient
+                            : Gradient(colors: stops.map { playheadColor($0, playhead: glow) })
                         barContext.fill(Path(roundedRect: bar, cornerRadius: barWidth / 2),
-                                        with: .linearGradient(Gradient(colors: shades),
+                                        with: .linearGradient(gradient,
                                                               startPoint: CGPoint(x: bar.minX, y: bar.maxY),
                                                               endPoint: CGPoint(x: bar.maxX, y: bar.minY)))
                     }
                 }
                 .frame(width: spectrumWidth)
 
-                playhead(width: spectrumWidth, progressX: progressX, height: geometry.size.height)
+                playhead(colors: colors, width: spectrumWidth, progressX: progressX, height: geometry.size.height)
             }
             .frame(width: spectrumWidth)
             .frame(maxHeight: .infinity, alignment: .bottom)
@@ -8230,7 +8232,7 @@ struct TrackInsightPremiumSpectrum: View {
         .allowsHitTesting(false)
     }
 
-    private func progressRail(width: CGFloat, progressX: CGFloat, height: CGFloat) -> some View {
+    private func progressRail(colors: [Color], width: CGFloat, progressX: CGFloat, height: CGFloat) -> some View {
         let railY = height - 3
         return ZStack(alignment: .leading) {
             Capsule()
@@ -8240,9 +8242,9 @@ struct TrackInsightPremiumSpectrum: View {
                 .fill(
                     LinearGradient(
                         colors: [
-                            (profile.colors.first ?? djConnectAccent).opacity(0.95),
+                            (colors.first ?? djConnectAccent).opacity(0.95),
                             .white.opacity(0.92),
-                            (profile.colors.last ?? djConnectAccent).opacity(0.95)
+                            (colors.last ?? djConnectAccent).opacity(0.95)
                         ],
                         startPoint: .leading,
                         endPoint: .trailing
@@ -8254,7 +8256,7 @@ struct TrackInsightPremiumSpectrum: View {
         .position(x: width / 2, y: railY)
     }
 
-    private func playhead(width: CGFloat, progressX: CGFloat, height: CGFloat) -> some View {
+    private func playhead(colors: [Color], width: CGFloat, progressX: CGFloat, height: CGFloat) -> some View {
         let x = max(7, min(width - 7, progressX))
         return ZStack {
             Rectangle()
@@ -8272,10 +8274,10 @@ struct TrackInsightPremiumSpectrum: View {
                 .frame(width: 12, height: 12)
                 .overlay {
                     Circle()
-                        .stroke((profile.colors.last ?? djConnectAccent).opacity(0.85), lineWidth: 2)
+                        .stroke((colors.last ?? djConnectAccent).opacity(0.85), lineWidth: 2)
                 }
                 .shadow(color: .white.opacity(0.72), radius: 8)
-                .shadow(color: (profile.colors.last ?? djConnectAccent).opacity(0.70), radius: 14)
+                .shadow(color: (colors.last ?? djConnectAccent).opacity(0.70), radius: 14)
                 .position(x: x, y: height - 3)
         }
         .frame(width: width, height: height, alignment: .bottomLeading)
