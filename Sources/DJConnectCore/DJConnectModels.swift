@@ -9849,7 +9849,7 @@ public struct DJConnectWatchMomentOpenIntent: Codable, Equatable, Sendable {
 
 // Keep mutable Foundation formatters behind the lock. Each decode still
 // uses the caller's Date strategy first and evaluates the current input.
-private final class ModelTimestampFormatters: @unchecked Sendable {
+final class ModelTimestampFormatters: @unchecked Sendable {
     static let shared = ModelTimestampFormatters()
     private let lock = NSLock()
     private let fractional = ISO8601DateFormatter()

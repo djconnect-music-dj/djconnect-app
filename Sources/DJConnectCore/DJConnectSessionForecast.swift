@@ -107,11 +107,7 @@ public struct DJConnectSessionForecast: Codable, Equatable, Sendable {
 
     public static func timestamp(_ value: String?) -> Date? {
         guard let value else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        return ModelTimestampFormatters.shared.date(from: value)
     }
     static func publicLink(_ value: String) -> Bool {
         guard let url = URLComponents(string: value) else { return false }
