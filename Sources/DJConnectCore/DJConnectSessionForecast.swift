@@ -114,25 +114,29 @@ public struct DJConnectSessionForecast: Codable, Equatable, Sendable {
         return url.scheme == "https" && url.host?.isEmpty == false && url.user == nil && url.password == nil
     }
     public var structurallyValid: Bool {
+        validateStructure(requireVisibleAt: nil)
+    }
+
+    // Evaluate the time window while its endpoints are already parsed.
+    private func validateStructure(requireVisibleAt now: Date?) -> Bool {
         guard contract_version == 1, !session_id.isEmpty, session_id.count <= 200,
               revision >= 0, nominal_window_seconds == 900, (0...900).contains(supported_window_seconds),
               ["ready", "limited", "empty", "expired", "withdrawn"].contains(state),
               summary.count <= 4000, sections.count <= 3, imagery.count <= 8,
               sections.allSatisfy(\.valid), Set(sections.map(\.id)).count == sections.count else { return false }
         if ["empty", "expired", "withdrawn"].contains(state) {
-            return summary.isEmpty && sections.isEmpty && imagery.isEmpty && current_anchor == nil && supported_window_seconds == 0
+            return now == nil && summary.isEmpty && sections.isEmpty && imagery.isEmpty && current_anchor == nil && supported_window_seconds == 0
         }
         guard let issued = Self.timestamp(issued_at), let until = Self.timestamp(valid_until),
               until >= issued, until.timeIntervalSince(issued) <= 120 else { return false }
+        if let now, !(issued <= now && now < until) { return false }
         if let anchor = current_anchor {
             guard !anchor.item_id.isEmpty, Self.publicLink(anchor.source_url) else { return false }
         }
         return true
     }
     public func isVisible(sessionID: String, playbackItemID: String?, playbackSource: String?, at now: Date) -> Bool {
-        guard structurallyValid, session_id == sessionID, ["ready", "limited"].contains(state),
-              let issued = Self.timestamp(issued_at), let until = Self.timestamp(valid_until),
-              issued <= now, now < until else { return false }
+        guard session_id == sessionID, validateStructure(requireVisibleAt: now) else { return false }
         if let anchor = current_anchor {
             return anchor.item_id == playbackItemID && anchor.source_url == playbackSource
         }
