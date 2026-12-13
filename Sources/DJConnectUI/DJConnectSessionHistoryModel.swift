@@ -289,6 +289,18 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
     private var searchArtworkIndex: SessionHistoryEntryIndex<Int>?
     private var selectedTimelineIndex: (sessionID: String, entries: SessionHistoryEntryIndex<String>)?
 
+    func containsArtworkEntry(_ reference: DJConnectSessionEntryReference,
+                              matching predicate: (DJConnectHistoryEntry) -> Bool) -> Bool {
+        // Check identity before passing a full history row to the media checks.
+        if let rows = timelines[reference.sessionID]?.entries {
+            for index in rows.indices where rows[index].entryID == reference.entryID
+                && rows[index].sessionID == reference.sessionID {
+                if predicate(rows[index]) { return true }
+            }
+        }
+        return containsHistoricalArtworkEntry(reference, matching: predicate)
+    }
+
     func containsHistoricalArtworkEntry(_ reference: DJConnectSessionEntryReference,
                                        matching predicate: (DJConnectHistoryEntry) -> Bool) -> Bool {
         if historicalArtworkIndex == nil { historicalArtworkIndex = .init(historicalMatches) }
