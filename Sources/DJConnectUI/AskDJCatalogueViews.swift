@@ -589,11 +589,11 @@ struct AskDJHelpTapRegion: NSViewRepresentable {
             detach()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-                self?.handle(event) ?? event
+                self?.handle(event, in: event.window) ?? event
             }
         }
-        func handle(_ event: NSEvent) -> NSEvent {
-            guard enabled, let window, event.window === window, let regions else { return event }
+        func handle(_ event: NSEvent, in eventWindow: NSWindow?) -> NSEvent {
+            guard enabled, let window, eventWindow === window, let regions else { return event }
             if !regions.contains(event.locationInWindow, in: window) { close() }
             return event
         }

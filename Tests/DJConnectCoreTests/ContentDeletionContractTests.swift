@@ -133,19 +133,21 @@ import AppKit
     root.addSubview(probe)
     window.orderBack(nil)
     defer { window.close() }
-    func click(_ point: NSPoint, windowNumber: Int) throws -> NSEvent {
-        try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-            timestamp: 0, windowNumber: windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-    }
-    probe.observe(try click(.init(x: 340, y: 140), windowNumber: window.windowNumber))
+    let otherWindow = NSWindow(contentRect: window.contentRect(forFrameRect: window.frame),
+        styleMask: [.borderless], backing: .buffered, defer: false)
+    otherWindow.isReleasedWhenClosed = false
+    defer { otherWindow.close() }
+    let outside = NSPoint(x: 100, y: 140)
+    probe.observeClick(at: .init(x: 340, y: 140), in: window)
     #expect(dismissals == 0) // Actual trash bounds stay actionable.
-    probe.observe(try click(.init(x: 100, y: 140), windowNumber: window.windowNumber))
+    probe.observeClick(at: outside, in: window)
     #expect(dismissals == 1) // Contribution and surrounding page dismiss.
-    probe.observe(try click(.init(x: 100, y: 140), windowNumber: window.windowNumber + 1))
+    probe.observeClick(at: outside, in: otherWindow)
+    probe.observeClick(at: outside, in: nil)
     #expect(dismissals == 1)
     #expect(probe.hitTest(.init(x: 20, y: 20)) == nil)
     probe.removeFromSuperview()
-    probe.observe(try click(.init(x: 100, y: 140), windowNumber: window.windowNumber))
+    probe.observeClick(at: outside, in: window)
     #expect(dismissals == 1) // Unmounted rows cannot react to another screen.
 }
 #endif

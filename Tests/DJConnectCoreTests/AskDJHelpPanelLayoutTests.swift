@@ -91,24 +91,30 @@ private struct HelpPanelLayoutFixture: View {
         let views = markers(host)
         let composer = try #require(views.first { $0.enabled })
         let panel = try #require(views.first { !$0.enabled })
-        func click(_ point: CGPoint, windowNumber: Int? = nil) throws -> NSEvent {
+        let otherWindow = NSWindow(contentRect: window.contentRect(forFrameRect: window.frame),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        otherWindow.isReleasedWhenClosed = false
+        defer { otherWindow.close() }
+        // Supply the window a monitor would resolve for a real click. A synthetic
+        // event's window number need not resolve in a background runner session.
+        func click(_ point: CGPoint) throws -> NSEvent {
             try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-                timestamp: 0, windowNumber: windowNumber ?? window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         }
         for view in [panel, composer] {
             let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
             let event = try click(point)
-            #expect(composer.handle(event) === event) // Never swallow the underlying click.
+            #expect(composer.handle(event, in: window) === event) // The underlying click remains available.
             #expect(closes == 0)
         }
-        let outside = host.convert(CGPoint(x: 20, y: 650), to: nil)
-        _ = composer.handle(try click(outside))
+        let outside = try click(host.convert(CGPoint(x: 20, y: 650), to: nil))
+        #expect(composer.handle(outside, in: window) === outside)
         #expect(closes == 1)
-        _ = composer.handle(try click(outside, windowNumber: 0))
+        #expect(composer.handle(outside, in: otherWindow) === outside)
+        #expect(composer.handle(outside, in: nil) === outside)
         #expect(closes == 1)
         composer.enabled = false
-        _ = composer.handle(try click(outside))
+        #expect(composer.handle(outside, in: window) === outside)
         #expect(closes == 1)
     }
 
