@@ -8790,9 +8790,11 @@ public struct DJConnectOutputDevice: Codable, Equatable, Identifiable, Sendable 
     /// A transport identifier is not a user-facing device name.
     public var hasDisplayName: Bool {
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty, label != "Unknown" else { return false }
+        // Removing separators cannot produce 32 hex digits from fewer than 32 bytes.
+        if label.utf8.count < 32 { return true }
         let hex = label.replacingOccurrences(of: "-", with: "")
-        let opaqueHex = hex.count >= 32 && hex.allSatisfy { $0.isHexDigit }
-        return !label.isEmpty && label != "Unknown" && !opaqueHex
+        return hex.count < 32 || !hex.allSatisfy { $0.isHexDigit }
     }
 
     public func displayName(language: String) -> String {

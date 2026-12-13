@@ -14945,6 +14945,11 @@ func volumeCommandRefusalDoesNotBecomeGlobalBackendFailure(command: String, kind
 @Test(.isolatedClientResources) func outputNamesAndVolumesDoNotExposeTransportFallbacks() throws {
     let opaque = "9a2c703675ba2ecd05fe97eb-b78d644b481b3c07"
     let device = try JSONDecoder().decode(DJConnectOutputDevice.self, from: Data("{\"id\":\"\(opaque)\"}".utf8))
+    #expect(!DJConnectOutputDevice(name: "  Unknown ").hasDisplayName)
+    #expect(!DJConnectOutputDevice(name: String(repeating: "A", count: 32)).hasDisplayName)
+    #expect(DJConnectOutputDevice(name: String(repeating: "A", count: 31)).hasDisplayName)
+    #expect(DJConnectOutputDevice(name: String(repeating: "A", count: 31) + "-").hasDisplayName)
+    #expect(DJConnectOutputDevice(name: String(repeating: "🎵", count: 8)).hasDisplayName)
     #expect(!device.hasDisplayName)
     #expect(device.displayName(language: "nl") == "Naam niet beschikbaar")
     #expect(device.reportedVolumePercent == nil)
