@@ -908,10 +908,13 @@ struct DJConnectLocalAudioRoute: Equatable, Sendable {
     var localDeviceTypes: Set<String> = ["phone", "smartphone", "tablet"]
 
     var bluetoothName: String? {
-        let names = bluetoothPortNames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard !hasOtherOutputs, !names.isEmpty, names.allSatisfy({ !$0.isEmpty }),
-              Set(names).count == 1 else { return nil }
-        return names.first
+        guard !hasOtherOutputs,
+              let name = bluetoothPortNames.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        guard bluetoothPortNames.dropFirst().allSatisfy({
+            $0.trimmingCharacters(in: .whitespacesAndNewlines) == name
+        }) else { return nil }
+        return name
     }
 }
 
@@ -3708,11 +3711,12 @@ public final class DJConnectAppModel: ObservableObject {
               let device = playback?.device, device.active != false, device.cached != true,
               let id = device.id, let name = device.name else { return false }
         let type = device.type ?? availableOutputs.first { $0.id == id }?.type
-        let candidates = Set(availableOutputs.filter {
-            $0.cached != true && localAudioRoute.localDeviceTypes.contains($0.type?.lowercased() ?? "") &&
+        let hasCompetingDevice = availableOutputs.contains {
+            $0.cached != true && $0.id != id &&
+            localAudioRoute.localDeviceTypes.contains($0.type?.lowercased() ?? "") &&
             $0.name.localizedCaseInsensitiveCompare(localAudioRoute.localDeviceName) == .orderedSame
-        }.map(\.id))
-        guard candidates.isEmpty || candidates == [id] else { return false }
+        }
+        guard !hasCompetingDevice else { return false }
         let localOutput = DJConnectOutputDevice(id: id, name: name, type: type, active: true)
         return localOutput.usesLocalBluetoothRoute(localDeviceName: localAudioRoute.localDeviceName,
             playbackDeviceID: id, hasBluetoothRoute: true, localDeviceTypes: localAudioRoute.localDeviceTypes)
@@ -3733,7 +3737,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     func outputDisplayName(_ output: DJConnectOutputDevice) -> String {
-        if outputUsesLocalBluetooth(output), let name = currentPlaybackBluetoothDeviceName { return name }
+        if outputUsesLocalBluetooth(output), let name = localAudioRoute.bluetoothName { return name }
         return output.displayName(language: language)
     }
 
