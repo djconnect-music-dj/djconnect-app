@@ -8821,18 +8821,20 @@ public struct DJConnectOutputDevice: Codable, Equatable, Identifiable, Sendable 
     }
 
     public func matchesPlaybackDevice(id playbackID: String?, name playbackName: String?) -> Bool {
-        let outputID = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        let outputName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let playbackID, !playbackID.isEmpty, outputID.localizedCaseInsensitiveCompare(playbackID) == .orderedSame {
-            return true
+        let outputID: String?
+        if let playbackID, !playbackID.isEmpty {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.localizedCaseInsensitiveCompare(playbackID) == .orderedSame { return true }
+            outputID = trimmed
+        } else {
+            outputID = nil
         }
+        guard let playbackName, !playbackName.isEmpty else { return false }
+        let outputName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // A same-name cached device cannot replace a different stable identity.
         // Name fallback exists only for legacy outputs whose ID is the name.
-        if let playbackID, !playbackID.isEmpty, !outputID.isEmpty, outputID != outputName { return false }
-        if let playbackName, !playbackName.isEmpty, outputName.localizedCaseInsensitiveCompare(playbackName) == .orderedSame {
-            return true
-        }
-        return false
+        if let outputID, !outputID.isEmpty, outputID != outputName { return false }
+        return outputName.localizedCaseInsensitiveCompare(playbackName) == .orderedSame
     }
 }
 

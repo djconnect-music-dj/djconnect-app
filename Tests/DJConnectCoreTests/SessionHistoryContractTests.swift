@@ -6277,6 +6277,17 @@ func missingOptionalSpeechRouteKeepsReachableOriginAndNeverReplays(_ mode: DJCon
 }
 
 
+@Test func playbackIdentityPrefersStableIDsAndKeepsLegacyNameFallback() {
+    let output = DJConnectOutputDevice(id: " device-1 ", name: " Kitchen ")
+    #expect(output.matchesPlaybackDevice(id: "DEVICE-1", name: nil))
+    #expect(!output.matchesPlaybackDevice(id: "device-2", name: "Kitchen"))
+    #expect(!output.matchesPlaybackDevice(id: "device-2", name: nil))
+    #expect(output.matchesPlaybackDevice(id: "", name: "Kitchen"))
+    #expect(!output.matchesPlaybackDevice(id: nil, name: ""))
+    let legacy = DJConnectOutputDevice(name: " Kitchen ")
+    #expect(legacy.matchesPlaybackDevice(id: "device-2", name: "kitchen"))
+}
+
 @Test(.isolatedClientResources) @MainActor func nameOnlyPlaybackRequiresOneUnambiguousOutput() {
     let wire = HistoryWireFixture { _ in (200, Data(#"{"success":true}"#.utf8), 0) }
     defer { wire.close() }
