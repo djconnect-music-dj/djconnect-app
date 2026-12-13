@@ -42,6 +42,8 @@ jobs:
           echo "TMPDIR=$scratch/tmp" >> "$GITHUB_ENV"
 
       - name: Update third-party packages, dependencies and tools
+        env:
+          DJCONNECT_SKIP_SYSTEM_TOOL_UPGRADE: "1"
         run: |
           set -euo pipefail
           Tools/release/update_thirdparty.sh

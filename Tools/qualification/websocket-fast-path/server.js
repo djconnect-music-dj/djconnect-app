@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const report = process.argv[2];
 if (!report) throw Error('Report path required');
 const sockets = new Set();
-const state = { connections: 0, auth: 0, capabilities: 0, commands: [], httpCommands: [], premature: 0 };
+const state = { connections: 0, auth: 0, capabilities: 0, commands: [], httpCommands: [], premature: 0, closeFrames: 0, peerEnds: 0 };
 Object.defineProperty(state, 'openSockets', { enumerable: true, get: () => sockets.size });
 let releaseAuth = false, immediate = false, queued = [];
 function frame(value, opcode = 1) {
@@ -57,7 +57,15 @@ const server = http.createServer((req, res) => {
 });
 server.on('upgrade', (req, socket) => {
   if (req.url !== '/api/websocket') { socket.destroy(); return; }
-  state.connections++; sockets.add(socket); socket.on('close', () => sockets.delete(socket)); socket.on('error', () => {});
+  state.connections++;
+  sockets.add(socket);
+  socket.on('close', () => sockets.delete(socket));
+  socket.on('error', () => {});
+  socket.once('end', () => {
+    state.peerEnds++;
+    // HTTP upgrade hands us the socket. Finish its writable half on peer EOF.
+    if (!socket.writableEnded) socket.end(() => socket.destroy());
+  });
   const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
   socket.setTimeout(30000, () => socket.destroy());
@@ -75,7 +83,13 @@ server.on('upgrade', (req, socket) => {
       const mask = masked ? input.subarray(offset, offset + 4) : null; if (masked) offset += 4;
       const body = Buffer.from(input.subarray(offset, offset + n)); input = input.subarray(offset + n);
       if (mask) for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4];
-      if (opcode === 8) { socket.end(frame(Buffer.alloc(0), 8)); return; }
+      if (opcode === 8) {
+        state.closeFrames++;
+        // Answer the client's close with its payload and retire the fixture transport
+        // after sending the reply, even if the client delays its TCP half-close.
+        socket.end(frame(body, 8), () => socket.destroy());
+        return;
+      }
       if (opcode === 9) { socket.write(frame(body, 10)); continue; }
       if (opcode !== 1) continue;
       let msg; try { msg = JSON.parse(body.toString()); } catch { socket.destroy(); return; }

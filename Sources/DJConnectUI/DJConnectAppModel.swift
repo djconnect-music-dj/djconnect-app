@@ -21394,9 +21394,13 @@ public final class DJConnectAppModel: ObservableObject {
 
     public func setWakeWordEnabled(_ enabled: Bool) {
         refreshPermissionStatuses()
+        applyWakeWordSetting(enabled, microphone: microphonePermissionStatus, speech: speechPermissionStatus)
+    }
+
+    func applyWakeWordSetting(_ enabled: Bool, microphone: DJConnectPermissionStatus, speech: DJConnectPermissionStatus) {
         if enabled,
            !wakeWordEnabled,
-           (microphonePermissionStatus == .unknown || speechPermissionStatus == .unknown) {
+           (microphone == .unknown || speech == .unknown) {
             isShowingWakeWordActivationPrompt = true
             log(.debug, "Showing voice activation prompt from settings")
             return
