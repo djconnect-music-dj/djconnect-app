@@ -11770,14 +11770,16 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
 }
 
 @MainActor
-@Test(.isolatedClientResources) func wakeWordPromptAppearsWhenVoiceActivationIsEnabledFromSettings() throws {
+@Test(.isolatedClientResources, arguments: [DJConnectPermissionStatus.unknown, .granted])
+func wakeWordPromptAppearsWhenVoiceActivationIsEnabledFromSettings(microphone: DJConnectPermissionStatus) throws {
     let suiteName = "DJConnectTests-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defaults.removePersistentDomain(forName: suiteName)
     let model = DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(), startBackgroundTasks: false)
 
     model.pairingStatus = .paired
-    model.setWakeWordEnabled(true)
+    let speech: DJConnectPermissionStatus = microphone == .unknown ? .granted : .unknown
+    model.applyWakeWordSetting(true, microphone: microphone, speech: speech)
 
     #expect(model.isShowingWakeWordActivationPrompt == true)
     #expect(model.wakeWordEnabled == false)
@@ -11791,7 +11793,8 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
     let model = DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(), startBackgroundTasks: false)
 
     model.pairingStatus = .paired
-    model.setWakeWordEnabled(true)
+    model.applyWakeWordSetting(true, microphone: .unknown, speech: .unknown)
+    try #require(model.isShowingWakeWordActivationPrompt)
     model.activateWakeWordFromPrompt()
 
     #expect(model.isShowingWakeWordActivationPrompt == false)
