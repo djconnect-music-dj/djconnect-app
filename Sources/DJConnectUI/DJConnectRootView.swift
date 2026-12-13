@@ -18069,10 +18069,11 @@ private struct MusicDNAImportSheet: View {
 
                         VStack(alignment: .leading, spacing: 8) {
                             if let updatedAt {
-                                Label("\(localizedKey(model.language, "ui.updated")): \(formattedDate(updatedAt))", systemImage: "clock")
-                            }
-                            if let exportedAt = preview.exportedAt {
-                                Label("\(localizedKey(model.language, "ui.exported")): \(formattedDate(exportedAt))", systemImage: "square.and.arrow.up")
+                                let formatter = previewDateFormatter
+                                Label("\(localizedKey(model.language, "ui.updated")): \(formatter.string(from: updatedAt))", systemImage: "clock")
+                                if let exportedAt = preview.exportedAt {
+                                    Label("\(localizedKey(model.language, "ui.exported")): \(formatter.string(from: exportedAt))", systemImage: "square.and.arrow.up")
+                                }
                             }
                             if let client = preview.exportedByClientType {
                                 Label(client, systemImage: "iphone.and.arrow.forward")
@@ -18192,12 +18193,12 @@ private struct MusicDNAImportSheet: View {
         return "\(value)"
     }
 
-    private func formattedDate(_ date: Date) -> String {
+    private var previewDateFormatter: DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: model.language)
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return formatter
     }
 }
 
