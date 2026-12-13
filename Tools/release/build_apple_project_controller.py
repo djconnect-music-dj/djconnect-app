@@ -10,6 +10,7 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 # Fixed module set. Nothing from the candidate application is packaged.
 MODULES = (
+    "ipad_signed_custody",
     "apple_project_release_controller", "apple_redacted_push_evidence", "macos_development_entitlements",
     "private_apple_artifact", "project_macos_release_descriptor", "project_push_controller_review",
     "project_push_release_descriptor", "project_testflight_release_descriptor", "protected_apple_redacted_handoff",

@@ -207,7 +207,31 @@ def _inside_link(key, raw):
     return tuple(result)
 
 
-def extract_sealed_unsigned_app(source, destination):
+# ditto can put one com.apple.provenance attribute beside a real file or
+# directory instead of under __MACOSX. No resource fork or other attributes.
+_PROVENANCE_HEADER = bytes.fromhex(
+    "00051607000200004d6163204f5320582020202020202020000200000009000000320000007100000002000000a300000000"
+) + bytes(34) + bytes.fromhex(
+    "4154545200000000000000a3000000980000000b00000000000000000000000000000001000000980000000b000015"
+) + b"com.apple.provenance\0"
+
+
+def _exclude_provenance(archive, paths):
+    for key in list(paths):
+        if not key[-1].startswith("._"):
+            continue
+        entry, kind, mode = paths[key]
+        sibling = key[:-1] + (key[-1][2:],)
+        require(sibling in paths and not sibling[-1].startswith("._")
+                and paths[sibling][1] != stat.S_IFLNK and kind == stat.S_IFREG
+                and not mode & 0o111 and not entry.is_dir() and entry.file_size == 163)
+        with archive.open(entry) as stream:
+            data = stream.read(164)
+            require(len(data) == 163 and data[:-11] == _PROVENANCE_HEADER)
+        del paths[key]
+
+
+def extract_sealed_unsigned_app(source, destination, *, standalone_ipad=False):
     """Read the checked, anonymous snapshot only. Do not execute archive members."""
     require(source.readable() and not source.writable() and stat.S_ISREG(os.fstat(source.fileno()).st_mode)
             and os.fstat(source.fileno()).st_nlink == 0 and not any(destination.iterdir()))
@@ -218,6 +242,8 @@ def extract_sealed_unsigned_app(source, destination):
             members = archive.infolist()
             require(len(members) == entry_count)
             paths = _paths(members)
+            if standalone_ipad is True:
+                _exclude_provenance(archive, paths)
             links = {}
             directories = {(ROOT,)}
             for key, (entry, kind, _) in paths.items():
@@ -324,7 +350,7 @@ def _qualify_ios_bundle_paths(app):
 
 
 @contextmanager
-def sign_checked_bundle(*, opened_package, package, policy):
+def sign_checked_bundle(*, opened_package, package, policy, standalone_ipad=False):
     """Invoke only a pinned existing sign-only recipe; final tree stays private."""
     require(sys.platform == "darwin" and type(policy) is InstalledSignerPolicy
             and type(package) is PackageWitness and package.platform in PLATFORMS
@@ -338,7 +364,7 @@ def sign_checked_bundle(*, opened_package, package, policy):
         host_home = pwd.getpwuid(os.geteuid()).pw_dir
         with tempfile.TemporaryDirectory(prefix="djc-protected-signing-") as work:
             directory = Path(work)
-            signed = extract_sealed_unsigned_app(opened_package, directory)
+            signed = extract_sealed_unsigned_app(opened_package, directory, standalone_ipad=standalone_ipad)
             environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": host_home,
                            "TMPDIR": work, "PYTHONNOUSERSITE": "1"}
             arguments = ["/bin/bash", str(policy.tools_root / files[0]), str(signed), policy.signing_identity]
@@ -370,6 +396,7 @@ def sign_checked_bundle(*, opened_package, package, policy):
 def run_authenticated_development_release(
     *, pin, job, collector_policy, signer_policy, seal, signature, qualification, packaging,
     asset, source, private_unsigned_path, publish_redacted, now_ms, expires_at_ms, exclusive_job_guard=None,
+    ipad_review=None,
 ):
     """End-to-end protected entry point for the one internal platform artifact.
 
@@ -386,10 +413,31 @@ def run_authenticated_development_release(
     require(0 < now_ms < expires_at_ms <= _exact_object(seal)["expires_at_ms"]
             and private_unsigned_path.lstat().st_size == asset.size)
 
+    @contextmanager
     def signer(*, opened_package, package):
         if exclusive_job_guard is not None:
             require(exclusive_job_guard() is True)
-        return sign_checked_bundle(opened_package=opened_package, package=package, policy=signer_policy)
+        if ipad_review is not None:
+            from ipad_signed_custody import check_review, reserve, retain
+            from signed_iphone_host_receipt import signed_tree_sha256
+            require(pin.mobile_playback_activity_role is True and pin.mobile_widget_role is True)
+
+            def validate():
+                check_review(ipad_review, package, signer_policy.ios_device_udid,
+                             exclusive_job_guard, expires_at_ms)
+
+            validate()
+            slot = reserve(ipad_review.directory, package)
+            validate()
+        with sign_checked_bundle(opened_package=opened_package, package=package, policy=signer_policy,
+                                 standalone_ipad=ipad_review is not None) as app:
+            if ipad_review is not None:
+                original = signed_tree_sha256(app)
+            yield app
+            # Exceptions from either evidence readback skip retention.
+            if ipad_review is not None:
+                require(publish_redacted.complete and not publish_redacted.failed)
+                retain(slot, app, original, package, job, ipad_review, validate)
 
     return run_internal_controller_reference(
         pin=pin, job=job, package=package, private_unsigned_path=private_unsigned_path, signing_adapter=signer,
@@ -406,7 +454,8 @@ def run_authenticated_development_handoff(*, pin, job, source, now_ms, expires_a
                                           pin.verifier_revision, job.job_id, expires_at_ms, now_ms)
     publisher = ProtectedAppleRedactedHandoff(coordinates=coordinates,
         exclusive_job_is_current=exclusive_job_is_current, upload_exact_member=upload_exact_member,
-        read_by_id=read_by_id, require_playback_role=pin.mobile_playback_activity_role)
+        read_by_id=read_by_id, require_playback_role=pin.mobile_playback_activity_role,
+        require_mobile_widget=pin.mobile_widget_role)
     receipt_ids = run_authenticated_development_release(pin=pin, job=job, source=source,
         now_ms=now_ms, expires_at_ms=expires_at_ms, publish_redacted=publisher,
         exclusive_job_guard=lambda: exclusive_job_is_current(coordinates), **admission)

@@ -60,6 +60,7 @@ class ControllerPin:
     # Explicit protected opt-in; old alert-only controller pins stay unchanged.
     macos_widget_role: bool = False
     mobile_playback_activity_role: bool = False
+    mobile_widget_role: bool = False
 
 
 @dataclass(frozen=True)
@@ -265,9 +266,13 @@ def run_internal_controller_reference(
     coordinates.common()
     demand_profile = "ios_internal" if package.platform == "ios" else "macos_internal"
     require(type(pin.macos_widget_role) is bool and type(pin.mobile_playback_activity_role) is bool)
+    require(type(pin.mobile_widget_role) is bool)
+    with_widget = package.platform == "ios" and pin.mobile_widget_role
     with_playback = package.platform == "ios" and pin.mobile_playback_activity_role
     with_mac_widget = package.platform == "macos" and pin.macos_widget_role
     expected_profiles = {demand_profile, "macos_widget_internal"} if with_mac_widget else {demand_profile}
+    if with_widget:
+        expected_profiles.add("ios_widget_internal")
     initial = private_unsigned_path.lstat()
     require(stat.S_ISREG(initial.st_mode) and initial.st_nlink == 1 and initial.st_uid == os.getuid()
             and stat.S_IMODE(initial.st_mode) == 0o600 and 0 < initial.st_size <= MAX_UNSIGNED_BYTES)
@@ -300,6 +305,9 @@ def run_internal_controller_reference(
                 # read inside the signer's same isolated staging lifetime.
                 if with_mac_widget:
                     return emitter(privately_signed, coordinates, redacted_only, require_widget_role=True)
+                if with_widget:
+                    return emitter(privately_signed, coordinates, redacted_only,
+                                   require_playback_role=with_playback, require_mobile_widget=True)
                 if with_playback:
                     return emitter(privately_signed, coordinates, redacted_only, require_playback_role=True)
                 return emitter(privately_signed, coordinates, redacted_only)

@@ -28,9 +28,11 @@ class ScopedUploadReceipt:
 class ProtectedAppleRedactedHandoff:
     """Bind the existing redacted emitter to an independently scoped writer."""
 
-    def __init__(self, *, coordinates, exclusive_job_is_current, upload_exact_member, read_by_id, require_playback_role=False):
+    def __init__(self, *, coordinates, exclusive_job_is_current, upload_exact_member, read_by_id, require_playback_role=False, require_mobile_widget=False):
         require(type(coordinates) is ProtectedRunCoordinates)
         require(type(require_playback_role) is bool)
+        require(type(require_mobile_widget) is bool)
+        self.require_mobile_widget = require_mobile_widget
         self.require_playback_role = require_playback_role
         self.coordinates = coordinates
         self.common = coordinates.common()
@@ -63,17 +65,19 @@ class ProtectedAppleRedactedHandoff:
             items = payload["descriptors"]
             require(type(items) is list and 1 <= len(items) <= 8)
             digests = []
+            pairs = {}
             for item in items:
                 require(type(item) is str)
                 descriptor = json.loads(item)
                 require(type(descriptor) is dict and canonical(descriptor).decode("ascii") == item)
                 profile = descriptor.get("profile")
                 platform = descriptor.get("platform")
-                require((profile == "ios_internal" and platform in ("ios", "ipados")) or
+                mobile_widget = self.require_mobile_widget and profile == "ios_widget_internal"
+                require(((profile == "ios_internal" or mobile_widget) and platform in ("ios", "ipados")) or
                         (profile in ("macos_internal", "macos_widget_internal") and platform == "macos"))
-                widget = profile == "macos_widget_internal"
-                mobile = profile == "ios_internal"
-                activity = mobile and self.require_playback_role
+                widget = profile == "macos_widget_internal" or mobile_widget
+                mobile = profile == "ios_internal" or mobile_widget
+                activity = mobile and not widget and self.require_playback_role
                 expected = DESCRIPTOR_KEYS | ({"extension_bundle_id", "extension_executable_sha256"} if widget else set())
                 if activity:
                     expected |= {PLAYBACK_FIELD}
@@ -97,10 +101,19 @@ class ProtectedAppleRedactedHandoff:
                         and type(descriptor["expires_at_ms"]) is int
                         and descriptor["expires_at_ms"] == c.expires_at_ms)
                 if widget:
-                    require(descriptor["extension_bundle_id"] == "dev.djconnect.mac.track-insight-widget"
+                    require(descriptor["extension_bundle_id"] == descriptor["bundle_id"] + ".track-insight-widget"
                             and valid(DIGEST, descriptor["extension_executable_sha256"])
                             and descriptor["extension_executable_sha256"] != descriptor["signed_executable_sha256"])
+                if self.require_mobile_widget:
+                    require(mobile and (platform, widget) not in pairs)
+                    pairs[platform, widget] = descriptor
                 digests.append(hashlib.sha256(item.encode("ascii")).hexdigest())
+            if self.require_mobile_widget:
+                families = {platform for platform, _ in pairs}
+                require("ipados" in families and len(pairs) == 2 * len(families)
+                        and len({d["extension_executable_sha256"] for (_, w), d in pairs.items() if w}) == 1
+                        and len({(d["signed_artifact_sha256"], d["signed_executable_sha256"], d["build"])
+                                 for d in pairs.values()}) == 1)
             require(len(set(digests)) == len(digests))
             self.descriptor_digests = sorted(digests)
         else:
