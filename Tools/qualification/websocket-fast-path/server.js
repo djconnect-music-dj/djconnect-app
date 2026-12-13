@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const report = process.argv[2];
 if (!report) throw Error('Report path required');
 const sockets = new Set();
-const state = { connections: 0, auth: 0, capabilities: 0, commands: [], httpCommands: [], premature: 0, closeFrames: 0 };
+const state = { connections: 0, auth: 0, capabilities: 0, commands: [], httpCommands: [], premature: 0, closeFrames: 0, peerEnds: 0 };
 Object.defineProperty(state, 'openSockets', { enumerable: true, get: () => sockets.size });
 let releaseAuth = false, immediate = false, queued = [];
 function frame(value, opcode = 1) {
@@ -57,7 +57,15 @@ const server = http.createServer((req, res) => {
 });
 server.on('upgrade', (req, socket) => {
   if (req.url !== '/api/websocket') { socket.destroy(); return; }
-  state.connections++; sockets.add(socket); socket.on('close', () => sockets.delete(socket)); socket.on('error', () => {});
+  state.connections++;
+  sockets.add(socket);
+  socket.on('close', () => sockets.delete(socket));
+  socket.on('error', () => {});
+  socket.once('end', () => {
+    state.peerEnds++;
+    // HTTP upgrade hands us the socket. Finish its writable half on peer EOF.
+    if (!socket.writableEnded) socket.end(() => socket.destroy());
+  });
   const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
   socket.setTimeout(30000, () => socket.destroy());

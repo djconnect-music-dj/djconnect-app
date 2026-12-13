@@ -355,7 +355,7 @@ import Testing
             do { try await body(f) }
             catch {
                 if let state = try? await f.control("state") {
-                    print("Native wire failure trace: connections=\(state.connections), auth=\(state.auth), capabilities=\(state.capabilities), commands=\(state.commands.count), premature=\(state.premature), http=\(state.httpCommands.count), open_sockets=\(state.openSockets), close_frames=\(state.closeFrames)")
+                    print("Native wire failure trace: connections=\(state.connections), auth=\(state.auth), capabilities=\(state.capabilities), commands=\(state.commands.count), premature=\(state.premature), http=\(state.httpCommands.count), open_sockets=\(state.openSockets), close_frames=\(state.closeFrames), peer_eof=\(state.peerEnds)")
                 }
                 throw error
             }
@@ -368,7 +368,7 @@ import Testing
     struct Command: Decodable { let id: Int; let command: String }
     struct State: Decodable {
         let connections: Int; let auth: Int; let capabilities: Int
-        let commands: [Command]; let httpCommands: [String]; let premature: Int; let openSockets: Int; let closeFrames: Int
+        let commands: [Command]; let httpCommands: [String]; let premature: Int; let openSockets: Int; let closeFrames: Int; let peerEnds: Int
     }
     enum Failure: Error { case startup, conditionTimeout }
     let identity = DJConnectIdentity(deviceID: "djconnect-macos-fixture", deviceName: "Wire fixture", clientType: .macos, firmware: "fixture", platform: .macos)
