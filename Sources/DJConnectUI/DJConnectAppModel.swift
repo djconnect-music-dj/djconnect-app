@@ -644,21 +644,29 @@ public struct DJConnectAskDJMessage: Identifiable, Codable, Equatable, Sendable 
 
     /// Match original result identities first. A URI alone never creates an action.
     func playbackAction(forHistoryItem item: DJConnectAskDJHistoryItem) -> DJConnectAskDJPlaybackAction? {
-        guard let kind = item.kind?.lowercased(), ["track", "album", "artist", "playlist"].contains(kind) else { return nil }
-        let candidates = renderablePlaybackActions.filter {
-            $0.kind?.lowercased() == kind && $0.hasConsistentResultIdentity
+        let actions = renderablePlaybackActions
+        guard !actions.isEmpty, let kind = item.kind?.lowercased(),
+              ["track", "album", "artist", "playlist"].contains(kind) else { return nil }
+
+        // Only inspect nested result identities for candidates matching this row.
+        func uniqueMatch(where matches: (DJConnectAskDJPlaybackAction) -> Bool) -> DJConnectAskDJPlaybackAction? {
+            var match: DJConnectAskDJPlaybackAction?
+            for action in actions where matches(action) {
+                guard action.kind?.lowercased() == kind, action.hasConsistentResultIdentity else { continue }
+                guard match == nil else { return nil }
+                match = action
+            }
+            return match
         }
-        let matches: [DJConnectAskDJPlaybackAction]
+
         if item.resultSetID != nil || item.actionID != nil {
             guard let set = item.resultSetID, !set.isEmpty, let id = item.actionID, !id.isEmpty else { return nil }
-            matches = candidates.filter {
-                $0.resultSetID == set && $0.actionID == id && (item.uri == nil || $0.uri == item.uri)
+            return uniqueMatch {
+                $0.actionID == id && $0.resultSetID == set && (item.uri == nil || $0.uri == item.uri)
             }
-        } else {
-            guard let uri = item.uri, !uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            matches = candidates.filter { $0.uri == uri }
         }
-        return matches.count == 1 ? matches.first : nil
+        guard let uri = item.uri, !uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return uniqueMatch { $0.uri == uri }
     }
 
     /// Remove only producer list lines also represented by structured music

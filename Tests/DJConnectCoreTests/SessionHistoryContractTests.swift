@@ -9326,6 +9326,15 @@ func goldenAlbumHeaderAndTrackActionsStayDistinct(_ scenario: String) throws {
     item.actionID = "action-a"; item.resultSetID = "other"; #expect(message.playbackAction(forHistoryItem: item) == nil)
     item.resultSetID = "set-a"; item.uri = "spotify:album:BBBBBBBBBBBBBBBBBBBBBB"; #expect(message.playbackAction(forHistoryItem: item) == nil)
     item.uri = action.uri; message.playbackActions = [action, action]; #expect(message.playbackAction(forHistoryItem: item) == nil)
+    var inconsistent = action
+    inconsistent.value = .object(["result_set_id": .string("other"), "action_id": .string("action-a")])
+    message.playbackActions = [inconsistent, action]
+    #expect(message.playbackAction(forHistoryItem: item) == action)
+    item.resultSetID = nil
+    item.actionID = nil
+    #expect(message.playbackAction(forHistoryItem: item) == action)
+    message.playbackActions.append(action)
+    #expect(message.playbackAction(forHistoryItem: item) == nil)
 }
 
 @Test(.isolatedClientResources) func visualHelpUsesFreshServerCatalogueForEveryOpening() async throws {
