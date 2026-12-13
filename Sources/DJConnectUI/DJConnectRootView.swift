@@ -12801,7 +12801,7 @@ struct AskDJMessageBubble: View {
     var sharedSpeechActions: (() -> AnyView)? = nil
     var capturedReplyArtwork: (() -> AnyView)? = nil
 
-    private var renderedMessageText: some View {
+    private func renderedMessageText(_ displayText: String, usesFullWidthItems: Bool) -> some View {
         Group {
             if let serverHighlights { SessionHighlightedText(text: displayText, highlights: serverHighlights, allowsTextSelection: false) }
             else { AskDJMarkdownText(text: displayText, highlight: searchText).equatable() }
@@ -12849,8 +12849,6 @@ struct AskDJMessageBubble: View {
     private var isUser: Bool {
         message.role == .user
     }
-
-    private var usesFullWidthItems: Bool { !isUser && !displayItems.isEmpty }
 
     private var isSystemMessage: Bool {
         !isUser && message.messageKind == .system
@@ -12951,17 +12949,12 @@ struct AskDJMessageBubble: View {
         false
     }
 
-    private var outputPlaybackActions: [DJConnectAskDJPlaybackAction] {
-        message.playbackActions.filter(\.isOutputAction)
-    }
-
     private var canRenderPlaybackActions: Bool {
         (!isReadOnly || allowsSessionPlaybackActions) && !isStaleHistory && !isUser
     }
 
-    private var displayItems: [DJConnectAskDJHistoryItem] {
-        guard canRenderPlaybackActions else { return message.items }
-        let outputs = renderablePlaybackActions.filter(\.isOutputAction)
+    private func itemsForDisplay(outputs: [DJConnectAskDJPlaybackAction]) -> [DJConnectAskDJHistoryItem] {
+        guard canRenderPlaybackActions, !message.items.isEmpty, !outputs.isEmpty else { return message.items }
         let ids = Set(outputs.compactMap(\.outputDeviceID).map { $0.lowercased() })
         let names = Set(outputs.flatMap { [$0.deviceName, Optional($0.title)] }
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
@@ -12973,23 +12966,18 @@ struct AskDJMessageBubble: View {
         }
     }
 
-    private var standalonePlaybackActions: [DJConnectAskDJPlaybackAction] {
+    private func standaloneActions(for displayItems: [DJConnectAskDJHistoryItem]) -> [DJConnectAskDJPlaybackAction] {
+        guard !displayItems.isEmpty, !renderablePlaybackActions.isEmpty else { return renderablePlaybackActions }
         let inlineIDs = Set(displayItems.compactMap { message.playbackAction(forHistoryItem: $0)?.id })
         return renderablePlaybackActions.filter { !inlineIDs.contains($0.id) }
     }
 
-    private var shouldRenderOutputActionsAsList: Bool {
-        !isUser
-            && !outputPlaybackActions.isEmpty
-            && outputPlaybackActions.count == message.playbackActions.count
-    }
-
-    private var displayText: String {
+    private func textForDisplay(outputs: [DJConnectAskDJPlaybackAction]) -> String {
         let catalogueText = message.catalogueTextForDisplay
-        guard shouldRenderOutputActionsAsList else {
+        guard !isUser, !outputs.isEmpty, outputs.count == message.playbackActions.count else {
             return catalogueText
         }
-        let outputTitles = Set(outputPlaybackActions.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let outputTitles = Set(outputs.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         let lines = catalogueText.components(separatedBy: .newlines).filter { line in
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.hasPrefix("-") || trimmed.hasPrefix("•") else {
@@ -13032,6 +13020,12 @@ struct AskDJMessageBubble: View {
     }
 
     var body: some View {
+        let outputs = isUser ? [] : renderablePlaybackActions.filter(\.isOutputAction)
+        let displayItems = itemsForDisplay(outputs: outputs)
+        let usesFullWidthItems = !isUser && !displayItems.isEmpty
+        let displayText = textForDisplay(outputs: outputs)
+        let standalonePlaybackActions = canRenderPlaybackActions ? standaloneActions(for: displayItems) : []
+
         HStack(alignment: .bottom, spacing: 8) {
             if isUser {
                 Spacer(minLength: 42)
@@ -13051,17 +13045,17 @@ struct AskDJMessageBubble: View {
                                     Image(systemName: "mic.fill")
                                         .font(.caption.weight(.bold))
                                         .foregroundStyle(.white.opacity(0.88))
-                                    renderedMessageText
+                                    renderedMessageText(displayText, usesFullWidthItems: usesFullWidthItems)
                                 }
                             } else if shouldShowGeneratedTextIcon {
                                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                                     Image(systemName: "sparkles")
                                         .font(.caption.weight(.bold))
                                         .foregroundStyle(djConnectIconGradient)
-                                    renderedMessageText
+                                    renderedMessageText(displayText, usesFullWidthItems: usesFullWidthItems)
                                 }
                             } else {
-                                renderedMessageText
+                                renderedMessageText(displayText, usesFullWidthItems: usesFullWidthItems)
                             }
                         }
                         if !isUser, let capturedReplyArtwork { capturedReplyArtwork() }
