@@ -132,7 +132,21 @@ private func forecastDecode(_ object: Any) throws -> DJConnectSessionForecast {
     #expect(image.admittedPath(sessionID: "another-session", at: issued) == nil)
     #expect(image.admittedPath(sessionID: original.session_id, at: Date.distantFuture) == nil)
     let source = try #require((object["imagery"] as? [[String: Any]])?.first)
-    for replacement in ["https://untrusted.invalid/art.jpg", "//untrusted.invalid/art.jpg", image.url + "?token=other", image.url + "/../other"] {
+    let prefix = "/api/djconnect/v1/session/forecast/art/" + original.session_id + "/"
+    let minimum = String(repeating: "Az09", count: 5)
+    let maximum = String(repeating: "-_", count: 64)
+    for token in [minimum, maximum] {
+        var valid = source
+        valid["url"] = prefix + token
+        object["imagery"] = [valid]
+        let decoded = try forecastDecode(object)
+        #expect(decoded.imagery.first?.admittedPath(sessionID: original.session_id, at: issued) == prefix + token)
+    }
+    for replacement in [
+        prefix + String(minimum.dropLast()), prefix + maximum + "a", prefix + minimum + "é",
+        prefix + minimum + ".", prefix + minimum + "%2F",
+        "https://untrusted.invalid/art.jpg", "//untrusted.invalid/art.jpg", image.url + "?token=other", image.url + "/../other"
+    ] {
         var bad = source; bad["url"] = replacement
         object["imagery"] = [bad]
         let decoded = try forecastDecode(object)

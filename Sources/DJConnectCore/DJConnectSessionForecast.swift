@@ -50,11 +50,13 @@ public struct DJConnectSessionForecast: Codable, Equatable, Sendable {
         public let expires_at: String
         public let url: String
         public let cache_policy: String
+        private static let base62 = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".utf8)
+        private static let tokenBytes = base62.union("-_".utf8)
+
         public func admittedPath(sessionID: String, at date: Date) -> String? {
             let identity = subject.id.split(separator: ":", omittingEmptySubsequences: false)
-            let base62 = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".utf8)
             guard identity.count == 3, identity[0] == "spotify", identity[1] == "artist",
-                  identity[2].utf8.count == 22, identity[2].utf8.allSatisfy({ base62.contains($0) }),
+                  identity[2].utf8.count == 22, identity[2].utf8.allSatisfy(Self.base62.contains),
                   role == "current", subject.type == "artist", !subject.name.isEmpty, subject.name.count <= 300,
                   usage_basis == "spotify_display_current_only",
                   attribution.provider == "Spotify", attribution.mark == "spotify", attribution.url == source_url,
@@ -64,10 +66,8 @@ public struct DJConnectSessionForecast: Codable, Equatable, Sendable {
                   parts.query == nil, parts.fragment == nil, parts.percentEncodedPath == url else { return nil }
             let prefix = "/api/djconnect/v1/session/forecast/art/" + sessionID + "/"
             guard url.hasPrefix(prefix) else { return nil }
-            let token = String(url.dropFirst(prefix.count))
-            guard (20...128).contains(token.count), token.unicodeScalars.allSatisfy({
-                CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_")).contains($0) && $0.isASCII
-            }) else { return nil }
+            let token = url.dropFirst(prefix.count).utf8
+            guard (20...128).contains(token.count), token.allSatisfy(Self.tokenBytes.contains) else { return nil }
             return url
         }
     }
