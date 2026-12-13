@@ -8871,8 +8871,8 @@ public final class DJConnectAppModel: ObservableObject {
 
     private func applyingPlaybackMetadata(_ output: DJConnectOutputDevice) -> DJConnectOutputDevice {
         var result = output
-        if output.matchesPlaybackDevice(id: playback?.device?.id, name: playback?.device?.name),
-           playback?.device?.supportsVolume == false {
+        if let device = playback?.device, device.supportsVolume == false,
+           output.matchesPlaybackDevice(id: device.id, name: device.name) {
             result.supportsVolume = false
             result.volumePercent = nil
         }
