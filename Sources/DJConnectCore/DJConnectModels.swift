@@ -8021,7 +8021,7 @@ public struct DJConnectAskDJPlaybackAction: Codable, Equatable, Identifiable, Se
     private static func observedTimestamp(_ container: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) -> String? {
         if let text = try? container.decode(String.self, forKey: key) { return text }
         guard let seconds = try? container.decode(Double.self, forKey: key), seconds.isFinite, seconds >= 0 else { return nil }
-        return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: seconds))
+        return ModelTimestampFormatters.shared.string(from: Date(timeIntervalSince1970: seconds))
     }
 
     public var fullActionCommandValue: DJConnectCommandValue {
@@ -8754,7 +8754,7 @@ public struct DJConnectOutputDevice: Codable, Equatable, Identifiable, Sendable 
     private static func observedTimestamp(_ container: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) -> String? {
         if let text = try? container.decode(String.self, forKey: key) { return text }
         guard let seconds = try? container.decode(Double.self, forKey: key), seconds.isFinite, seconds >= 0 else { return nil }
-        return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: seconds))
+        return ModelTimestampFormatters.shared.string(from: Date(timeIntervalSince1970: seconds))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -9847,6 +9847,29 @@ public struct DJConnectWatchMomentOpenIntent: Codable, Equatable, Sendable {
 }
 
 
+// Keep mutable Foundation formatters behind the lock. Each decode still
+// uses the caller's Date strategy first and evaluates the current input.
+private final class ModelTimestampFormatters: @unchecked Sendable {
+    static let shared = ModelTimestampFormatters()
+    private let lock = NSLock()
+    private let fractional = ISO8601DateFormatter()
+    private let whole = ISO8601DateFormatter()
+
+    private init() {
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    }
+
+    func date(from value: String) -> Date? {
+        lock.withLock {
+            fractional.date(from: value) ?? whole.date(from: value)
+        }
+    }
+
+    func string(from date: Date) -> String {
+        lock.withLock { whole.string(from: date) }
+    }
+}
+
 private extension KeyedDecodingContainer {
     func decodeFlexibleDate(forKey key: Key) -> Date? {
         if let date = try? decode(Date.self, forKey: key) {
@@ -9855,12 +9878,6 @@ private extension KeyedDecodingContainer {
         guard let value = try? decode(String.self, forKey: key) else {
             return nil
         }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = iso.date(from: value) {
-            return date
-        }
-        iso.formatOptions = [.withInternetDateTime]
-        return iso.date(from: value)
+        return ModelTimestampFormatters.shared.date(from: value)
     }
 }

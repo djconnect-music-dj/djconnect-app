@@ -11346,3 +11346,27 @@ private final class ForYouOriginalSelectionReplies: @unchecked Sendable {
     let withdrawn = DJConnectSessionHistoryModel.replaceArtwork(in: &rows, ref: entry.reference, media: nil)
     #expect(withdrawn && rows == original)
 }
+
+@Test(.isolatedClientResources) func concurrentModelTimestampsPreserveOffsetsAndDecoderStrategy() async throws {
+    let history = Data(#"{"server_time":"1970-01-01T01:00:01.250+01:00","history_trimmed_before":"1970-01-01T00:00:00Z"}"#.utf8)
+    let numeric = Data(#"{"server_time":42,"history_trimmed_before":"invalid"}"#.utf8)
+    let output = Data(#"{"name":"Speaker","first_seen_at":0.25,"last_seen_at":-1}"#.utf8)
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for _ in 0..<32 {
+            group.addTask {
+                let decoder = JSONDecoder()
+                let response = try decoder.decode(DJConnectAskDJHistoryResponse.self, from: history)
+                #expect(response.serverTime == Date(timeIntervalSince1970: 1.25))
+                #expect(response.historyTrimmedBefore == Date(timeIntervalSince1970: 0))
+                let device = try decoder.decode(DJConnectOutputDevice.self, from: output)
+                #expect(device.firstSeenAt == "1970-01-01T00:00:00Z")
+                #expect(device.lastSeenAt == nil)
+                decoder.dateDecodingStrategy = .secondsSince1970
+                let custom = try decoder.decode(DJConnectAskDJHistoryResponse.self, from: numeric)
+                #expect(custom.serverTime == Date(timeIntervalSince1970: 42))
+                #expect(custom.historyTrimmedBefore == nil)
+            }
+        }
+        try await group.waitForAll()
+    }
+}
