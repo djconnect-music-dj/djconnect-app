@@ -105,7 +105,7 @@ generation/expiry still gate every delivery. No new start capability exists.
 
 The manual workflow `.github/workflows/apple-project-release-controller.yml`
 accepts the protected application commit and unsigned package run and attempt.
-Its single job uses the existing internal Mac mini runner. It checks the
+Its single job uses the dedicated Mac mini signing runner in the workflow-restricted DJConnect Apple Project Signing group. It checks the
 protected controller ref, the exact approved controller commit and the digest
 of the installed archive before opening release custody.
 

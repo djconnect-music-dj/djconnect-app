@@ -26,7 +26,9 @@ jobs:
       github.repository_id == '1264041589' &&
       github.ref == 'refs/heads/project-release-controller' && github.ref_protected
     environment: apple-project-release-signing
-    runs-on: [self-hosted, macOS, ARM64, internal-release, macmini-build]
+    runs-on:
+      group: DJConnect Apple Project Signing
+      labels: djconnect-project-signing
     timeout-minutes: 20
     steps:
       - name: Verify installed controller and sign exact promoted package
@@ -49,7 +51,7 @@ jobs:
           if (not re.fullmatch("[0-9a-f]{64}", expected)
               or not re.fullmatch("[0-9a-f]{40}", os.environ.get("APPROVED_CONTROLLER_SHA", ""))
               or os.environ["APPROVED_CONTROLLER_SHA"] != os.environ["GITHUB_SHA"]
-              or os.environ.get("SIGNER_RUNNER") != "djconnect-apple-macos-macmini"
+              or os.environ.get("SIGNER_RUNNER") != "djconnect-apple-project-signer-macmini"
               or os.geteuid() == 0):
               sys.exit("Controller approval unavailable")
           for item in (*path.parents, path):
