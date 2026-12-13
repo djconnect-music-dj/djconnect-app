@@ -14,12 +14,10 @@ extension DJConnectAppModel {
             return ([session.broadcast.nativeCurrentMoment(at: Date(), spotifyAttributionAvailable: spotifyAttributionLogo != nil)].compactMap { $0 }
                 + session.broadcast.nativeFlowMoments(at: Date())).contains { $0.id == id && $0.liveImpression == value && $0.isLiveImpressionV1 }
         case .entry(let id):
-            let matches: (DJConnectHistoryEntry) -> Bool = {
-                $0.id == id && $0.sessionID == sessionID && $0.isContractValid && $0.isRetained() &&
+            return sessionHistory.containsArtworkEntry(.init(sessionID: sessionID, entryID: id)) {
+                $0.isContractValid && $0.isRetained() &&
                     $0.archiveBasis == "public_live_impression_v1" && $0.liveImpression == value
             }
-            return sessionHistory.timelines[sessionID]?.entries.contains(where: matches) == true ||
-                sessionHistory.containsHistoricalArtworkEntry(.init(sessionID: sessionID, entryID: id), matching: matches)
         }
     }
 

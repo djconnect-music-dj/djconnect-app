@@ -644,21 +644,29 @@ public struct DJConnectAskDJMessage: Identifiable, Codable, Equatable, Sendable 
 
     /// Match original result identities first. A URI alone never creates an action.
     func playbackAction(forHistoryItem item: DJConnectAskDJHistoryItem) -> DJConnectAskDJPlaybackAction? {
-        guard let kind = item.kind?.lowercased(), ["track", "album", "artist", "playlist"].contains(kind) else { return nil }
-        let candidates = renderablePlaybackActions.filter {
-            $0.kind?.lowercased() == kind && $0.hasConsistentResultIdentity
+        let actions = renderablePlaybackActions
+        guard !actions.isEmpty, let kind = item.kind?.lowercased(),
+              ["track", "album", "artist", "playlist"].contains(kind) else { return nil }
+
+        // Only inspect nested result identities for candidates matching this row.
+        func uniqueMatch(where matches: (DJConnectAskDJPlaybackAction) -> Bool) -> DJConnectAskDJPlaybackAction? {
+            var match: DJConnectAskDJPlaybackAction?
+            for action in actions where matches(action) {
+                guard action.kind?.lowercased() == kind, action.hasConsistentResultIdentity else { continue }
+                guard match == nil else { return nil }
+                match = action
+            }
+            return match
         }
-        let matches: [DJConnectAskDJPlaybackAction]
+
         if item.resultSetID != nil || item.actionID != nil {
             guard let set = item.resultSetID, !set.isEmpty, let id = item.actionID, !id.isEmpty else { return nil }
-            matches = candidates.filter {
-                $0.resultSetID == set && $0.actionID == id && (item.uri == nil || $0.uri == item.uri)
+            return uniqueMatch {
+                $0.actionID == id && $0.resultSetID == set && (item.uri == nil || $0.uri == item.uri)
             }
-        } else {
-            guard let uri = item.uri, !uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            matches = candidates.filter { $0.uri == uri }
         }
-        return matches.count == 1 ? matches.first : nil
+        guard let uri = item.uri, !uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return uniqueMatch { $0.uri == uri }
     }
 
     /// Remove only producer list lines also represented by structured music
@@ -900,10 +908,13 @@ struct DJConnectLocalAudioRoute: Equatable, Sendable {
     var localDeviceTypes: Set<String> = ["phone", "smartphone", "tablet"]
 
     var bluetoothName: String? {
-        let names = bluetoothPortNames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard !hasOtherOutputs, !names.isEmpty, names.allSatisfy({ !$0.isEmpty }),
-              Set(names).count == 1 else { return nil }
-        return names.first
+        guard !hasOtherOutputs,
+              let name = bluetoothPortNames.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        guard bluetoothPortNames.dropFirst().allSatisfy({
+            $0.trimmingCharacters(in: .whitespacesAndNewlines) == name
+        }) else { return nil }
+        return name
     }
 }
 
@@ -3700,11 +3711,12 @@ public final class DJConnectAppModel: ObservableObject {
               let device = playback?.device, device.active != false, device.cached != true,
               let id = device.id, let name = device.name else { return false }
         let type = device.type ?? availableOutputs.first { $0.id == id }?.type
-        let candidates = Set(availableOutputs.filter {
-            $0.cached != true && localAudioRoute.localDeviceTypes.contains($0.type?.lowercased() ?? "") &&
+        let hasCompetingDevice = availableOutputs.contains {
+            $0.cached != true && $0.id != id &&
+            localAudioRoute.localDeviceTypes.contains($0.type?.lowercased() ?? "") &&
             $0.name.localizedCaseInsensitiveCompare(localAudioRoute.localDeviceName) == .orderedSame
-        }.map(\.id))
-        guard candidates.isEmpty || candidates == [id] else { return false }
+        }
+        guard !hasCompetingDevice else { return false }
         let localOutput = DJConnectOutputDevice(id: id, name: name, type: type, active: true)
         return localOutput.usesLocalBluetoothRoute(localDeviceName: localAudioRoute.localDeviceName,
             playbackDeviceID: id, hasBluetoothRoute: true, localDeviceTypes: localAudioRoute.localDeviceTypes)
@@ -3725,7 +3737,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     func outputDisplayName(_ output: DJConnectOutputDevice) -> String {
-        if outputUsesLocalBluetooth(output), let name = currentPlaybackBluetoothDeviceName { return name }
+        if outputUsesLocalBluetooth(output), let name = localAudioRoute.bluetoothName { return name }
         return output.displayName(language: language)
     }
 
@@ -8811,7 +8823,7 @@ public final class DJConnectAppModel: ObservableObject {
         let shouldApplyPlaylists = command == nil || command == "playlists"
         if shouldApplyQueue, let responseQueue = response.queue {
             let normalizedQueue = normalizedQueueItems(responseQueue)
-            if command == "queue" {
+            if command == "queue", shouldLog(.info) {
                 let distinctTracks = Set(responseQueue.map(queueItemSignature)).count
                 log(.info, "Queue snapshot decoded_count=\(responseQueue.count) normalized_count=\(normalizedQueue.count) distinct_tracks=\(distinctTracks) distinct_row_ids=\(Set(normalizedQueue.map(\.id)).count)")
             }
@@ -8845,9 +8857,10 @@ public final class DJConnectAppModel: ObservableObject {
     private func uniqueDisplayOutputDevices(_ devices: [DJConnectOutputDevice]) -> [DJConnectOutputDevice] {
         // Stable identities are unique SwiftUI row identities as well as command
         // targets. Prefer the live observation over an old cached duplicate.
+        lazy var placeholder = noOutputName()
         var uniqueDevices: [DJConnectOutputDevice] = []
         for output in devices where !output.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            output.id != Self.syntheticNoOutputID && output.name != noOutputName() &&
+            output.id != Self.syntheticNoOutputID && output.name != placeholder &&
             !Self.legacyNoOutputNames.contains(output.name) {
             if let index = uniqueDevices.firstIndex(where: { $0.id == output.id }) {
                 if uniqueDevices[index].cached == true && output.cached != true { uniqueDevices[index] = output }
@@ -8858,8 +8871,8 @@ public final class DJConnectAppModel: ObservableObject {
 
     private func applyingPlaybackMetadata(_ output: DJConnectOutputDevice) -> DJConnectOutputDevice {
         var result = output
-        if output.matchesPlaybackDevice(id: playback?.device?.id, name: playback?.device?.name),
-           playback?.device?.supportsVolume == false {
+        if let device = playback?.device, device.supportsVolume == false,
+           output.matchesPlaybackDevice(id: device.id, name: device.name) {
             result.supportsVolume = false
             result.volumePercent = nil
         }
@@ -8882,8 +8895,16 @@ public final class DJConnectAppModel: ObservableObject {
         guard let device = playback?.device,
               device.id?.isEmpty == false || device.name?.isEmpty == false else { return devices }
         // An ambiguous legacy display name cannot identify one physical device.
-        if device.id?.isEmpty != false,
-           devices.filter({ $0.matchesPlaybackDevice(id: nil, name: device.name) }).count > 1 { return devices }
+        if device.id?.isEmpty != false {
+            var match: Int?
+            for index in devices.indices where devices[index].matchesPlaybackDevice(id: nil, name: device.name) {
+                guard match == nil else { return devices }
+                match = index
+            }
+            var rows = devices
+            for index in rows.indices { rows[index].active = index == match }
+            return rows
+        }
         return devices.map { output in
             var result = output
             result.active = output.matchesPlaybackDevice(id: device.id, name: device.name)
@@ -8915,22 +8936,24 @@ public final class DJConnectAppModel: ObservableObject {
     private func normalizedQueueItems(_ items: [DJConnectQueueItem]) -> [DJConnectQueueItem] {
         // Identity must be unique even when the same URI carries different
         // metadata, and generated suffixes must not collide with real IDs.
-        let reserved = Set(items.map(\.id))
-        var used = Set<String>()
+        guard items.count > 1 else { return items }
+        let reserved = Set(items.lazy.map(\.id))
+        guard reserved.count != items.count else { return items }
+
+        var used = Set<String>(minimumCapacity: items.count)
         var nextSuffix: [String: Int] = [:]
         return items.map { original in
-            var item = original
-            if used.contains(item.id) {
-                var suffix = nextSuffix[original.id, default: 2]
-                var candidate = "\(original.id)#\(suffix)"
-                while reserved.contains(candidate) || used.contains(candidate) {
-                    suffix += 1
-                    candidate = "\(original.id)#\(suffix)"
-                }
-                item.id = candidate
-                nextSuffix[original.id] = suffix + 1
+            if used.insert(original.id).inserted { return original }
+            var suffix = nextSuffix[original.id, default: 2]
+            var candidate = "\(original.id)#\(suffix)"
+            while reserved.contains(candidate) || used.contains(candidate) {
+                suffix += 1
+                candidate = "\(original.id)#\(suffix)"
             }
-            used.insert(item.id)
+            used.insert(candidate)
+            nextSuffix[original.id] = suffix + 1
+            var item = original
+            item.id = candidate
             return item
         }
     }
@@ -17307,11 +17330,14 @@ public final class DJConnectAppModel: ObservableObject {
     /// Current-only replies have no durable timeline entry. Render the directly
     /// accepted turn in its request surface without manufacturing history IDs.
     func currentSessionConversationMessages(sessionID: String, at date: Date = Date()) -> [DJConnectAskDJMessage] {
-        let live = liveConversationPresentations.values.filter {
-            $0.isPrivateEphemeral && $0.sessionID == sessionID && $0.epoch == sessionHistory.responseEpoch
-                && ($0.deadline.map { $0 > date } ?? true)
+        var ids = Set<UUID>()
+        for live in liveConversationPresentations.values {
+            guard live.isPrivateEphemeral, live.sessionID == sessionID, live.epoch == sessionHistory.responseEpoch,
+                  live.deadline.map({ $0 > date }) ?? true else { continue }
+            ids.insert(live.message.id)
+            if let questionID = live.questionID { ids.insert(questionID) }
         }
-        let ids = Set(live.flatMap { [$0.message.id] + [$0.questionID].compactMap { $0 } })
+        guard !ids.isEmpty else { return [] }
         return askDJMessages.filter { ids.contains($0.id) }
     }
 
@@ -21207,11 +21233,25 @@ public final class DJConnectAppModel: ObservableObject {
         log(.info, "For you observation state=\(safeState) remaining=\(seconds) outputs=\(max(0, min(32, outputs))) replacement=\(replacement)")
     }
 
-    private func log(_ level: DJConnectAppLogLevel, _ message: String) {
+    private func shouldLog(_ level: DJConnectAppLogLevel) -> Bool {
         let configuredLevel = DJConnectAppLogLevel.parse(logLevel)
-        guard configuredLevel != .off, level != .off, level.priority >= configuredLevel.priority else {
-            return
-        }
+        return configuredLevel != .off && level != .off && level.priority >= configuredLevel.priority
+    }
+
+    // Keep only the current formatting environment, never a timestamp or log line.
+    private var diagnosticClock: (key: (Locale, Calendar, TimeZone), formatter: DateFormatter)?
+
+    private func diagnosticTimeFormatter() -> DateFormatter {
+        let key = (Locale.current, Calendar.current, NSTimeZone.default)
+        if let diagnosticClock, diagnosticClock.key == key { return diagnosticClock.formatter }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        diagnosticClock = (key, formatter)
+        return formatter
+    }
+
+    private func log(_ level: DJConnectAppLogLevel, _ message: String) {
+        guard shouldLog(level) else { return }
         let message = DJConnectLogRedactor.redactText(message)
 
         switch level {
@@ -21227,8 +21267,7 @@ public final class DJConnectAppModel: ObservableObject {
             logger.error("\(message, privacy: .public)")
         }
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
+        let formatter = diagnosticTimeFormatter()
         let line = "[\(formatter.string(from: Date()))] \(Self.logAbbreviation(for: level)) \(message)"
         diagnosticLogLines.insert(DJConnectDiagnosticLogLine(text: line), at: 0)
         if diagnosticLogLines.count > maxDiagnosticLogLines {

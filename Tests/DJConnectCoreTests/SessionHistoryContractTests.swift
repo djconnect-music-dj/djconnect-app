@@ -2078,6 +2078,31 @@ private func stopPairedRedirectFixture(_ process: Process) async {
     await stopPairedRedirectFixture(process)
 }
 
+@Test(.isolatedClientResources) @MainActor func savedSessionTitlesFollowLanguageAndSessionChanges() throws {
+    let name = "session-title-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let model = DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(), startBackgroundTasks: false)
+    model.startDemoMode()
+    defer { model.stopDemoMode() }
+    let history = model.sessionHistory
+    #expect(history.sessions.count >= 2)
+    for language in ["nl", "en", "de", "fr", "es", "nl"] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: language)
+        formatter.timeZone = .current
+        formatter.setLocalizedDateFormatFromTemplate("d MMM")
+        let title = DJConnectLocalization.localized(key: "ui.session.history.detail.title", language: language)
+        for session in history.sessions {
+            let start = try #require(DJConnectHistoryEntry.date(session.startedAt))
+            let expected = String(format: title, formatter.string(from: start))
+            #expect(savedSessionNavigationTitle(session.id, history: history, language: language) == expected)
+        }
+        let fallback = DJConnectLocalization.localized(key: "ui.session.history.detail.label", language: language)
+        #expect(savedSessionNavigationTitle("missing", history: history, language: language) == fallback)
+    }
+}
+
 @Test(.isolatedClientResources) func sessionArchiveSummarySwitchesLocaleAndZoneWithoutReusingLabels() throws {
     let source = #"{"session_id":"dst","lifecycle_status":"INTERRUPTED","created_at":"2026-03-29T00:55:00Z","started_at":"2026-03-29T00:55:00Z","ended_at":"","interrupted_at":"2026-03-29T01:20:00Z","revision":"r1","read_only":true,"history_coverage":"retained"}"#
     let session = try JSONDecoder().decode(DJConnectSavedSession.self, from: Data(source.utf8))
@@ -4934,6 +4959,11 @@ private final class HistoryArtworkDenialSwitch: @unchecked Sendable {
     #expect(ready.sessionMedia?.artwork.state == .ready)
     let readyMedia = try #require(ready.sessionMedia)
     #expect(model.sessionArtworkIsCurrent(readyMedia, target: .entry(original.entryID), audience: .history))
+    let otherSession = DJConnectSessionEntryReference(sessionID: "different-session", entryID: original.entryID)
+    let otherEntry = DJConnectSessionEntryReference(sessionID: original.sessionID, entryID: "different-entry")
+    #expect(!model.sessionHistory.containsArtworkEntry(otherSession, matching: { _ in true }))
+    #expect(!model.sessionHistory.containsArtworkEntry(otherEntry, matching: { _ in true }))
+    #expect(!model.sessionHistory.containsArtworkEntry(original.reference, matching: { _ in false }))
     #expect(!model.sessionArtworkIsCurrent(readyMedia, target: .entry("different-entry"), audience: .history))
     #expect(ready.text == original.text && ready.order == original.order && ready.id == original.id)
     denial.deny()
@@ -6246,6 +6276,36 @@ func missingOptionalSpeechRouteKeepsReachableOriginAndNeverReplays(_ mode: DJCon
     #expect(DJConnectOutputDevice(name: "iPhone").matchesPlaybackDevice(id: nil, name: "iPhone"))
 }
 
+
+@Test func playbackIdentityPrefersStableIDsAndKeepsLegacyNameFallback() {
+    let output = DJConnectOutputDevice(id: " device-1 ", name: " Kitchen ")
+    #expect(output.matchesPlaybackDevice(id: "DEVICE-1", name: nil))
+    #expect(!output.matchesPlaybackDevice(id: "device-2", name: "Kitchen"))
+    #expect(!output.matchesPlaybackDevice(id: "device-2", name: nil))
+    #expect(output.matchesPlaybackDevice(id: "", name: "Kitchen"))
+    #expect(!output.matchesPlaybackDevice(id: nil, name: ""))
+    let legacy = DJConnectOutputDevice(name: " Kitchen ")
+    #expect(legacy.matchesPlaybackDevice(id: "device-2", name: "kitchen"))
+}
+
+@Test(.isolatedClientResources) @MainActor func nameOnlyPlaybackRequiresOneUnambiguousOutput() {
+    let wire = HistoryWireFixture { _ in (200, Data(#"{"success":true}"#.utf8), 0) }
+    defer { wire.close() }
+    let (model, defaults, name) = wire.model()
+    defer { defaults.removePersistentDomain(forName: name) }
+    let rows: [DJConnectOutputDevice] = [
+        .init(id: "first", name: "Office", active: true),
+        .init(id: "second", name: "OFFICE", active: false),
+        .init(id: "third", name: "Kitchen", active: false)
+    ]
+    model.apply(commandResponse: .init(success: true, devices: rows))
+    model.apply(playback: .init(device: .init(name: "Office")))
+    #expect(model.availableOutputs.map(\.active) == [true, false, false])
+    model.apply(playback: .init(device: .init(name: "Kitchen")))
+    #expect(model.availableOutputs.map(\.active) == [false, false, true])
+    model.apply(playback: .init(device: .init(name: "Missing")))
+    #expect(model.availableOutputs.map(\.active) == [false, false, false])
+}
 
 @Test(.isolatedClientResources) @MainActor func externalPlaybackChangeUpdatesOutputRowsAndSameSnapshotWinsOverOldFlags() async throws {
     let wire = HistoryWireFixture { _ in (200, Data(#"{"success":true}"#.utf8), 0) }; defer { wire.close() }
@@ -9326,6 +9386,15 @@ func goldenAlbumHeaderAndTrackActionsStayDistinct(_ scenario: String) throws {
     item.actionID = "action-a"; item.resultSetID = "other"; #expect(message.playbackAction(forHistoryItem: item) == nil)
     item.resultSetID = "set-a"; item.uri = "spotify:album:BBBBBBBBBBBBBBBBBBBBBB"; #expect(message.playbackAction(forHistoryItem: item) == nil)
     item.uri = action.uri; message.playbackActions = [action, action]; #expect(message.playbackAction(forHistoryItem: item) == nil)
+    var inconsistent = action
+    inconsistent.value = .object(["result_set_id": .string("other"), "action_id": .string("action-a")])
+    message.playbackActions = [inconsistent, action]
+    #expect(message.playbackAction(forHistoryItem: item) == action)
+    item.resultSetID = nil
+    item.actionID = nil
+    #expect(message.playbackAction(forHistoryItem: item) == action)
+    message.playbackActions.append(action)
+    #expect(message.playbackAction(forHistoryItem: item) == nil)
 }
 
 @Test(.isolatedClientResources) func visualHelpUsesFreshServerCatalogueForEveryOpening() async throws {
@@ -10340,6 +10409,13 @@ func sessionHistoryOwnerWithdrawalDuringPreflightCannotSendAfterGateRelease(_ ac
     #expect(await history.refreshConversation())
     let retained = try #require(model.askDJMessages.first { $0.serverID == "ask-one" })
     _ = try #require(history.contextEntry(for: retained))
+    var ineligible = retained
+    ineligible.role = .user
+    #expect(history.contextEntry(for: ineligible) == nil)
+    ineligible = retained
+    ineligible.messageKind = .system
+    #expect(history.contextEntry(for: ineligible) == nil)
+    #expect(history.contextEntry(for: retained) != nil)
     #expect(retained.id == message.id)
     #expect(history.contentDeletionTarget(for: retained) == original)
     history.suspend()
@@ -11345,4 +11421,28 @@ private final class ForYouOriginalSelectionReplies: @unchecked Sendable {
     #expect(renewal && rows.map(\.sessionMedia) == [renewed, first, renewed])
     let withdrawn = DJConnectSessionHistoryModel.replaceArtwork(in: &rows, ref: entry.reference, media: nil)
     #expect(withdrawn && rows == original)
+}
+
+@Test(.isolatedClientResources) func concurrentModelTimestampsPreserveOffsetsAndDecoderStrategy() async throws {
+    let history = Data(#"{"server_time":"1970-01-01T01:00:01.250+01:00","history_trimmed_before":"1970-01-01T00:00:00Z"}"#.utf8)
+    let numeric = Data(#"{"server_time":42,"history_trimmed_before":"invalid"}"#.utf8)
+    let output = Data(#"{"name":"Speaker","first_seen_at":0.25,"last_seen_at":-1}"#.utf8)
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for _ in 0..<32 {
+            group.addTask {
+                let decoder = JSONDecoder()
+                let response = try decoder.decode(DJConnectAskDJHistoryResponse.self, from: history)
+                #expect(response.serverTime == Date(timeIntervalSince1970: 1.25))
+                #expect(response.historyTrimmedBefore == Date(timeIntervalSince1970: 0))
+                let device = try decoder.decode(DJConnectOutputDevice.self, from: output)
+                #expect(device.firstSeenAt == "1970-01-01T00:00:00Z")
+                #expect(device.lastSeenAt == nil)
+                decoder.dateDecodingStrategy = .secondsSince1970
+                let custom = try decoder.decode(DJConnectAskDJHistoryResponse.self, from: numeric)
+                #expect(custom.serverTime == Date(timeIntervalSince1970: 42))
+                #expect(custom.historyTrimmedBefore == nil)
+            }
+        }
+        try await group.waitForAll()
+    }
 }

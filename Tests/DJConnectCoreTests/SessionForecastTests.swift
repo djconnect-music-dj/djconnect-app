@@ -132,7 +132,21 @@ private func forecastDecode(_ object: Any) throws -> DJConnectSessionForecast {
     #expect(image.admittedPath(sessionID: "another-session", at: issued) == nil)
     #expect(image.admittedPath(sessionID: original.session_id, at: Date.distantFuture) == nil)
     let source = try #require((object["imagery"] as? [[String: Any]])?.first)
-    for replacement in ["https://untrusted.invalid/art.jpg", "//untrusted.invalid/art.jpg", image.url + "?token=other", image.url + "/../other"] {
+    let prefix = "/api/djconnect/v1/session/forecast/art/" + original.session_id + "/"
+    let minimum = String(repeating: "Az09", count: 5)
+    let maximum = String(repeating: "-_", count: 64)
+    for token in [minimum, maximum] {
+        var valid = source
+        valid["url"] = prefix + token
+        object["imagery"] = [valid]
+        let decoded = try forecastDecode(object)
+        #expect(decoded.imagery.first?.admittedPath(sessionID: original.session_id, at: issued) == prefix + token)
+    }
+    for replacement in [
+        prefix + String(minimum.dropLast()), prefix + maximum + "a", prefix + minimum + "é",
+        prefix + minimum + ".", prefix + minimum + "%2F",
+        "https://untrusted.invalid/art.jpg", "//untrusted.invalid/art.jpg", image.url + "?token=other", image.url + "/../other"
+    ] {
         var bad = source; bad["url"] = replacement
         object["imagery"] = [bad]
         let decoded = try forecastDecode(object)
@@ -305,6 +319,21 @@ func horizonPreviewProducerCases() throws -> [HorizonPreviewProducerFixture.Case
     #expect(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == "f6514e4c6ed24c3b5bf434f18918ad4081e88644bb4dfe846657abe61815dc77")
     return try JSONDecoder().decode(HorizonPreviewProducerFixture.self, from: data).cases
 }
+@Test(.isolatedClientResources) func upNextPreviewRequiresExactLowercaseTrackDigest() throws {
+    let preview = try #require(horizonPreviewProducerCases().first?.owner_payload.horizon_moment)
+    let data = try JSONEncoder().encode(preview)
+    var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var track = try #require(object["track"] as? [String: Any])
+    let id = preview.track.item_id
+    for invalid in [String(id.dropLast()), id + "0", id.uppercased(), "x" + id.dropFirst()] {
+        track["item_id"] = invalid
+        object["track"] = track
+        let changed = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(DJConnectHorizonMomentPreview.self, from: changed)
+        #expect(!decoded.structurallyValid)
+    }
+}
+
 @Test(.isolatedClientResources) func upNextPreviewKeepsActualProducerTextAndOriginalExpiryAcrossAllLocalesAndPersonas() throws {
     let cases = try horizonPreviewProducerCases()
     #expect(cases.count == 20 && Set(cases.map(\.locale)).count == 5 && Set(cases.map(\.persona)).count == 4)

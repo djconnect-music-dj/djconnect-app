@@ -8021,7 +8021,7 @@ public struct DJConnectAskDJPlaybackAction: Codable, Equatable, Identifiable, Se
     private static func observedTimestamp(_ container: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) -> String? {
         if let text = try? container.decode(String.self, forKey: key) { return text }
         guard let seconds = try? container.decode(Double.self, forKey: key), seconds.isFinite, seconds >= 0 else { return nil }
-        return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: seconds))
+        return ModelTimestampFormatters.shared.string(from: Date(timeIntervalSince1970: seconds))
     }
 
     public var fullActionCommandValue: DJConnectCommandValue {
@@ -8754,7 +8754,7 @@ public struct DJConnectOutputDevice: Codable, Equatable, Identifiable, Sendable 
     private static func observedTimestamp(_ container: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) -> String? {
         if let text = try? container.decode(String.self, forKey: key) { return text }
         guard let seconds = try? container.decode(Double.self, forKey: key), seconds.isFinite, seconds >= 0 else { return nil }
-        return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: seconds))
+        return ModelTimestampFormatters.shared.string(from: Date(timeIntervalSince1970: seconds))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -8790,9 +8790,11 @@ public struct DJConnectOutputDevice: Codable, Equatable, Identifiable, Sendable 
     /// A transport identifier is not a user-facing device name.
     public var hasDisplayName: Bool {
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty, label != "Unknown" else { return false }
+        // Removing separators cannot produce 32 hex digits from fewer than 32 bytes.
+        if label.utf8.count < 32 { return true }
         let hex = label.replacingOccurrences(of: "-", with: "")
-        let opaqueHex = hex.count >= 32 && hex.allSatisfy { $0.isHexDigit }
-        return !label.isEmpty && label != "Unknown" && !opaqueHex
+        return hex.count < 32 || !hex.allSatisfy { $0.isHexDigit }
     }
 
     public func displayName(language: String) -> String {
@@ -8819,18 +8821,20 @@ public struct DJConnectOutputDevice: Codable, Equatable, Identifiable, Sendable 
     }
 
     public func matchesPlaybackDevice(id playbackID: String?, name playbackName: String?) -> Bool {
-        let outputID = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        let outputName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let playbackID, !playbackID.isEmpty, outputID.localizedCaseInsensitiveCompare(playbackID) == .orderedSame {
-            return true
+        let outputID: String?
+        if let playbackID, !playbackID.isEmpty {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.localizedCaseInsensitiveCompare(playbackID) == .orderedSame { return true }
+            outputID = trimmed
+        } else {
+            outputID = nil
         }
+        guard let playbackName, !playbackName.isEmpty else { return false }
+        let outputName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // A same-name cached device cannot replace a different stable identity.
         // Name fallback exists only for legacy outputs whose ID is the name.
-        if let playbackID, !playbackID.isEmpty, !outputID.isEmpty, outputID != outputName { return false }
-        if let playbackName, !playbackName.isEmpty, outputName.localizedCaseInsensitiveCompare(playbackName) == .orderedSame {
-            return true
-        }
-        return false
+        if let outputID, !outputID.isEmpty, outputID != outputName { return false }
+        return outputName.localizedCaseInsensitiveCompare(playbackName) == .orderedSame
     }
 }
 
@@ -9847,6 +9851,29 @@ public struct DJConnectWatchMomentOpenIntent: Codable, Equatable, Sendable {
 }
 
 
+// Keep mutable Foundation formatters behind the lock. Each decode still
+// uses the caller's Date strategy first and evaluates the current input.
+final class ModelTimestampFormatters: @unchecked Sendable {
+    static let shared = ModelTimestampFormatters()
+    private let lock = NSLock()
+    private let fractional = ISO8601DateFormatter()
+    private let whole = ISO8601DateFormatter()
+
+    private init() {
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    }
+
+    func date(from value: String) -> Date? {
+        lock.withLock {
+            fractional.date(from: value) ?? whole.date(from: value)
+        }
+    }
+
+    func string(from date: Date) -> String {
+        lock.withLock { whole.string(from: date) }
+    }
+}
+
 private extension KeyedDecodingContainer {
     func decodeFlexibleDate(forKey key: Key) -> Date? {
         if let date = try? decode(Date.self, forKey: key) {
@@ -9855,12 +9882,6 @@ private extension KeyedDecodingContainer {
         guard let value = try? decode(String.self, forKey: key) else {
             return nil
         }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = iso.date(from: value) {
-            return date
-        }
-        iso.formatOptions = [.withInternetDateTime]
-        return iso.date(from: value)
+        return ModelTimestampFormatters.shared.date(from: value)
     }
 }

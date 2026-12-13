@@ -50,11 +50,13 @@ public struct DJConnectSessionForecast: Codable, Equatable, Sendable {
         public let expires_at: String
         public let url: String
         public let cache_policy: String
+        private static let base62 = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".utf8)
+        private static let tokenBytes = base62.union("-_".utf8)
+
         public func admittedPath(sessionID: String, at date: Date) -> String? {
             let identity = subject.id.split(separator: ":", omittingEmptySubsequences: false)
-            let base62 = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".utf8)
             guard identity.count == 3, identity[0] == "spotify", identity[1] == "artist",
-                  identity[2].utf8.count == 22, identity[2].utf8.allSatisfy({ base62.contains($0) }),
+                  identity[2].utf8.count == 22, identity[2].utf8.allSatisfy(Self.base62.contains),
                   role == "current", subject.type == "artist", !subject.name.isEmpty, subject.name.count <= 300,
                   usage_basis == "spotify_display_current_only",
                   attribution.provider == "Spotify", attribution.mark == "spotify", attribution.url == source_url,
@@ -64,10 +66,8 @@ public struct DJConnectSessionForecast: Codable, Equatable, Sendable {
                   parts.query == nil, parts.fragment == nil, parts.percentEncodedPath == url else { return nil }
             let prefix = "/api/djconnect/v1/session/forecast/art/" + sessionID + "/"
             guard url.hasPrefix(prefix) else { return nil }
-            let token = String(url.dropFirst(prefix.count))
-            guard (20...128).contains(token.count), token.unicodeScalars.allSatisfy({
-                CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_")).contains($0) && $0.isASCII
-            }) else { return nil }
+            let token = url.dropFirst(prefix.count).utf8
+            guard (20...128).contains(token.count), token.allSatisfy(Self.tokenBytes.contains) else { return nil }
             return url
         }
     }
@@ -107,36 +107,36 @@ public struct DJConnectSessionForecast: Codable, Equatable, Sendable {
 
     public static func timestamp(_ value: String?) -> Date? {
         guard let value else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        return ModelTimestampFormatters.shared.date(from: value)
     }
     static func publicLink(_ value: String) -> Bool {
         guard let url = URLComponents(string: value) else { return false }
         return url.scheme == "https" && url.host?.isEmpty == false && url.user == nil && url.password == nil
     }
     public var structurallyValid: Bool {
+        validateStructure(requireVisibleAt: nil)
+    }
+
+    // Evaluate the time window while its endpoints are already parsed.
+    private func validateStructure(requireVisibleAt now: Date?) -> Bool {
         guard contract_version == 1, !session_id.isEmpty, session_id.count <= 200,
               revision >= 0, nominal_window_seconds == 900, (0...900).contains(supported_window_seconds),
               ["ready", "limited", "empty", "expired", "withdrawn"].contains(state),
               summary.count <= 4000, sections.count <= 3, imagery.count <= 8,
               sections.allSatisfy(\.valid), Set(sections.map(\.id)).count == sections.count else { return false }
         if ["empty", "expired", "withdrawn"].contains(state) {
-            return summary.isEmpty && sections.isEmpty && imagery.isEmpty && current_anchor == nil && supported_window_seconds == 0
+            return now == nil && summary.isEmpty && sections.isEmpty && imagery.isEmpty && current_anchor == nil && supported_window_seconds == 0
         }
         guard let issued = Self.timestamp(issued_at), let until = Self.timestamp(valid_until),
               until >= issued, until.timeIntervalSince(issued) <= 120 else { return false }
+        if let now, !(issued <= now && now < until) { return false }
         if let anchor = current_anchor {
             guard !anchor.item_id.isEmpty, Self.publicLink(anchor.source_url) else { return false }
         }
         return true
     }
     public func isVisible(sessionID: String, playbackItemID: String?, playbackSource: String?, at now: Date) -> Bool {
-        guard structurallyValid, session_id == sessionID, ["ready", "limited"].contains(state),
-              let issued = Self.timestamp(issued_at), let until = Self.timestamp(valid_until),
-              issued <= now, now < until else { return false }
+        guard session_id == sessionID, validateStructure(requireVisibleAt: now) else { return false }
         if let anchor = current_anchor {
             return anchor.item_id == playbackItemID && anchor.source_url == playbackSource
         }
@@ -275,9 +275,18 @@ public struct DJConnectHorizonMomentPreview: Codable, Equatable, Sendable {
               track.source_url.range(of: "^https://open\\.spotify\\.com/track/[A-Za-z0-9]{22}$", options: .regularExpression) != nil,
               expiry != nil else { return false }
         let spotifyID = String(track.source_url.suffix(22))
-        let expected = SHA256.hash(data: Data(("spotify:track:" + spotifyID).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        return track.item_id == expected
+        let digest = SHA256.hash(data: Data(("spotify:track:" + spotifyID).utf8))
+        // Match the first 12 digest bytes as lowercase hex without formatting 12 strings.
+        var id = track.item_id.utf8.makeIterator()
+        for byte in digest.prefix(12) {
+            guard id.next() == Self.hexDigits[Int(byte >> 4)],
+                  id.next() == Self.hexDigits[Int(byte & 0x0F)] else { return false }
+        }
+        return id.next() == nil
     }
+
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
     public func isVisible(session: DJConnectSessionRuntime, positionMS: Int? = nil, at date: Date) -> Bool {
         guard structurallyValid, session.id == session_id, session.runtimeState == "active",
               session.broadcast.session.sessionID == session_id, session.broadcast.session.runtimeState == "active",

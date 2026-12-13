@@ -7654,16 +7654,18 @@ private struct MusicDNAHelixView: View {
     let moodStepIndex: Int
     @State private var isInScrollViewport = true
 
-    private var moodPalette: MusicDNAHelixMoodPalette {
-        MusicDNAHelixMoodPalette(stepIndex: moodStepIndex)
-    }
-
     var body: some View {
+        // Only the phase changes on each tick. Resolve platform colors once per view update.
+        let palette = MusicDNAHelixMoodPalette(stepIndex: moodStepIndex)
+        let colors = palette.colors
+        let strandCount = 28
+        let strands = (0..<strandCount).map { index in
+            let progress = CGFloat(index) / CGFloat(strandCount - 1)
+            return (progress, interpolatedMusicDNAHelixColor(colors: colors, progress: progress))
+        }
         TimelineView(.animation(paused: !isInScrollViewport)) { timeline in
             Canvas { context, size in
                 let time = timeline.date.timeIntervalSinceReferenceDate
-                let palette = moodPalette
-                let colors = palette.colors
                 let primary = colors[safe: 0] ?? Color(red: 0.18, green: 0.78, blue: 1.0)
                 let secondary = colors[safe: 1] ?? djConnectAccent
                 let tertiary = colors[safe: 2] ?? Color(red: 0.33, green: 0.96, blue: 0.72)
@@ -7678,14 +7680,11 @@ private struct MusicDNAHelixView: View {
                     endPoint: CGPoint(x: size.width, y: size.height)
                 ))
 
-                let strandCount = 28
-                for index in 0..<strandCount {
-                    let progress = CGFloat(index) / CGFloat(max(strandCount - 1, 1))
+                for (progress, color) in strands {
                     let y = size.height * (0.12 + progress * 0.76)
                     let phase = Double(progress) * .pi * 4 + time * 0.9
                     let leftX = size.width * (0.50 + CGFloat(sin(phase)) * 0.24)
                     let rightX = size.width * (0.50 + CGFloat(sin(phase + .pi)) * 0.24)
-                    let color = interpolatedMusicDNAHelixColor(colors: colors, progress: progress)
 
                     var connector = Path()
                     connector.move(to: CGPoint(x: leftX, y: y))
@@ -7706,21 +7705,20 @@ private struct MusicDNAHelixMoodPalette {
     let colors: [Color]
     let glow: Double
 
+    private static let palettes = [
+        MusicDNAHelixMoodPalette(["#4DA3FF", "#7B61FF", "#D184FF"], glow: 0.36),
+        MusicDNAHelixMoodPalette(["#2EC4B6", "#7B61FF", "#D184FF"], glow: 0.46),
+        MusicDNAHelixMoodPalette(["#8AC926", "#FFD166", "#FF6A3D"], glow: 0.58),
+        MusicDNAHelixMoodPalette(["#FF2E63", "#A855F7", "#FFD166"], glow: 0.66)
+    ]
+
+    private init(_ hex: [String], glow: Double) {
+        colors = hex.compactMap(Color.init(hex:))
+        self.glow = glow
+    }
+
     init(stepIndex: Int) {
-        switch max(0, min(3, stepIndex)) {
-        case 0:
-            colors = ["#4DA3FF", "#7B61FF", "#D184FF"].compactMap(Color.init(hex:))
-            glow = 0.36
-        case 1:
-            colors = ["#2EC4B6", "#7B61FF", "#D184FF"].compactMap(Color.init(hex:))
-            glow = 0.46
-        case 2:
-            colors = ["#8AC926", "#FFD166", "#FF6A3D"].compactMap(Color.init(hex:))
-            glow = 0.58
-        default:
-            colors = ["#FF2E63", "#A855F7", "#FFD166"].compactMap(Color.init(hex:))
-            glow = 0.66
-        }
+        self = Self.palettes[max(0, min(Self.palettes.count - 1, stepIndex))]
     }
 }
 
@@ -8193,6 +8191,7 @@ struct TrackInsightPremiumSpectrum: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let colors = profile.colors
             let isCompact = geometry.size.width < 420
             let count = isCompact ? 40 : 52
             let spacing: CGFloat = isCompact ? 2.5 : 4
@@ -8201,10 +8200,11 @@ struct TrackInsightPremiumSpectrum: View {
             let clampedProgress = min(max(phase.progress, 0), 1)
             let progressX = spectrumWidth * clampedProgress
             ZStack(alignment: .bottomLeading) {
-                progressRail(width: spectrumWidth, progressX: progressX, height: geometry.size.height)
+                progressRail(colors: colors, width: spectrumWidth, progressX: progressX, height: geometry.size.height)
 
                 Canvas { context, size in
-                    let colors = profile.colors
+                    let stops = [colors.first ?? .blue, colors[safe: 1] ?? djConnectAccent, colors.last ?? .pink]
+                    let baseGradient = Gradient(colors: stops.map { playheadColor($0, playhead: 0) })
                     for index in 0..<count {
                         let height = max(8, size.height * spectrumValue(index: index, count: count))
                         let position = Double(index) / Double(max(count - 1, 1))
@@ -8213,17 +8213,17 @@ struct TrackInsightPremiumSpectrum: View {
                         var barContext = context
                         barContext.opacity = position <= clampedProgress ? 1 : 0.52
                         let glow = max(0, 1 - abs(position - clampedProgress) * 10)
-                        let shades = [colors.first ?? .blue, colors[safe: 1] ?? djConnectAccent, colors.last ?? .pink]
-                            .map { playheadColor($0, playhead: glow) }
+                        let gradient = glow == 0 ? baseGradient
+                            : Gradient(colors: stops.map { playheadColor($0, playhead: glow) })
                         barContext.fill(Path(roundedRect: bar, cornerRadius: barWidth / 2),
-                                        with: .linearGradient(Gradient(colors: shades),
+                                        with: .linearGradient(gradient,
                                                               startPoint: CGPoint(x: bar.minX, y: bar.maxY),
                                                               endPoint: CGPoint(x: bar.maxX, y: bar.minY)))
                     }
                 }
                 .frame(width: spectrumWidth)
 
-                playhead(width: spectrumWidth, progressX: progressX, height: geometry.size.height)
+                playhead(colors: colors, width: spectrumWidth, progressX: progressX, height: geometry.size.height)
             }
             .frame(width: spectrumWidth)
             .frame(maxHeight: .infinity, alignment: .bottom)
@@ -8232,7 +8232,7 @@ struct TrackInsightPremiumSpectrum: View {
         .allowsHitTesting(false)
     }
 
-    private func progressRail(width: CGFloat, progressX: CGFloat, height: CGFloat) -> some View {
+    private func progressRail(colors: [Color], width: CGFloat, progressX: CGFloat, height: CGFloat) -> some View {
         let railY = height - 3
         return ZStack(alignment: .leading) {
             Capsule()
@@ -8242,9 +8242,9 @@ struct TrackInsightPremiumSpectrum: View {
                 .fill(
                     LinearGradient(
                         colors: [
-                            (profile.colors.first ?? djConnectAccent).opacity(0.95),
+                            (colors.first ?? djConnectAccent).opacity(0.95),
                             .white.opacity(0.92),
-                            (profile.colors.last ?? djConnectAccent).opacity(0.95)
+                            (colors.last ?? djConnectAccent).opacity(0.95)
                         ],
                         startPoint: .leading,
                         endPoint: .trailing
@@ -8256,7 +8256,7 @@ struct TrackInsightPremiumSpectrum: View {
         .position(x: width / 2, y: railY)
     }
 
-    private func playhead(width: CGFloat, progressX: CGFloat, height: CGFloat) -> some View {
+    private func playhead(colors: [Color], width: CGFloat, progressX: CGFloat, height: CGFloat) -> some View {
         let x = max(7, min(width - 7, progressX))
         return ZStack {
             Rectangle()
@@ -8274,10 +8274,10 @@ struct TrackInsightPremiumSpectrum: View {
                 .frame(width: 12, height: 12)
                 .overlay {
                     Circle()
-                        .stroke((profile.colors.last ?? djConnectAccent).opacity(0.85), lineWidth: 2)
+                        .stroke((colors.last ?? djConnectAccent).opacity(0.85), lineWidth: 2)
                 }
                 .shadow(color: .white.opacity(0.72), radius: 8)
-                .shadow(color: (profile.colors.last ?? djConnectAccent).opacity(0.70), radius: 14)
+                .shadow(color: (colors.last ?? djConnectAccent).opacity(0.70), radius: 14)
                 .position(x: x, y: height - 3)
         }
         .frame(width: width, height: height, alignment: .bottomLeading)
@@ -8655,33 +8655,28 @@ private struct TrackHeartbeatIcon: View {
     let isActive: Bool
 
     var body: some View {
-        Group {
-            if !isActive {
-                icon(phase: TrackVibePlaybackPhase(playback: playback, date: Date()), reduceMotion: true)
-            } else if reduceMotion {
-                TimelineView(.periodic(from: .now, by: 60)) { timeline in
-                    icon(phase: TrackVibePlaybackPhase(playback: playback, date: timeline.date), reduceMotion: true)
-                }
-            } else {
-                TimelineView(.animation) { timeline in
-                    icon(phase: TrackVibePlaybackPhase(playback: playback, date: timeline.date), reduceMotion: false)
-                }
+        let colors = profile.colors
+        if !isActive || reduceMotion {
+            icon(phase: nil, colors: colors)
+        } else {
+            TimelineView(.animation) { timeline in
+                icon(phase: TrackVibePlaybackPhase(playback: playback, date: timeline.date), colors: colors)
             }
         }
     }
 
-    private func icon(phase: TrackVibePlaybackPhase, reduceMotion: Bool) -> some View {
-        let pulse = reduceMotion ? 0.45 : (sin(phase.positionSeconds * profile.pulseSpeed * 1.8) * 0.5 + 0.5)
+    private func icon(phase: TrackVibePlaybackPhase?, colors: [Color]) -> some View {
+        let pulse = phase.map { sin($0.positionSeconds * profile.pulseSpeed * 1.8) * 0.5 + 0.5 } ?? 0.45
         let strokeOpacity = 0.12 + pulse * 0.18
 
         return RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(profile.gradient)
+            .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
                 TrackHeartbeatRunner(
-                    progress: reduceMotion ? 0.58 : phase.positionSeconds * profile.pulseSpeed * 0.34,
+                    progress: phase.map { $0.positionSeconds * profile.pulseSpeed * 0.34 } ?? 0.58,
                     pulse: pulse,
-                    accent: profile.colors.last ?? djConnectAccent,
-                    reduceMotion: reduceMotion
+                    accent: colors.last ?? djConnectAccent,
+                    reduceMotion: phase == nil
                 )
                 .padding(24)
             }
@@ -8698,7 +8693,7 @@ private struct TrackHeartbeatRunner: View {
     let accent: Color
     let reduceMotion: Bool
 
-    private let points = [
+    private static let points = [
         CGPoint(x: 0.04, y: 0.54),
         CGPoint(x: 0.28, y: 0.54),
         CGPoint(x: 0.38, y: 0.22),
@@ -8708,11 +8703,16 @@ private struct TrackHeartbeatRunner: View {
         CGPoint(x: 0.96, y: 0.54)
     ]
 
+    private static let segmentLengths = zip(points, points.dropFirst()).map { lhs, rhs in
+        hypot(rhs.x - lhs.x, rhs.y - lhs.y)
+    }
+    private static let totalLength = segmentLengths.reduce(0, +)
+
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
             let path = heartbeatPath(in: size)
-            let dot = point(at: progress, in: size)
+            let dot = point(in: size)
             let dotRadius = max(5, min(size.width, size.height) * 0.075)
             let bounce = reduceMotion ? 0 : CGFloat(sin(progress * .pi * 2)) * -2
 
@@ -8752,7 +8752,7 @@ private struct TrackHeartbeatRunner: View {
 
     private func heartbeatPath(in size: CGSize) -> Path {
         var path = Path()
-        for (index, point) in points.enumerated() {
+        for (index, point) in Self.points.enumerated() {
             let mapped = CGPoint(x: point.x * size.width, y: point.y * size.height)
             if index == 0 {
                 path.move(to: mapped)
@@ -8763,20 +8763,16 @@ private struct TrackHeartbeatRunner: View {
         return path
     }
 
-    private func point(at progress: Double, in size: CGSize) -> CGPoint {
+    private func point(in size: CGSize) -> CGPoint {
         let t = normalizedProgress
-        let segmentLengths = zip(points, points.dropFirst()).map { lhs, rhs in
-            hypot(rhs.x - lhs.x, rhs.y - lhs.y)
-        }
-        let totalLength = segmentLengths.reduce(0, +)
-        var remaining = t * totalLength
+        var remaining = t * Self.totalLength
 
-        for index in segmentLengths.indices {
-            let length = segmentLengths[index]
+        for index in Self.segmentLengths.indices {
+            let length = Self.segmentLengths[index]
             if remaining <= length {
                 let local = length == 0 ? 0 : remaining / length
-                let lhs = points[index]
-                let rhs = points[index + 1]
+                let lhs = Self.points[index]
+                let rhs = Self.points[index + 1]
                 return CGPoint(
                     x: (lhs.x + (rhs.x - lhs.x) * local) * size.width,
                     y: (lhs.y + (rhs.y - lhs.y) * local) * size.height
@@ -8785,7 +8781,7 @@ private struct TrackHeartbeatRunner: View {
             remaining -= length
         }
 
-        let fallback = points.last ?? .zero
+        let fallback = Self.points.last ?? .zero
         return CGPoint(x: fallback.x * size.width, y: fallback.y * size.height)
     }
 }
@@ -8852,14 +8848,14 @@ struct TrackVibePlaybackAnchor: Equatable {
         let nextProgressMS = max(playback?.progressMS ?? 0, 0)
         let nextDurationMS = max(playback?.durationMS ?? 0, 0)
         let nextIsPlaying = playback?.isPlaying == true
-        let estimatedMS = Int((positionSeconds(
-            for: playback,
-            fallbackProgressMS: progressMS,
+        let didChangeTrack = nextSignature != signature
+        let estimatedMS = Int((projectedSeconds(
+            baseMS: !didChangeTrack && !signature.isEmpty ? progressMS : max(playback?.progressMS ?? progressMS, 0),
+            playing: nextIsPlaying,
             durationSeconds: nextDurationMS > 0 ? Double(nextDurationMS) / 1_000 : 240,
             at: date, uptime: uptime
         ) * 1_000).rounded())
 
-        let didChangeTrack = nextSignature != signature
         let didSeekBackward = nextProgressMS + 2_000 < estimatedMS
         let anchoredProgressMS = didChangeTrack || didSeekBackward ? nextProgressMS : max(nextProgressMS, estimatedMS)
 
@@ -8878,13 +8874,19 @@ struct TrackVibePlaybackAnchor: Equatable {
         at date: Date,
         uptime: TimeInterval? = nil
     ) -> TimeInterval {
-        let playbackSignature = Self.signature(for: playback)
-        let baseMS = playbackSignature == signature && !signature.isEmpty ? progressMS : max(playback?.progressMS ?? fallbackProgressMS, 0)
+        let matches = !signature.isEmpty && Self.signature(for: playback) == signature
+        let baseMS = matches ? progressMS : max(playback?.progressMS ?? fallbackProgressMS, 0)
+        return projectedSeconds(baseMS: baseMS, playing: playback?.isPlaying == true,
+                                durationSeconds: durationSeconds, at: date, uptime: uptime)
+    }
+
+    private func projectedSeconds(baseMS: Int, playing: Bool, durationSeconds: TimeInterval,
+                                  at date: Date, uptime: TimeInterval?) -> TimeInterval {
         let clockElapsed: TimeInterval
         if let snapshotUptime, let uptime, uptime.isFinite {
             clockElapsed = max(0, uptime - snapshotUptime)
         } else { clockElapsed = max(0, date.timeIntervalSince(snapshotDate)) }
-        let elapsed = playback?.isPlaying == true && isPlaying ? clockElapsed : 0
+        let elapsed = playing && isPlaying ? clockElapsed : 0
         return min(Double(baseMS) / 1_000 + elapsed, durationSeconds)
     }
 }
@@ -11839,13 +11841,19 @@ private struct AskDJView: View {
     @State private var searchResultIDs: [UUID] = []
     @State private var searchResultIDSet: Set<UUID> = []
 
+    private func orderedAskDJRows(_ messages: [DJConnectAskDJMessage]) -> [DJConnectAskDJMessage] {
+        // Sort lightweight positions and copy rich messages only into the final display order.
+        let positions = messages.indices.sorted { askDJTimelineMessagePrecedes(messages[$0], messages[$1]) }
+        return positions.reversed().map { messages[$0] }
+    }
+
     private func rebuildAskDJRows() {
-        orderedPersistentMessages = Array(model.askDJMessages.sorted(by: askDJTimelineMessagePrecedes).reversed())
-        var messages = model.askDJMessages
+        let persistent = model.askDJMessages
+        orderedPersistentMessages = orderedAskDJRows(persistent)
+        var messages = persistent
         if let listening = model.transientAskDJListeningMessage { messages.append(listening) }
         if let mood = model.transientAskDJMoodMessage { messages.append(mood) }
-        askDJTimelineMessages = messages.count == model.askDJMessages.count ? orderedPersistentMessages :
-            Array(messages.sorted(by: askDJTimelineMessagePrecedes).reversed())
+        askDJTimelineMessages = messages.count == persistent.count ? orderedPersistentMessages : orderedAskDJRows(messages)
         if let submittedQuestionID, !askDJTimelineMessages.contains(where: { $0.id == submittedQuestionID }) {
             self.submittedQuestionID = nil
             followsSubmittedQuestion = false
@@ -12037,6 +12045,7 @@ private struct AskDJView: View {
                                             }
                                         )
                                     } else {
+                                        let highlightID = activeSearchResultID
                                         ForEach(askDJTimelineMessages) { message in
                                             let isTransientMessage = isTransientAskDJMessage(message)
                                             let contextEntry = isTransientMessage || isAskDJHistoryStale ? nil : history.contextEntry(for: message)
@@ -12051,7 +12060,7 @@ private struct AskDJView: View {
                                                 playingActionID: model.playingAskDJActionID,
                                                 currentMood: model.confirmedSessionMoodInt,
                                                 isSearchResult: searchResultIDSet.contains(message.id),
-                                                isActiveSearchResult: activeSearchResultID == message.id,
+                                                isActiveSearchResult: highlightID == message.id,
                                                 searchText: askDJSearchText,
                                                 retryAction: {
                                                     guard !isTransientMessage, !isAskDJHistoryStale else { return }
@@ -12801,7 +12810,7 @@ struct AskDJMessageBubble: View {
     var sharedSpeechActions: (() -> AnyView)? = nil
     var capturedReplyArtwork: (() -> AnyView)? = nil
 
-    private var renderedMessageText: some View {
+    private func renderedMessageText(_ displayText: String, usesFullWidthItems: Bool) -> some View {
         Group {
             if let serverHighlights { SessionHighlightedText(text: displayText, highlights: serverHighlights, allowsTextSelection: false) }
             else { AskDJMarkdownText(text: displayText, highlight: searchText).equatable() }
@@ -12849,8 +12858,6 @@ struct AskDJMessageBubble: View {
     private var isUser: Bool {
         message.role == .user
     }
-
-    private var usesFullWidthItems: Bool { !isUser && !displayItems.isEmpty }
 
     private var isSystemMessage: Bool {
         !isUser && message.messageKind == .system
@@ -12951,17 +12958,12 @@ struct AskDJMessageBubble: View {
         false
     }
 
-    private var outputPlaybackActions: [DJConnectAskDJPlaybackAction] {
-        message.playbackActions.filter(\.isOutputAction)
-    }
-
     private var canRenderPlaybackActions: Bool {
         (!isReadOnly || allowsSessionPlaybackActions) && !isStaleHistory && !isUser
     }
 
-    private var displayItems: [DJConnectAskDJHistoryItem] {
-        guard canRenderPlaybackActions else { return message.items }
-        let outputs = renderablePlaybackActions.filter(\.isOutputAction)
+    private func itemsForDisplay(outputs: [DJConnectAskDJPlaybackAction]) -> [DJConnectAskDJHistoryItem] {
+        guard canRenderPlaybackActions, !message.items.isEmpty, !outputs.isEmpty else { return message.items }
         let ids = Set(outputs.compactMap(\.outputDeviceID).map { $0.lowercased() })
         let names = Set(outputs.flatMap { [$0.deviceName, Optional($0.title)] }
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
@@ -12973,23 +12975,18 @@ struct AskDJMessageBubble: View {
         }
     }
 
-    private var standalonePlaybackActions: [DJConnectAskDJPlaybackAction] {
+    private func standaloneActions(for displayItems: [DJConnectAskDJHistoryItem]) -> [DJConnectAskDJPlaybackAction] {
+        guard !displayItems.isEmpty, !renderablePlaybackActions.isEmpty else { return renderablePlaybackActions }
         let inlineIDs = Set(displayItems.compactMap { message.playbackAction(forHistoryItem: $0)?.id })
         return renderablePlaybackActions.filter { !inlineIDs.contains($0.id) }
     }
 
-    private var shouldRenderOutputActionsAsList: Bool {
-        !isUser
-            && !outputPlaybackActions.isEmpty
-            && outputPlaybackActions.count == message.playbackActions.count
-    }
-
-    private var displayText: String {
+    private func textForDisplay(outputs: [DJConnectAskDJPlaybackAction]) -> String {
         let catalogueText = message.catalogueTextForDisplay
-        guard shouldRenderOutputActionsAsList else {
+        guard !isUser, !outputs.isEmpty, outputs.count == message.playbackActions.count else {
             return catalogueText
         }
-        let outputTitles = Set(outputPlaybackActions.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let outputTitles = Set(outputs.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         let lines = catalogueText.components(separatedBy: .newlines).filter { line in
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.hasPrefix("-") || trimmed.hasPrefix("•") else {
@@ -13032,6 +13029,12 @@ struct AskDJMessageBubble: View {
     }
 
     var body: some View {
+        let outputs = isUser ? [] : renderablePlaybackActions.filter(\.isOutputAction)
+        let displayItems = itemsForDisplay(outputs: outputs)
+        let usesFullWidthItems = !isUser && !displayItems.isEmpty
+        let displayText = textForDisplay(outputs: outputs)
+        let standalonePlaybackActions = canRenderPlaybackActions ? standaloneActions(for: displayItems) : []
+
         HStack(alignment: .bottom, spacing: 8) {
             if isUser {
                 Spacer(minLength: 42)
@@ -13051,17 +13054,17 @@ struct AskDJMessageBubble: View {
                                     Image(systemName: "mic.fill")
                                         .font(.caption.weight(.bold))
                                         .foregroundStyle(.white.opacity(0.88))
-                                    renderedMessageText
+                                    renderedMessageText(displayText, usesFullWidthItems: usesFullWidthItems)
                                 }
                             } else if shouldShowGeneratedTextIcon {
                                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                                     Image(systemName: "sparkles")
                                         .font(.caption.weight(.bold))
                                         .foregroundStyle(djConnectIconGradient)
-                                    renderedMessageText
+                                    renderedMessageText(displayText, usesFullWidthItems: usesFullWidthItems)
                                 }
                             } else {
-                                renderedMessageText
+                                renderedMessageText(displayText, usesFullWidthItems: usesFullWidthItems)
                             }
                         }
                         if !isUser, let capturedReplyArtwork { capturedReplyArtwork() }
@@ -15207,17 +15210,25 @@ struct QueueView: View {
     // Rebuild only for list/search changes, never for unrelated playback ticks.
     private func rebuildQueueRows() {
         let items = model.queueItems
-        filteredQueueItems = DJConnectQueuePresentation.rows(items).filter {
-            queueSearchQuery.isEmpty || queueSearchMatches($0.item)
-        }
-        queueSearchResultIDs = queueSearchQuery.isEmpty ? [] : filteredQueueItems.map(\.index)
-        let signatures = Set(items.map {
-            [$0.uri ?? "", $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-             $0.artist?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""].joined(separator: "|")
-        })
-        shouldShowEmptyQueueState = items.isEmpty ||
-            (items.count >= 4 && signatures.count == 1 && items.allSatisfy { !model.canStartQueueItem($0) })
+        let query = queueSearchQuery
+        let rows = DJConnectQueuePresentation.rows(items)
+        filteredQueueItems = query.isEmpty ? rows : rows.filter { queueSearchMatches($0.item, query: query) }
+        queueSearchResultIDs = query.isEmpty ? [] : filteredQueueItems.map(\.index)
+        shouldShowEmptyQueueState = isEmptyQueue(items)
     }
+
+    private func isEmptyQueue(_ items: [DJConnectQueueItem]) -> Bool {
+        guard let first = items.first else { return true }
+        guard items.count >= 4, !model.canStartQueueItem(first) else { return false }
+
+        func signature(_ item: DJConnectQueueItem) -> String {
+            [item.uri ?? "", item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+             item.artist?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""].joined(separator: "|")
+        }
+        let expected = signature(first)
+        return items.dropFirst().allSatisfy { !model.canStartQueueItem($0) && signature($0) == expected }
+    }
+
     private var activeQueueSearchResultID: Int? {
         guard queueSearchResultIDs.indices.contains(selectedSearchResultIndex) else {
             return nil
@@ -15404,18 +15415,12 @@ struct QueueView: View {
         }
     }
 
-    private func queueSearchMatches(_ item: DJConnectQueueItem) -> Bool {
-        let searchable = [
-            item.displayTitle,
-            item.title,
-            item.artist,
-            item.album,
-            item.displaySubtitle,
-            item.uri
-        ]
-        return searchable.contains { value in
-            value?.localizedCaseInsensitiveContains(queueSearchQuery) == true
+    private func queueSearchMatches(_ item: DJConnectQueueItem, query: String) -> Bool {
+        func matches(_ value: String?) -> Bool {
+            value?.localizedCaseInsensitiveContains(query) == true
         }
+        return matches(item.displayTitle) || matches(item.title) || matches(item.artist)
+            || matches(item.album) || matches(item.displaySubtitle) || matches(item.uri)
     }
 
     private func showQueueSearch() {
@@ -15529,9 +15534,21 @@ struct PlaylistsView: View {
     @State private var playlistSearchResultIDs: [String] = []
 
     private func rebuildPlaylistRows() {
-        filteredPlaylistItems = playlistSearchQuery.isEmpty ? model.playlistItems : model.playlistItems.filter(playlistSearchMatches)
-        playlistSearchResultIDs = playlistSearchQuery.isEmpty ? [] : filteredPlaylistItems.map(\.id)
+        let query = playlistSearchQuery
+        guard !query.isEmpty else {
+            filteredPlaylistItems = model.playlistItems
+            playlistSearchResultIDs = []
+            return
+        }
+        let matches = model.playlistItems.filter { playlist in
+            playlist.name.localizedCaseInsensitiveContains(query)
+                || playlist.subtitle?.localizedCaseInsensitiveContains(query) == true
+                || playlist.uri?.localizedCaseInsensitiveContains(query) == true
+        }
+        filteredPlaylistItems = matches
+        playlistSearchResultIDs = matches.map(\.id)
     }
+
     private var activePlaylistSearchResultID: String? {
         guard playlistSearchResultIDs.indices.contains(selectedSearchResultIndex) else {
             return nil
@@ -15710,17 +15727,6 @@ struct PlaylistsView: View {
             .frame(maxWidth: .infinity, alignment: .top)
             .padding(.horizontal, djConnectScreenHorizontalPadding)
             .padding(.vertical, djConnectScreenVerticalPadding)
-        }
-    }
-
-    private func playlistSearchMatches(_ playlist: DJConnectPlaylist) -> Bool {
-        let searchable = [
-            playlist.name,
-            playlist.subtitle,
-            playlist.uri
-        ]
-        return searchable.contains { value in
-            value?.localizedCaseInsensitiveContains(playlistSearchQuery) == true
         }
     }
 
@@ -18064,10 +18070,11 @@ private struct MusicDNAImportSheet: View {
 
                         VStack(alignment: .leading, spacing: 8) {
                             if let updatedAt {
-                                Label("\(localizedKey(model.language, "ui.updated")): \(formattedDate(updatedAt))", systemImage: "clock")
-                            }
-                            if let exportedAt = preview.exportedAt {
-                                Label("\(localizedKey(model.language, "ui.exported")): \(formattedDate(exportedAt))", systemImage: "square.and.arrow.up")
+                                let formatter = previewDateFormatter
+                                Label("\(localizedKey(model.language, "ui.updated")): \(formatter.string(from: updatedAt))", systemImage: "clock")
+                                if let exportedAt = preview.exportedAt {
+                                    Label("\(localizedKey(model.language, "ui.exported")): \(formatter.string(from: exportedAt))", systemImage: "square.and.arrow.up")
+                                }
                             }
                             if let client = preview.exportedByClientType {
                                 Label(client, systemImage: "iphone.and.arrow.forward")
@@ -18187,12 +18194,12 @@ private struct MusicDNAImportSheet: View {
         return "\(value)"
     }
 
-    private func formattedDate(_ date: Date) -> String {
+    private var previewDateFormatter: DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: model.language)
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return formatter
     }
 }
 

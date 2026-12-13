@@ -37,13 +37,18 @@ enum SessionHistorySummaryPresentation {
         func text(_ suffix: String) -> String {
             DJConnectLocalization.localized(key: "ui.session.summary." + suffix, language: language)
         }
+        lazy var formatter: NumberFormatter = {
+            let formatter = NumberFormatter()
+            formatter.locale = Locale(identifier: language)
+            formatter.numberStyle = .decimal
+            return formatter
+        }()
         func count(_ metric: DJConnectSessionHistorySummary.Metric<Int>) -> String {
             switch metric.coverage {
             case "withdrawn": return text("withdrawn")
             case "unknown": return text("unknown")
             default:
                 guard let value = metric.value else { return text("unknown") }
-                let formatter = NumberFormatter(); formatter.locale = Locale(identifier: language); formatter.numberStyle = .decimal
                 let number = formatter.string(from: NSNumber(value: value)) ?? String(value)
                 return metric.coverage == "partial" ? number + " · " + text("partial") : number
             }

@@ -19,14 +19,10 @@ extension DJConnectAppModel {
             if audience == .reply || media.artwork.role == "captured_reply_subject" {
                 guard sessionHistory.replyArtworkAvailable else { return false }
             } else if audience != .history && activeDJSession?.id != media.sessionID { return false }
-            let matches: (DJConnectHistoryEntry) -> Bool = {
-                $0.id == id && $0.sessionID == media.sessionID && $0.isRetained() && $0.sessionMedia == media
+            return sessionHistory.containsArtworkEntry(.init(sessionID: media.sessionID, entryID: id)) {
+                $0.isRetained() && $0.sessionMedia == media
                     && (media.artwork.role != "captured_reply_subject" || $0.kind == .conversationDJ)
             }
-            // Timelines are keyed by their validated session ID. Do not scan
-            // unrelated loaded sessions for every visible artwork check.
-            return sessionHistory.timelines[media.sessionID]?.entries.contains(where: matches) == true
-                || sessionHistory.containsHistoricalArtworkEntry(.init(sessionID: media.sessionID, entryID: id), matching: matches)
         }
     }
 

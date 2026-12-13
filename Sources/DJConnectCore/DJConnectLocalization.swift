@@ -42,7 +42,8 @@ public enum DJConnectLocalization {
     }
 
     private static func normalizeEscapedNewlines(_ value: String) -> String {
-        value.replacingOccurrences(of: "\\n", with: "\n")
+        guard value.utf8.contains(UInt8(ascii: "\\")) else { return value }
+        return value.replacingOccurrences(of: "\\n", with: "\n")
     }
 
     public static func preferredLanguageCode(_ preferredLanguages: [String] = Locale.preferredLanguages) -> String {
@@ -51,6 +52,7 @@ public enum DJConnectLocalization {
     }
 
     public static func supportedLanguageCode(_ language: String) -> String {
+        if language.utf8.count == 2, supportedLanguageCodes.contains(language) { return language }
         let normalized = normalizedLanguageCode(language)
         return supportedLanguageCodes.contains(normalized) ? normalized : englishLanguageCode
     }

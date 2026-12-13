@@ -34,6 +34,20 @@ struct TrackInsightMotionClockTests {
         #expect(clock.frame(at: 1001).travel == frozen.travel + 1)
     }
 
+    @Test func emptyPlaybackSignatureUsesReportedProgressAndStillAdvances() {
+        let start = Date(timeIntervalSince1970: 1000)
+        var anchor = TrackVibePlaybackAnchor()
+        var playback = DJConnectPlayback(isPlaying: true, progressMS: 8000)
+        anchor.update(from: playback, at: start, uptime: 10)
+        playback.progressMS = 9000
+        let date = start.addingTimeInterval(1)
+        let phase = TrackVibePlaybackPhase(playback: playback, anchor: anchor, date: date, uptime: 11)
+        #expect(phase.positionSeconds == 10)
+        anchor.update(from: playback, at: date, uptime: 11)
+        #expect(anchor.progressMS == 10000)
+        #expect(TrackVibePlaybackPhase(playback: playback, date: date).positionSeconds == 9)
+    }
+
     @Test func wholeTrackProgressDoesNotStopAtReadLeaseBoundaries() {
         let start = Date(timeIntervalSince1970: 1000)
         var playback = DJConnectPlayback(uri: "spotify:track:first", isPlaying: true,

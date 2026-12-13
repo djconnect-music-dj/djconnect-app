@@ -289,6 +289,18 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
     private var searchArtworkIndex: SessionHistoryEntryIndex<Int>?
     private var selectedTimelineIndex: (sessionID: String, entries: SessionHistoryEntryIndex<String>)?
 
+    func containsArtworkEntry(_ reference: DJConnectSessionEntryReference,
+                              matching predicate: (DJConnectHistoryEntry) -> Bool) -> Bool {
+        // Check identity before passing a full history row to the media checks.
+        if let rows = timelines[reference.sessionID]?.entries {
+            for index in rows.indices where rows[index].entryID == reference.entryID
+                && rows[index].sessionID == reference.sessionID {
+                if predicate(rows[index]) { return true }
+            }
+        }
+        return containsHistoricalArtworkEntry(reference, matching: predicate)
+    }
+
     func containsHistoricalArtworkEntry(_ reference: DJConnectSessionEntryReference,
                                        matching predicate: (DJConnectHistoryEntry) -> Bool) -> Bool {
         if historicalArtworkIndex == nil { historicalArtworkIndex = .init(historicalMatches) }
@@ -398,9 +410,17 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
     /// Resolve only a retained, server-owned answer identity; never infer an entry from its text.
     func contextEntry(for message: DJConnectAskDJMessage) -> DJConnectHistoryEntry? {
         guard profileScopeActive || host?.isDemoMode == true else { return nil }
-        guard let serverID = message.serverID else { return nil }
-        let candidates = timelines.values.flatMap { $0.entries.filter { $0.originMessageID == serverID } }
-            + historicalMatches.values.flatMap { $0.filter { $0.originMessageID == serverID } }
+        guard message.role == .dj, message.messageKind == .assistant,
+              let serverID = message.serverID, !serverID.isEmpty else { return nil }
+        var candidates: [DJConnectHistoryEntry] = []
+        func collect(_ entries: [DJConnectHistoryEntry]) {
+            for index in entries.indices where entries[index].originMessageID == serverID {
+                candidates.append(entries[index])
+            }
+        }
+        for timeline in timelines.values { collect(timeline.entries) }
+        for rows in historicalMatches.values { collect(rows) }
+        guard !candidates.isEmpty else { return nil }
         return Self.contextEntry(for: message, entries: candidates)
     }
 
@@ -1970,12 +1990,20 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         for index in old.indices { positionByID[old[index].id] = index }
         for index in new.indices { positionByID[new[index].id] = old.count + index }
 
-        // A single page can keep its storage only after ID uniqueness and strict order are known.
-        if old.isEmpty || new.isEmpty {
-            let page = old.isEmpty ? new : old
-            if positionByID.count == page.count,
-               page.indices.dropFirst().allSatisfy({ page[$0 - 1].order < page[$0].order }) {
-                return page
+        func strictlyOrdered(_ page: [DJConnectHistoryEntry]) -> Bool {
+            page.indices.dropFirst().allSatisfy { page[$0 - 1].order < page[$0].order }
+        }
+
+        // Adjacent history pages can be joined directly once every ID is
+        // unique and both the boundary and the pages are strictly ordered.
+        if positionByID.count == old.count + new.count {
+            if old.isEmpty || new.isEmpty {
+                let page = old.isEmpty ? new : old
+                if strictlyOrdered(page) { return page }
+            } else if old[old.count - 1].order < new[0].order {
+                if strictlyOrdered(old), strictlyOrdered(new) { return old + new }
+            } else if new[new.count - 1].order < old[0].order {
+                if strictlyOrdered(new), strictlyOrdered(old) { return new + old }
             }
         }
 
