@@ -398,9 +398,17 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
     /// Resolve only a retained, server-owned answer identity; never infer an entry from its text.
     func contextEntry(for message: DJConnectAskDJMessage) -> DJConnectHistoryEntry? {
         guard profileScopeActive || host?.isDemoMode == true else { return nil }
-        guard let serverID = message.serverID else { return nil }
-        let candidates = timelines.values.flatMap { $0.entries.filter { $0.originMessageID == serverID } }
-            + historicalMatches.values.flatMap { $0.filter { $0.originMessageID == serverID } }
+        guard message.role == .dj, message.messageKind == .assistant,
+              let serverID = message.serverID, !serverID.isEmpty else { return nil }
+        var candidates: [DJConnectHistoryEntry] = []
+        func collect(_ entries: [DJConnectHistoryEntry]) {
+            for index in entries.indices where entries[index].originMessageID == serverID {
+                candidates.append(entries[index])
+            }
+        }
+        for timeline in timelines.values { collect(timeline.entries) }
+        for rows in historicalMatches.values { collect(rows) }
+        guard !candidates.isEmpty else { return nil }
         return Self.contextEntry(for: message, entries: candidates)
     }
 

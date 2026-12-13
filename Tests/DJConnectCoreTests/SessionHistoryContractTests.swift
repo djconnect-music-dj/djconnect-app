@@ -10349,6 +10349,13 @@ func sessionHistoryOwnerWithdrawalDuringPreflightCannotSendAfterGateRelease(_ ac
     #expect(await history.refreshConversation())
     let retained = try #require(model.askDJMessages.first { $0.serverID == "ask-one" })
     _ = try #require(history.contextEntry(for: retained))
+    var ineligible = retained
+    ineligible.role = .user
+    #expect(history.contextEntry(for: ineligible) == nil)
+    ineligible = retained
+    ineligible.messageKind = .system
+    #expect(history.contextEntry(for: ineligible) == nil)
+    #expect(history.contextEntry(for: retained) != nil)
     #expect(retained.id == message.id)
     #expect(history.contentDeletionTarget(for: retained) == original)
     history.suspend()
