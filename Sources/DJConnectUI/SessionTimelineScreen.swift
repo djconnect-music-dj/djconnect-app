@@ -2369,7 +2369,7 @@ enum SessionArchiveSummary {
         return SessionHistoryFormatters.shared.withStyles(language: language, timeZone: timeZone) { format in
             let date = format.date, time = format.time
             let endValue = session.endedAt.isEmpty && session.lifecycleStatus == "INTERRUPTED" ? session.interruptedAt : session.endedAt
-            let unknownEnd = DJConnectLocalization.localized(key: "ui.session.history.end_unknown", language: language)
+            lazy var unknownEnd = DJConnectLocalization.localized(key: "ui.session.history.end_unknown", language: language)
             guard let start = DJConnectHistoryEntry.date(session.startedAt) else {
                 let endLabel = DJConnectHistoryEntry.date(endValue).map { date.string(from: $0) + " " + time.string(from: $0) }
                     ?? unknownEnd
