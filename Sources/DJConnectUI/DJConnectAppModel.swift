@@ -17322,11 +17322,14 @@ public final class DJConnectAppModel: ObservableObject {
     /// Current-only replies have no durable timeline entry. Render the directly
     /// accepted turn in its request surface without manufacturing history IDs.
     func currentSessionConversationMessages(sessionID: String, at date: Date = Date()) -> [DJConnectAskDJMessage] {
-        let live = liveConversationPresentations.values.filter {
-            $0.isPrivateEphemeral && $0.sessionID == sessionID && $0.epoch == sessionHistory.responseEpoch
-                && ($0.deadline.map { $0 > date } ?? true)
+        var ids = Set<UUID>()
+        for live in liveConversationPresentations.values {
+            guard live.isPrivateEphemeral, live.sessionID == sessionID, live.epoch == sessionHistory.responseEpoch,
+                  live.deadline.map({ $0 > date }) ?? true else { continue }
+            ids.insert(live.message.id)
+            if let questionID = live.questionID { ids.insert(questionID) }
         }
-        let ids = Set(live.flatMap { [$0.message.id] + [$0.questionID].compactMap { $0 } })
+        guard !ids.isEmpty else { return [] }
         return askDJMessages.filter { ids.contains($0.id) }
     }
 
