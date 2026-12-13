@@ -275,9 +275,18 @@ public struct DJConnectHorizonMomentPreview: Codable, Equatable, Sendable {
               track.source_url.range(of: "^https://open\\.spotify\\.com/track/[A-Za-z0-9]{22}$", options: .regularExpression) != nil,
               expiry != nil else { return false }
         let spotifyID = String(track.source_url.suffix(22))
-        let expected = SHA256.hash(data: Data(("spotify:track:" + spotifyID).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        return track.item_id == expected
+        let digest = SHA256.hash(data: Data(("spotify:track:" + spotifyID).utf8))
+        // Match the first 12 digest bytes as lowercase hex without formatting 12 strings.
+        var id = track.item_id.utf8.makeIterator()
+        for byte in digest.prefix(12) {
+            guard id.next() == Self.hexDigits[Int(byte >> 4)],
+                  id.next() == Self.hexDigits[Int(byte & 0x0F)] else { return false }
+        }
+        return id.next() == nil
     }
+
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
     public func isVisible(session: DJConnectSessionRuntime, positionMS: Int? = nil, at date: Date) -> Bool {
         guard structurallyValid, session.id == session_id, session.runtimeState == "active",
               session.broadcast.session.sessionID == session_id, session.broadcast.session.runtimeState == "active",
