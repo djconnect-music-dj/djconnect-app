@@ -31,6 +31,82 @@ class ProtectedAppleRedactedHandoffFixture(unittest.TestCase):
             exclusive_job_is_current=lambda c: self.current and c == self.fixture.context,
             upload_exact_member=upload or self.upload, read_by_id=read or self.read)
 
+    def mobile_widget(self, *, change=None):
+        from unittest.mock import patch
+        from test_project_push_release_descriptor import ProjectReleaseDescriptorTests
+        f = self.fixture
+        info, grants = ProjectReleaseDescriptorTests().signed_host_fixture("development")
+        grants["com.apple.security.application-groups"] = ["group.dev.djconnect"]
+        extension = f.app / "PlugIns/DJConnectWidget.appex"
+        extension.mkdir(parents=True)
+        executable = extension / "Widget"
+        executable.write_bytes(b"synthetic widget")
+        mobile = fixtures.mobile
+        ext = dict(UIDeviceFamily=[1, 2], CFBundleIdentifier=mobile.IOS_WIDGET, CFBundleExecutable="Widget", CFBundleVersion="40590",
+                   DJConnectInternalAPNSEnvironment="development",
+                   NSExtension={"NSExtensionPointIdentifier": mobile.WIDGET_EXTENSION_POINT})
+        claims = {"get-task-allow": True, "com.apple.developer.team-identifier": mobile.TEAM_ID,
+                  "application-identifier": mobile.TEAM_ID + "." + mobile.IOS_WIDGET,
+                  "aps-environment": "development", "com.apple.security.application-groups": ["group.dev.djconnect"]}
+        if change:
+            change(ext, claims, executable)
+        port = ProtectedAppleRedactedHandoff(coordinates=f.context,
+            exclusive_job_is_current=lambda c: self.current and c == f.context,
+            upload_exact_member=self.upload, read_by_id=self.read,
+            require_playback_role=True, require_mobile_widget=True)
+        with patch.object(fixtures.projection, "read_signed_host", return_value=(info, grants)), \
+             patch.object(mobile, "read_signed_host", return_value=(ext, claims)):
+            return fixtures.producer.emit_development_mobile_reference(f.app, f.context, port,
+                require_playback_role=True, require_mobile_widget=True)
+
+    def test_mobile_widget_and_playback_are_separate_and_exact(self):
+        import json
+        self.assertEqual(self.mobile_widget(), ("91", "92"))
+        docs = [json.loads(v) for v in json.loads(self.fixture.calls[0][2])["descriptors"]]
+        self.assertEqual(len(docs), 4)
+        self.assertEqual({(d["profile"], d["platform"]) for d in docs},
+                         {(profile, platform) for profile in ("ios_internal", "ios_widget_internal")
+                          for platform in ("ios", "ipados")})
+        for d in docs:
+            widget = d["profile"] == "ios_widget_internal"
+            self.assertEqual(d["roles"], ["widgetkit"] if widget else ["ask_dj", "live_activity", "moments"])
+            self.assertEqual("extension_executable_sha256" in d, widget)
+            self.assertEqual("activitykit_playback_update_scope" in d, not widget)
+            self.assertEqual((d["apns_environment"], d["app_attest_environment"]), ("sandbox", "development"))
+
+    def test_mobile_widget_mismatched_environment(self):
+        with self.assertRaises(EvidenceUnavailable):
+            self.mobile_widget(change=lambda info, grants, path: grants.update({"aps-environment": "production"}))
+        self.assertFalse(self.fixture.calls)
+
+    def test_mobile_widget_mismatched_build(self):
+        with self.assertRaises(EvidenceUnavailable):
+            self.mobile_widget(change=lambda info, grants, path: info.update(CFBundleVersion="40589"))
+        self.assertFalse(self.fixture.calls)
+
+    def test_widget_without_ipad_family_denied(self):
+        with self.assertRaises(EvidenceUnavailable):
+            self.mobile_widget(change=lambda info, grants, path: info.update(UIDeviceFamily=[1]))
+        self.assertFalse(self.fixture.calls)
+
+    def test_widget_without_app_group_denied(self):
+        with self.assertRaises(EvidenceUnavailable):
+            self.mobile_widget(change=lambda info, grants, path: grants.pop("com.apple.security.application-groups"))
+        self.assertFalse(self.fixture.calls)
+
+    def test_mobile_widget_missing_executable(self):
+        with self.assertRaises(EvidenceUnavailable):
+            self.mobile_widget(change=lambda info, grants, path: path.unlink())
+        self.assertFalse(self.fixture.calls)
+
+    def test_mobile_widget_host_only_denied(self):
+        port = ProtectedAppleRedactedHandoff(coordinates=self.fixture.context,
+            exclusive_job_is_current=lambda c: self.current and c == self.fixture.context,
+            upload_exact_member=self.upload, read_by_id=self.read, require_mobile_widget=True)
+        with self.assertRaises(EvidenceUnavailable):
+            self.fixture.emit(port)
+        self.assertFalse(self.fixture.calls)
+
     def test_existing_emitter_uses_exact_ids_redacted_only(self):
         publisher = self.port()
         self.assertEqual(self.fixture.emit(publisher), ("91", "92"))
@@ -89,7 +165,7 @@ class ProtectedAppleRedactedHandoffFixture(unittest.TestCase):
         c = self.fixture.context
         job = SimpleNamespace(run=SimpleNamespace(run=c.run_id, attempt=c.run_attempt,
                                                    head_sha=c.workflow_head_sha), job_id=c.verifier_job_id)
-        pin = SimpleNamespace(verifier_revision=c.verifier_revision, mobile_playback_activity_role=False)
+        pin = SimpleNamespace(verifier_revision=c.verifier_revision, mobile_playback_activity_role=False, mobile_widget_role=False)
         with patch.object(adapter, "verify_promoted_package", side_effect=AssertionError("not reached")):
             with self.assertRaises(adapter.ControllerUnavailable):
                 adapter.run_authenticated_development_handoff(pin=pin, job=job, source=c.source_sha,

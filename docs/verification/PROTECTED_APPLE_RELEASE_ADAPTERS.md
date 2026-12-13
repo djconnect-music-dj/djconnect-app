@@ -158,3 +158,12 @@ No signed bytes travel through the evidence publisher.
 An installation needs its own protected authorization binding the exact signed
 digest, signed tree, signing job, previous build and enrolled target. This
 operation neither distributes the archive nor authorizes installation.
+
+For this standalone route the reviewed controller policy must explicitly
+enable both mobile_widget_role and mobile_playback_activity_role. Verify the
+development-signed WidgetKit extension separately, including the shared app
+group and the same iPad-capable device families as the host. Emit one
+ios_widget_internal record per supported family alongside its ios_internal
+host record. The widget gets only widgetkit. The playback scope belongs
+only to the host. No Watch role is produced. The matching Relay policy
+requires the mobile widget profiles and independent playback review.

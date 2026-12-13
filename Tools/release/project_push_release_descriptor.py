@@ -12,7 +12,7 @@ from pathlib import Path
 
 from signed_host_distribution import (
     BUNDLE_ID, DISTRIBUTIONS, IOS_WIDGET, SIGNING_REQUIREMENT, TEAM_ID, build_receipt,
-    read_signed_host, signed_executable_sha256, signed_tree_sha256,
+    read_signed_host, signed_executable_sha256, signed_tree_sha256, widget_distribution,
 )
 from signed_iphone_host_receipt import REPOSITORY, canonical, require, valid
 
@@ -47,7 +47,7 @@ def _receipt(document):
     return payload
 
 
-def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, require_playback_role=False):
+def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, require_playback_role=False, require_mobile_widget=False):
     """Project outputs of the existing verified readers, never arbitrary receipts."""
     host = _receipt(host_document)
     require(HOST_FIELDS <= host.keys() <= HOST_FIELDS | SCOPES.keys())
@@ -91,6 +91,9 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, re
     }
     playback = {PLAYBACK_FIELD: PRIVATE_PLAYBACK_SCOPE, "roles": ["ask_dj", "live_activity", "moments"]} if require_playback_role else {}
     out = [canonical(base | playback | {"platform": platform}) for platform in platforms]
+    require(type(require_mobile_widget) is bool)
+    if require_mobile_widget:
+        require(not public and widgets is not None and 2 in families)
     if widgets is not None:
         payload = _receipt(widgets)
         require(set(payload) == WIDGET_SHARED | {"schema_version", "kind", "host_receipt_sha256", "widget_targets"}
@@ -100,7 +103,7 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, re
         targets = payload["widget_targets"]
         require(type(targets) is list and all(type(target) is dict for target in targets))
         mobile = [target for target in targets if target.get("client_type") == "ios"]
-        require(len(mobile) == 1)
+        require(len(mobile) == 1 and (not require_mobile_widget or len(targets) == 1))
         target = mobile[0]
         require(set(target) == {"client_type", "device_families", "host", "extension"}
                 and target["device_families"] == families
@@ -109,9 +112,9 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, re
         require(type(extension) is dict and set(extension) == {"bundle_id", "executable_sha256"}
                 and extension["bundle_id"] == IOS_WIDGET and valid(DIGEST, extension["executable_sha256"])
                 and extension["executable_sha256"] != host["signed_executable_sha256"])
-        if public:
+        if public or require_mobile_widget:
             out.extend(canonical(base | {
-                "profile": "ios_widget_testflight", "platform": platform, "roles": ["widgetkit"],
+                "profile": "ios_widget_testflight" if public else "ios_widget_internal", "platform": platform, "roles": ["widgetkit"],
                 "extension_bundle_id": IOS_WIDGET, "extension_executable_sha256": extension["executable_sha256"],
             }) for platform in platforms)
         # Watch extension/APNs != independent Watch host App Attest; neither
@@ -119,7 +122,7 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, re
     return tuple(out)
 
 
-def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms, now_ms, require_playback_role=False):
+def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms, now_ms, require_playback_role=False, require_mobile_widget=False):
     """Inspect an exact private iOS development signing output, without writing."""
     before = signed_tree_sha256(app)
     info, entitlements = read_signed_host(app, signing_requirement=SIGNING_REQUIREMENT)
@@ -130,7 +133,16 @@ def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_
         "repository": REPOSITORY, "candidate_sha": source_sha, "relay_source_sha": workflow_sha,
         "run_id": run_id, "run_attempt": run_attempt, "distribution": "development",
     }, info, entitlements, after, executable)
+    widgets = None
+    if require_mobile_widget:
+        watch = app / "Watch"
+        require(not watch.exists() and not watch.is_symlink())
+        groups = entitlements.get("com.apple.security.application-groups")
+        require(type(groups) is list and "group.dev.djconnect" in groups)
+        widgets = widget_distribution(app, host, include_watch=False, standalone_ipad=True)
+        require(signed_tree_sha256(app) == before)
     return _mobile_projection(host, expires_at_ms=expires_at_ms, now_ms=now_ms,
+                              widgets=widgets, require_mobile_widget=require_mobile_widget,
                               require_playback_role=require_playback_role)
 
 

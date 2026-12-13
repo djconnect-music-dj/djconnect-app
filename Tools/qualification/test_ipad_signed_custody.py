@@ -131,7 +131,7 @@ class IPadCustody(unittest.TestCase):
                  patch.object(adapter, "run_internal_controller_reference", side_effect=controller), \
                  patch.object(adapter, "sign_checked_bundle", return_value=nullcontext(self.app)):
                 return adapter.run_authenticated_development_release(
-                    pin=Record(mobile_playback_activity_role=True), job=self.job,
+                    pin=Record(mobile_playback_activity_role=True, mobile_widget_role=True), job=self.job,
                     collector_policy=None, signer_policy=Record(ios_device_udid="fixture"),
                     seal=b'{"expires_at_ms":100000000000000}', signature=None, qualification=None,
                     packaging=None, asset=Record(size=7), source=self.package.source_sha,

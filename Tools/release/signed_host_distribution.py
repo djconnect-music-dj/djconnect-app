@@ -124,9 +124,15 @@ def widget_target(info, entitlements, build, environment, bundle_id, executable_
     return {"bundle_id": bundle_id, "executable_sha256": executable_sha256}
 
 
-def read_widget_target(bundle, host, bundle_id):
+def read_widget_target(bundle, host, bundle_id, *, standalone_ipad=False):
     require(not bundle.is_symlink() and bundle.is_dir())
     info, grants = read_signed_host(bundle, signing_requirement=SIGNING_REQUIREMENT)
+    if standalone_ipad:
+        families = info.get("UIDeviceFamily")
+        require(bundle_id == IOS_WIDGET and host["distribution"] == "development"
+                and grants.get("get-task-allow") is True
+                and type(families) is list and all(type(value) is int for value in families)
+                and 2 in families and families == host["device_families"])
     return widget_target(
         info, grants, host["signed_bundle_build"], host["aps_environment_entitlement"], bundle_id,
         signed_executable_sha256(bundle, info),
@@ -140,11 +146,12 @@ def only_bundle(directory, pattern):
     return matches[0]
 
 
-def widget_distribution(app, host_document, *, include_watch=True):
+def widget_distribution(app, host_document, *, include_watch=True, standalone_ipad=False):
     host = host_document["payload"]
     plugins = app / "PlugIns"
     require(not plugins.is_symlink() and plugins.is_dir())
-    widget = read_widget_target(plugins / "DJConnectWidget.appex", host, IOS_WIDGET)
+    options = {"standalone_ipad": True} if standalone_ipad else {}
+    widget = read_widget_target(plugins / "DJConnectWidget.appex", host, IOS_WIDGET, **options)
     targets = [{
         "client_type": "ios",
         "device_families": host["device_families"],

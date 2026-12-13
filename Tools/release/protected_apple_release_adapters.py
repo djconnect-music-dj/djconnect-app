@@ -420,7 +420,7 @@ def run_authenticated_development_release(
         if ipad_review is not None:
             from ipad_signed_custody import check_review, reserve, retain
             from signed_iphone_host_receipt import signed_tree_sha256
-            require(pin.mobile_playback_activity_role is True)
+            require(pin.mobile_playback_activity_role is True and pin.mobile_widget_role is True)
 
             def validate():
                 check_review(ipad_review, package, signer_policy.ios_device_udid,
@@ -454,7 +454,8 @@ def run_authenticated_development_handoff(*, pin, job, source, now_ms, expires_a
                                           pin.verifier_revision, job.job_id, expires_at_ms, now_ms)
     publisher = ProtectedAppleRedactedHandoff(coordinates=coordinates,
         exclusive_job_is_current=exclusive_job_is_current, upload_exact_member=upload_exact_member,
-        read_by_id=read_by_id, require_playback_role=pin.mobile_playback_activity_role)
+        read_by_id=read_by_id, require_playback_role=pin.mobile_playback_activity_role,
+        require_mobile_widget=pin.mobile_widget_role)
     receipt_ids = run_authenticated_development_release(pin=pin, job=job, source=source,
         now_ms=now_ms, expires_at_ms=expires_at_ms, publish_redacted=publisher,
         exclusive_job_guard=lambda: exclusive_job_is_current(coordinates), **admission)
