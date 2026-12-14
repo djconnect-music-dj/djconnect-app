@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from apple_push_package import verify_push_package
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -67,6 +69,7 @@ def stage(ios, mac, destination, provenance):
                 "executable_sha256": sha256(binary),
                 "bundle_id": identifier,
             }
+            verify_push_package(archive, platform, version, build, assets[platform]["executable_sha256"])
         evidence = {
             "schema_version": 1,
             "kind": "apple_internal_unsigned_package",
