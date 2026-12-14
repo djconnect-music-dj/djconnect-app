@@ -102,7 +102,9 @@ class ProtectedAppleRedactedHandoff:
                         and valid(DIGEST, descriptor["signed_artifact_sha256"])
                         and valid(DIGEST, descriptor["signed_executable_sha256"])
                         and type(descriptor["expires_at_ms"]) is int
-                        and descriptor["expires_at_ms"] == c.expires_at_ms)
+                        and (c.now_ms < descriptor["expires_at_ms"] <= 2**53 - 1
+                             if self.mobile_platform is not None
+                             else descriptor["expires_at_ms"] == c.expires_at_ms))
                 if widget:
                     require(descriptor["extension_bundle_id"] == descriptor["bundle_id"] + ".track-insight-widget"
                             and valid(DIGEST, descriptor["extension_executable_sha256"])
@@ -115,7 +117,7 @@ class ProtectedAppleRedactedHandoff:
                 families = {platform for platform, _ in pairs}
                 require((self.mobile_platform or "ipados") in families and len(pairs) == 2 * len(families)
                         and len({d["extension_executable_sha256"] for (_, w), d in pairs.items() if w}) == 1
-                        and len({(d["signed_artifact_sha256"], d["signed_executable_sha256"], d["build"])
+                        and len({(d["signed_artifact_sha256"], d["signed_executable_sha256"], d["build"], d["expires_at_ms"])
                                  for d in pairs.values()}) == 1)
             require(len(set(digests)) == len(digests))
             self.descriptor_digests = sorted(digests)

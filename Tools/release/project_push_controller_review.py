@@ -6,7 +6,7 @@ Never call this with candidate-supplied run/asset facts or a caller-supplied
 controller pin. No configured pins or operational entry point are present.
 """
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -310,7 +310,16 @@ def run_internal_controller_reference(
                 if with_mac_widget:
                     return emitter(privately_signed, coordinates, redacted_only, require_widget_role=True)
                 if with_widget:
-                    return emitter(privately_signed, coordinates, redacted_only,
+                    release_coordinates = coordinates
+                    if mobile_platform is not None:
+                        from project_push_release_descriptor import signed_mobile_release_expiry
+                        from signed_host_distribution import signed_tree_sha256
+                        original_tree = signed_tree_sha256(privately_signed)
+                        release_expiry = signed_mobile_release_expiry(
+                            privately_signed, now_ms=now_ms, paired_target=paired_target)
+                        require(signed_tree_sha256(privately_signed) == original_tree)
+                        release_coordinates = replace(coordinates, expires_at_ms=release_expiry)
+                    return emitter(privately_signed, release_coordinates, redacted_only,
                                    require_playback_role=with_playback, require_mobile_widget=True,
                                    **({"paired_target": True} if paired_target else {}), **platform_options)
                 if with_playback:

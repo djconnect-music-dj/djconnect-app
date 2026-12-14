@@ -14,6 +14,39 @@ from signed_iphone_host_receipt import InvalidReceipt, canonical
 
 
 class ProjectReleaseDescriptorTests(unittest.TestCase):
+    def test_mobile_release_deadline_uses_the_earliest_signed_profile_or_certificate(self):
+        from datetime import datetime, timezone
+        from protected_watch_moment_relay import TEAM
+        from unittest.mock import patch
+
+        def profile(day, certificates):
+            return {"TeamIdentifier": [TEAM], "DeveloperCertificates": certificates,
+                    "ExpirationDate": datetime(2026, 12, day, tzinfo=timezone.utc)}
+
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "DJConnect.app"
+            widget = app / "PlugIns" / "DJConnectWidget.appex"
+            widget.mkdir(parents=True)
+            for bundle in (app, widget):
+                (bundle / "embedded.mobileprovision").write_bytes(b"synthetic CMS fixture")
+            now = int(datetime(2026, 12, 14, tzinfo=timezone.utc).timestamp() * 1000)
+            for widget_day, certificate_day, expected in ((19, 20, 19), (20, 18, 18)):
+                with self.subTest(widget_day=widget_day, certificate_day=certificate_day):
+                    with patch("protected_watch_moment_relay.verified_cms",
+                               side_effect=[profile(21, [b"leaf"]), profile(widget_day, [b"leaf"])]), \
+                         patch("signed_macos_widget_distribution.read_macos_signing_leaf", return_value=b"leaf"), \
+                         patch("subprocess.check_output", return_value=f"notAfter=Dec {certificate_day} 00:00:00 2026 GMT".encode()):
+                        expiry = projection.signed_mobile_release_expiry(app, now_ms=now, paired_target=False)
+                    boundary = int(datetime(2026, 12, expected, tzinfo=timezone.utc).timestamp() * 1000)
+                    self.assertEqual(expiry, boundary)
+            for day, leaves in ((13, [b"leaf"]), (19, [b"wrong certificate"])):
+                with self.subTest(day=day, leaves=leaves):
+                    with patch("protected_watch_moment_relay.verified_cms", return_value=profile(day, leaves)), \
+                         patch("signed_macos_widget_distribution.read_macos_signing_leaf", return_value=b"leaf"), \
+                         patch("subprocess.check_output", return_value=b"notAfter=Dec 20 00:00:00 2026 GMT"):
+                        with self.assertRaises(InvalidReceipt):
+                            projection.signed_mobile_release_expiry(app, now_ms=now, paired_target=False)
+
     def metadata(self, distribution="development"):
         return dict(repository=mobile.REPOSITORY, candidate_sha="a"*40, relay_source_sha="b"*40,
                     run_id="17", run_attempt="1", distribution=distribution)
