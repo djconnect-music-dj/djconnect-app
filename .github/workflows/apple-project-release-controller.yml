@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Verify installed controller and sign exact promoted package
-        shell: /bin/bash --noprofile --norc -e {0}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
         env:
           SIGNER_RUNNER: ${{ runner.name }}
           APPROVED_CONTROLLER_SHA: ${{ vars.APPLE_PROJECT_RELEASE_CONTROLLER_SHA }}
@@ -40,28 +40,98 @@ jobs:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           PACKAGE_RUN: ${{ inputs.package_run }}
           PACKAGE_ATTEMPT: ${{ inputs.package_attempt }}
-        run: |
-          cd /
-          /usr/bin/python3 -I -S -B - <<'PY'
-          import hashlib, os, re, stat
-          from pathlib import Path
-          import sys
-          path = Path("/Library/DJConnect/AppleProjectController/controller.pyz")
-          expected = os.environ.get("CONTROLLER_ARCHIVE_SHA256", "")
-          if (not re.fullmatch("[0-9a-f]{64}", expected)
-              or not re.fullmatch("[0-9a-f]{40}", os.environ.get("APPROVED_CONTROLLER_SHA", ""))
-              or os.environ["APPROVED_CONTROLLER_SHA"] != os.environ["GITHUB_SHA"]
-              or os.environ.get("SIGNER_RUNNER") != "djconnect-apple-project-signer-macmini"
-              or os.geteuid() == 0):
-              sys.exit("Controller approval unavailable")
-          for item in (*path.parents, path):
-              meta = item.lstat()
-              kind = stat.S_ISREG if item == path else stat.S_ISDIR
-              if not kind(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
-                  sys.exit("Controller installation unavailable")
-          if meta.st_nlink != 1 or not 0 < meta.st_size <= 16 * 1024 * 1024:
-              sys.exit("Controller archive unavailable")
-          if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-              sys.exit("Controller archive mismatch")
-          os.execv("/usr/bin/python3", ["python3", "-I", "-S", "-B", str(path)])
-          PY
+        with:
+          script: |
+            const fs = require('node:fs')
+            const path = require('node:path')
+            const crypto = require('node:crypto')
+            const {execFileSync} = require('node:child_process')
+            check(process.getuid()===411 && process.env.GITHUB_SHA===process.env.APPROVED_CONTROLLER_SHA)
+            const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'djc-publish-'))
+            const tool = path.join(dir,'upload.mjs')
+            const hash = data => crypto.createHash('sha256').update(data).digest('hex')
+            const source = await fetch('https://raw.githubusercontent.com/actions/upload-artifact/cf430e030ddbb5b0abf93d22962f4752f3646cd9/dist/upload/index.js', {redirect:'error',signal:AbortSignal.timeout(30000)})
+            if (!source.ok) throw Error('Upload action unavailable')
+            const bytes = Buffer.from(await source.arrayBuffer())
+            if (hash(bytes) !== 'c0e58b240360573e6d6c82ea1bb22deff4f85883e00211a52bd27822c3a22617') throw Error('Unexpected uploader')
+            fs.writeFileSync(tool,bytes,{flag:'wx',mode:0o400})
+            const spent = new Set()
+            function publish(name,data) {
+              if (spent.has(name) || !/^[a-z0-9-]{1,120}$/.test(name) || !Buffer.isBuffer(data) || !data.length || data.length>16384) throw Error('Invalid upload')
+              spent.add(name)
+              const member = path.join(dir,name+'.json'), out=path.join(dir,name+'.out')
+              fs.writeFileSync(member,data,{flag:'wx',mode:0o400})
+              fs.writeFileSync(out,'',{flag:'wx',mode:0o600})
+              const env = {...process.env,GITHUB_OUTPUT:out,INPUT_NAME:name,INPUT_PATH:member,INPUT_OVERWRITE:'false',
+                INPUT_ARCHIVE:'true','INPUT_INCLUDE-HIDDEN-FILES':'false','INPUT_IF-NO-FILES-FOUND':'error',
+                'INPUT_COMPRESSION-LEVEL':'6'}
+              execFileSync(process.execPath,[tool],{cwd:dir,env,timeout:30000,stdio:'ignore'})
+              const result=fs.readFileSync(out,'utf8')
+              function field(key, pattern) {
+                const rows=result.split(/\r?\n/)
+                const indexes=rows.flatMap((line,i)=>line.startsWith(key+'<<')?[i]:[])
+                const i=indexes[0]
+                if(indexes.length!==1 || !pattern.test(rows[i+1]) || rows[i+2]!==rows[i].slice(key.length+2)) throw Error('Incomplete upload response')
+                return rows[i+1]
+              }
+              return {id:field('artifact-id',/^[1-9][0-9]{0,18}$/),digest:field('artifact-digest',/^[a-f0-9]{64}$/)}
+            }
+            const net=require('node:net')
+            const {spawn}=require('node:child_process')
+            const os=require('node:os')
+            const root='/Library/DJConnect/AppleProjectController'
+            const controller=path.join(root,'controller.pyz')
+            const {GITHUB_RUN_ID:run,GITHUB_RUN_ATTEMPT:attempt,GITHUB_SHA:revision}=process.env
+            function check(value) { if(!value) throw Error('Signing job binding unavailable') }
+            check(process.getuid()===411 && process.env.SIGNER_RUNNER==='djconnect-apple-project-signer-macmini')
+            check(/^[0-9a-f]{40}$/.test(revision) && revision===process.env.APPROVED_CONTROLLER_SHA)
+            check(/^[1-9][0-9]{0,18}$/.test(run) && /^[1-9][0-9]{0,18}$/.test(attempt))
+            for (const name of ['/','/Library','/Library/DJConnect',root,controller,path.join(root,'publisher.sock')]) {
+              const stat=fs.lstatSync(name)
+              check(stat.uid===0 && fs.realpathSync(name)===name)
+              if(name.endsWith('/publisher.sock')) check(stat.isSocket() && stat.gid===411 && (stat.mode&0o777)===0o660)
+              else {
+                check(!(stat.mode&0o022))
+                if(name===controller) check(stat.isFile() && stat.nlink===1 && stat.size>0 && stat.size<16777216)
+                else check(stat.isDirectory())
+              }
+            }
+            check(hash(fs.readFileSync(controller))===process.env.CONTROLLER_ARCHIVE_SHA256)
+            const socket=net.createConnection(path.join(root,'publisher.sock'))
+            await require('node:events').once(socket,'connect')
+            const env={HOME:os.homedir(),PATH:'/usr/bin:/bin:/usr/sbin:/sbin',TMPDIR:process.env.RUNNER_TEMP}
+            for(const key of ['GITHUB_REPOSITORY','GITHUB_REPOSITORY_ID','GITHUB_REF','GITHUB_REF_PROTECTED','GITHUB_EVENT_NAME','GITHUB_WORKFLOW_REF','GITHUB_WORKFLOW_SHA','GITHUB_SHA','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT','APPROVED_CONTROLLER_SHA','CANDIDATE_SHA','PACKAGE_RUN','PACKAGE_ATTEMPT']) {
+              check(process.env[key])
+              env[key]=process.env[key]
+            }
+            const child=spawn('/usr/bin/python3',['-I','-S','-B',controller],{env,cwd:'/',stdio:['ignore','inherit','inherit']})
+            const exit=require('node:events').once(child,'exit').then(result=>{socket.end(); check(result[0]===0); return result})
+            const names=['project-push-role-evidence-','project-push-verification-'].map(prefix=>prefix+run+'-'+attempt)
+            let pending='',slot=0
+            socket.write(JSON.stringify({version:1,run,attempt,revision,controller_pid:child.pid})+'\n')
+            try {
+              const stream=(async()=>{
+                socket.setTimeout(1100000,()=>socket.destroy(Error('Job expired')))
+                socket.setEncoding('ascii')
+                for await(const chunk of socket){
+                  pending+=chunk
+                  check(pending.length<=24576)
+                  if(!pending.includes('\n')) continue
+                  check(pending.indexOf('\n')===pending.length-1 && slot<2)
+                  const msg=JSON.parse(pending)
+                  pending=''
+                  check(msg.run===run && msg.attempt===attempt && msg.revision===revision && msg.name===names[slot])
+                  const data=Buffer.from(msg.body,'base64')
+                  check(data.toString('base64')===msg.body && hash(data)===msg.sha256)
+                  const item=publish(names[slot],data)
+                  socket.write(JSON.stringify({slot,id:item.id,digest:item.digest})+'\n')
+                  slot++
+                }
+                check(!pending && slot===2)
+              })()
+              const [[code]]=await Promise.all([exit,stream])
+              check(code===0 && slot===2)
+            } finally {
+              socket.destroy()
+              if(child.exitCode===null && child.signalCode===null) child.kill()
+            }
