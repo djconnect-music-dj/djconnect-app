@@ -68,8 +68,14 @@ def _widget_executable(app, *, host_leaf, build, now_ms, expires_at_ms, host_exe
     for evidence in (rights, granted):
         require(evidence.get(APP_ID) == f"{TEAM_ID}.{MAC_WIDGET}" and evidence.get(TEAM) == TEAM_ID
                 and evidence.get(MAC_APS) == "development" and APP_ATTEST not in evidence
-                and MAC_APP_ATTEST_OPT_IN not in evidence
-                and evidence.get("com.apple.security.application-groups") == ["group.dev.djconnect"])
+                and MAC_APP_ATTEST_OPT_IN not in evidence)
+    # Apple can include the team's wildcard in the provisioning envelope.
+    # The executable itself must still request only the DJConnect group.
+    groups = "com.apple.security.application-groups"
+    exact = ["group.dev.djconnect"]
+    team_scope = [f"{TEAM_ID}.*"]
+    require(rights.get(groups) == exact
+            and granted.get(groups) in (exact, exact + team_scope, team_scope + exact))
     require(rights.get("com.apple.security.app-sandbox") is True and not any(rights.get(key, False) for key in (
         "get-task-allow", "com.apple.security.get-task-allow", "com.apple.security.cs.disable-library-validation",
         "com.apple.security.cs.allow-dyld-environment-variables", "com.apple.security.cs.allow-unsigned-executable-memory")))

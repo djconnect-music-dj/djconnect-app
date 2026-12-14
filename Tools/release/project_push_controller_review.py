@@ -257,6 +257,7 @@ def _check_unsigned_bundle_identity(file, package, size):
 def run_internal_controller_reference(
     *, pin: ControllerPin, job: ControllerJobWitness, package: PackageWitness, private_unsigned_path: Path,
     signing_adapter: IsolatedUnsignedPackageSigner, publish_redacted: RedactedPublisher, now_ms: int, expires_at_ms: int,
+    paired_target=False,
 ) -> tuple[str, str]:
     """Only internal signed-tree profiles. An injected signer is never provided here."""
     _qualify(pin, job, package)
@@ -273,6 +274,7 @@ def run_internal_controller_reference(
     expected_profiles = {demand_profile, "macos_widget_internal"} if with_mac_widget else {demand_profile}
     if with_widget:
         expected_profiles.add("ios_widget_internal")
+    require(type(paired_target) is bool and (not paired_target or (with_widget and with_playback)))
     initial = private_unsigned_path.lstat()
     require(stat.S_ISREG(initial.st_mode) and initial.st_nlink == 1 and initial.st_uid == os.getuid()
             and stat.S_IMODE(initial.st_mode) == 0o600 and 0 < initial.st_size <= MAX_UNSIGNED_BYTES)
@@ -307,7 +309,8 @@ def run_internal_controller_reference(
                     return emitter(privately_signed, coordinates, redacted_only, require_widget_role=True)
                 if with_widget:
                     return emitter(privately_signed, coordinates, redacted_only,
-                                   require_playback_role=with_playback, require_mobile_widget=True)
+                                   require_playback_role=with_playback, require_mobile_widget=True,
+                                   **({"paired_target": True} if paired_target else {}))
                 if with_playback:
                     return emitter(privately_signed, coordinates, redacted_only, require_playback_role=True)
                 return emitter(privately_signed, coordinates, redacted_only)

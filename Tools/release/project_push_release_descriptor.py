@@ -122,7 +122,7 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, re
     return tuple(out)
 
 
-def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms, now_ms, require_playback_role=False, require_mobile_widget=False):
+def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms, now_ms, require_playback_role=False, require_mobile_widget=False, paired_target=False):
     """Inspect an exact private iOS development signing output, without writing."""
     before = signed_tree_sha256(app)
     info, entitlements = read_signed_host(app, signing_requirement=SIGNING_REQUIREMENT)
@@ -136,7 +136,12 @@ def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_
     widgets = None
     if require_mobile_widget:
         watch = app / "Watch"
-        require(not watch.exists() and not watch.is_symlink())
+        if paired_target:
+            from protected_watch_moment_relay import app_targets
+            require(paired_target is True and require_playback_role)
+            app_targets(app)
+        else:
+            require(not watch.exists() and not watch.is_symlink())
         groups = entitlements.get("com.apple.security.application-groups")
         require(type(groups) is list and "group.dev.djconnect" in groups)
         widgets = widget_distribution(app, host, include_watch=False, standalone_ipad=True)

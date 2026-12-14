@@ -18,11 +18,17 @@ watch_udid="${4:-}"
 protected_watch_inputs="${5:-}"
 if test "$#" -eq 5; then
   test -n "$protected_watch_inputs" && test "${OPERATION:-}" = signed_host_receipt_only
-  case "${MANIFEST_ID:-}" in
-    release-apple-internal-4.1.20-40588-iphone-watch-moment-attest|release-apple-internal-4.1.22-40590-iphone-watch-moment-attest|release-apple-internal-4.1.23-40591-iphone-watch-moment-attest) ;;
-    *) exit 64 ;;
-  esac
-  test "${GITHUB_REF:-}" = refs/heads/main
+  if test "${GITHUB_REF:-}" = refs/heads/project-release-controller; then
+    # The pinned controller has verified Core, both devices, the profile and all four binaries.
+    [[ "${DJC_PROJECT_RELEASE:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$ ]] || exit 64
+    test "${MANIFEST_ID:-}" = "release-apple-internal-$DJC_PROJECT_RELEASE-iphone-watch-moment-attest"
+  else
+    case "${MANIFEST_ID:-}" in
+      release-apple-internal-4.1.20-40588-iphone-watch-moment-attest|release-apple-internal-4.1.22-40590-iphone-watch-moment-attest|release-apple-internal-4.1.23-40591-iphone-watch-moment-attest) ;;
+      *) exit 64 ;;
+    esac
+    test "${GITHUB_REF:-}" = refs/heads/main
+  fi
   test "$protected_watch_inputs" = "$(dirname "$app_bundle")/watch-signing-inputs"
   test -n "$watch_udid" && test -d "$protected_watch_inputs" && test ! -L "$protected_watch_inputs"
   for f in watch-info.plist watch-entitlements.plist watch-profile-sha256.txt watch-profile-path.txt; do

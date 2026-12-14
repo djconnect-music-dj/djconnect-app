@@ -55,6 +55,41 @@ class IPadCustody(unittest.TestCase):
                          sha256=hashlib.sha256(raw).hexdigest())}))
         return IPadReview(self.root, "c"*40, resolve, raw)
 
+    def test_paired_descriptor_requires_both_devices_and_separate_realms(self):
+        from project_paired_signing import Pair, TEAM, WATCH
+        name = "release-apple-internal-4.1.27-40595-iphone-watch-moment-attest"
+        self.data["manifest_id"] = name
+        self.data["artifact_bindings"][0].update(target_device="iphone", paired_watch_validation="required")
+        plan = dict(role="watch_moment_alert", operation="signed_host_receipt_only", target_device="iphone",
+                    paired_watch_validation="required", bundle_id=WATCH, team_id=TEAM, signed_build="40595",
+                    apns_environment="sandbox", app_attest_environment="development",
+                    selected_watch_profile_sha256="b"*64, selected_watch_signing_leaf_sha1="e"*40)
+        self.data["deployment_constraints"].update(signing_receipt_only=["iphone"], watch_moment_first_key_v1=plan)
+        pair = Pair("a"*16, self.root/"watch.mobileprovision", ())
+        def check(device="b"*16, selected=pair):
+            raw = encode(self.data)
+            def resolve(head, target, devices):
+                self.assertEqual((head, target, devices), ("c"*40, "iphone", ("b"*16, "a"*16)))
+                return encode(dict(schema_version=1, kind="private_apple_signing_descriptor",
+                    operation="signed_host_receipt_only", apple_product_sha="a"*40, build=40595,
+                    release_version="4.1.27", manifests={name:dict(target="iphone",
+                        name="PLATFORM_4_1_APPLE_40595_IPHONE_WATCH_MOMENT_ATTEST_SIGNING_MANIFEST.json",
+                        sha256=hashlib.sha256(raw).hexdigest())}))
+            review = IPadReview(self.root, "c"*40, resolve, raw, "iphone", selected)
+            check_review(review, self.package, device, lambda: True, 10**14)
+        check()
+        with self.assertRaises(ControllerUnavailable):
+            check(selected=None)
+        with self.assertRaises(ControllerUnavailable):
+            check(device="a"*16)
+        for key, wrong in (("app_attest_environment", "production"), ("signed_build", "40596"),
+                           ("paired_watch_validation", "disabled"), ("apns_environment", "production")):
+            old = plan[key]
+            plan[key] = wrong
+            with self.assertRaises(ControllerUnavailable):
+                check()
+            plan[key] = old
+
     def validate(self, guard=lambda: True, expiry=10**14):
         check_review(self.review(), self.package, "fixture", guard, expiry)
 

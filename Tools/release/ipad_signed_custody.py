@@ -28,6 +28,7 @@ class IPadReview:
     resolve: Callable
     manifest: bytes
     target: str = "ipad-mini"
+    pair: object = None
 
 
 # A selector identifies a role, never permission to install or reuse another target.
@@ -63,13 +64,22 @@ def select_manifest(raw, package, target, manifest):
 
 
 def check_review(review, package, device, guard, expires):
-    require(type(review) is IPadReview and callable(guard) and guard() is True
-            and time.time_ns() // 1_000_000 < expires and review.target in ("ipad-mini", "ipad", "macmini", "macbook")
+    require(type(review) is IPadReview)
+    paired = review.target == "iphone"
+    require(paired == (review.pair is not None))
+    require(callable(guard) and guard() is True
+            and time.time_ns() // 1_000_000 < expires and review.target in SUFFIXES
             and re.fullmatch("[a-f0-9]{40}", review.core_sha)
             and type(review.manifest) is bytes and 0 < len(review.manifest) <= 16384)
     mac = review.target in ("macmini", "macbook")
     require((package.platform, package.bundle_id) ==
             (("macos", "dev.djconnect.mac") if mac else ("ios", "dev.djconnect.ios")))
+    constraints = dict(dispatch_now=[], signing_receipt_only=[review.target])
+    if paired:
+        from project_paired_signing import constraints as paired_constraints
+        constraints = paired_constraints(review, package)
+        require(re.fullmatch("[a-fA-F0-9-]{8,64}", device) and device.lower() != review.pair.watch_udid.lower())
+        device = (device, review.pair.watch_udid)
     raw = review.resolve(review.core_sha, review.target, device)
     name = select_manifest(raw, package, review.target, review.manifest)
     data = json.loads(review.manifest)
@@ -80,14 +90,14 @@ def check_review(review, package, device, guard, expires):
             and data["status"] == "PROTECTED_CORE_REVIEW_REQUIRED"
             and data["approval"]["state"] == "REQUIRES_PROTECTED_DESCRIPTOR"
             and data["manifest_id"] == name and data["release_version"] == package.version
-            and data["deployment_constraints"] == dict(dispatch_now=[], signing_receipt_only=[review.target])
+            and data["deployment_constraints"] == constraints
             and data["repositories"] == [dict(repository="djconnect-music-dj/djconnect-app",
                 source_sha=package.source_sha, version=package.version, build_number=package.build)]
             and data["artifact_bindings"] == [dict(target="apple_private_device", target_device=review.target,
                 github_repository_id=package.private_registry_id, artifact_id=package.private_asset_id,
                 github_release_asset_id=int(package.private_asset_id), artifact_sha256=package.package_sha256,
                 signing="local_developer_provisioning_required",
-                **({"paired_watch_validation": "disabled"} if mac else {}))])
+                **({"paired_watch_validation": "required"} if paired else {"paired_watch_validation": "disabled"} if mac else {}))])
     proof = data["private_release_evidence"]
     require(str(proof["main_ci_run"]) == package.qualification_run_id
             and str(proof["packaging_run"]) == package.packaging_run_id
@@ -109,7 +119,7 @@ def reserve(directory, package):
 
 def retain(slot, app, original, package, job, review, validate):
     validate()
-    require(app.name == "DJConnect.app" and not os.path.lexists(app / "Watch")
+    require(app.name == "DJConnect.app" and os.path.lexists(app / "Watch") == (review.target == "iphone")
             and signed_tree_sha256(app) == original)
     mac = review.target in ("macmini", "macbook")
     root = app / "Contents" if mac else app
@@ -121,6 +131,10 @@ def retain(slot, app, original, package, job, review, validate):
         require(info["CFBundleIdentifier"] == identifier and info["CFBundleVersion"] == package.build
                 and info["CFBundleShortVersionString"] == package.version and
                 (info.get("CFBundleSupportedPlatforms") == ["MacOSX"] if mac else 2 in info["UIDeviceFamily"]))
+    if review.target == "iphone":
+        from protected_watch_moment_relay import app_targets
+        require(review.pair is not None)
+        app_targets(app)
     archive = slot / "signed.zip"
     with tempfile.TemporaryDirectory(dir=slot) as temp:
         dest = Path(temp)
