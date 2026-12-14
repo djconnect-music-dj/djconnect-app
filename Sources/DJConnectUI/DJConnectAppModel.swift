@@ -995,6 +995,21 @@ struct DJConnectPushChannelReadbackFence {
     }
 }
 
+/// Coalesce readiness changes during an outstanding consent read. A pending
+/// observation is never itself permission to register or publish.
+struct WidgetConsentRefreshQueue {
+    private var pending: UUID?
+
+    mutating func deferIfForced(_ force: Bool, operation: UUID) {
+        if force { pending = operation }
+    }
+
+    mutating func finish(current: UUID?) -> Bool {
+        defer { pending = nil }
+        return current != nil && pending == current
+    }
+}
+
 @MainActor
 public final class DJConnectAppModel: ObservableObject {
     #if os(iOS)
@@ -2090,6 +2105,7 @@ public final class DJConnectAppModel: ObservableObject {
     private static let widgetRevokedConsentEpochKey = "DJConnectWidgetRevokedConsentEpoch.v2"
     @Published private var widgetConsentIntent: WidgetConsentIntent?
     private var widgetConsentTask: Task<Void, Never>?
+    private var widgetRefreshQueue = WidgetConsentRefreshQueue()
     private var widgetFirstKeyTask: Task<Void, Never>?
     private var widgetFirstKeyTaskOperation: String?
     private var widgetFirstKeyTaskGeneration = UUID()
@@ -4891,6 +4907,8 @@ public final class DJConnectAppModel: ObservableObject {
         #endif
         if enteringBackground { dismissPrivateAskDJNotice() }
         confirmedWidgetConsent = nil
+        widgetRefreshQueue = WidgetConsentRefreshQueue()
+        widgetLastAcceptedServerSessionScope = nil
         widgetConsentTask?.cancel()
         retireWidgetFirstKeyTask()
         sessionStartup.reconcile()
@@ -13646,13 +13664,27 @@ public final class DJConnectAppModel: ObservableObject {
                           self.defaults.string(forKey: self.pairingSessionIDKey) == pairedSession else { throw CancellationError() }
                     return try Self.validatedIssuerBootstrapProof(response)
                 }, isCurrent: current)
+                guard current() else { return }
                 self.reconcileOrdinaryAlertChoices()
+                #if os(iOS) && canImport(ActivityKit)
+                self.reconcileCurrentOrdinaryActivityTerminalTarget()
+                #endif
             } catch {
+                if current() { self?.logPushRegistrationFailure("Paired transport", error) }
                 // Incomplete or stale server/service state never opens a role.
                 // The original journal prevents a later poll creating a new SDK key.
             }
         }
         #endif
+    }
+
+    private func logPushRegistrationFailure(_ stage: String, _ error: Error) {
+        guard !(error is CancellationError) else { return }
+        if case let .server(statusCode, _)? = error as? DJConnectError {
+            log(.debug, "\(stage) registration incomplete (HTTP \(statusCode))")
+        } else {
+            log(.debug, "\(stage) registration incomplete")
+        }
     }
 
     private var currentOrdinaryAlertReadbackScope: OrdinaryAlertReadbackScope? {
@@ -13704,7 +13736,10 @@ public final class DJConnectAppModel: ObservableObject {
                 self?.ordinaryAlertReadback = .init(scope: scope, confirmation: confirmation)
             } catch {
                 // The paired journal retains uncertain operations for receipt-only recovery.
-                if current() { self?.ordinaryAlertReadback = nil }
+                if current() {
+                    self?.ordinaryAlertReadback = nil
+                    self?.logPushRegistrationFailure("Ask DJ and Moments", error)
+                }
             }
         }
         #endif
@@ -14445,8 +14480,13 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func refreshWidgetConsent(force: Bool = false) {
-        guard isAppInForeground, widgetConsentTask == nil,
-              let pairing = nativePushConsentPairing else { return }
+        guard isAppInForeground, let pairing = nativePushConsentPairing else { return }
+        if widgetConsentTask != nil {
+            if let intent = widgetConsentIntent, intent.pairing == pairing {
+                widgetRefreshQueue.deferIfForced(force, operation: intent.operationID)
+            }
+            return
+        }
         restoreWidgetConsentIntents(pairing: pairing)
         guard let intent = widgetConsentIntent, intent.pairing == pairing, !intent.enabled || updatesPlacedWidgets,
               force || (widgetConsentRetryAfter.map { $0 <= Date() } ?? true) else { return }
@@ -14456,8 +14496,9 @@ public final class DJConnectAppModel: ObservableObject {
             guard let self else { return }
             defer {
                 self.widgetConsentTask = nil
-                if let latest = self.widgetConsentIntent, latest.operationID != intent.operationID,
-                   self.widgetConsentRetryAfter == nil {
+                let pending = self.widgetRefreshQueue.finish(current: self.widgetConsentIntent?.operationID)
+                if let latest = self.widgetConsentIntent,
+                   pending || (latest.operationID != intent.operationID && self.widgetConsentRetryAfter == nil) {
                     self.refreshWidgetConsent(force: true)
                 }
             }
@@ -14642,7 +14683,13 @@ public final class DJConnectAppModel: ObservableObject {
               widgetFirstKeyTaskOperation != sourceReference, isCurrent() else { return }
         guard let active = activeDJSession, active.runtimeState == "active",
               let profile = sessionHistory.authorizedProfileID, active.ownerProfileID == profile else {
-            log(.debug, "WidgetKit enrollment waiting for the active Profile session")
+            if activeDJSession?.runtimeState != "active" {
+                log(.debug, "WidgetKit enrollment waiting for an active session")
+            } else if sessionHistory.authorizedProfileID == nil {
+                log(.debug, "WidgetKit enrollment waiting for profile authorization")
+            } else {
+                log(.debug, "WidgetKit enrollment waiting for matching session owner")
+            }
             return
         }
         guard observedWidgetPlacement?.pairing == intent.pairing, observedWidgetPlacement?.placed == true else {
@@ -15742,6 +15789,7 @@ public final class DJConnectAppModel: ObservableObject {
                     DJConnectDirectActivityPlaybackPermission.replace(permission, in: shared)
                 }
             } catch {
+                if current() { self.logPushRegistrationFailure("Live Activity target", error) }
                 // A failed availability check can recover without a new SDK claim.
                 // The original runtime never repeats an assertion or confirmation.
             }

@@ -1279,3 +1279,31 @@ private func passiveProgressV3Response(at now: Date? = nil) throws -> DJConnectP
     let image = try await client.passiveSurfaceImage(cover, response: read)
     #expect(image.image.width == cover.width && image.image.height == cover.height)
 }
+
+@Test func widgetConsentCoalescesSessionAndPlacementDuringRead() {
+    var queue = WidgetConsentRefreshQueue()
+    let operation = UUID()
+    for _ in 0..<3 {
+        queue.deferIfForced(true, operation: operation)
+    }
+    queue.deferIfForced(false, operation: operation)
+    let first = queue.finish(current: operation)
+    let duplicate = queue.finish(current: operation)
+    #expect(first)
+    #expect(!duplicate)
+}
+
+@Test func widgetConsentDoesNotCarryPendingWorkAcrossChoices() {
+    var queue = WidgetConsentRefreshQueue()
+    let operation = UUID()
+    for current in [nil, UUID()] {
+        queue.deferIfForced(true, operation: operation)
+        let changed = queue.finish(current: current)
+        let stale = queue.finish(current: operation)
+        #expect(!changed)
+        #expect(!stale)
+    }
+    queue.deferIfForced(false, operation: operation)
+    let poll = queue.finish(current: operation)
+    #expect(!poll)
+}
