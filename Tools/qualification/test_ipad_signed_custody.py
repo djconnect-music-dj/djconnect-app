@@ -58,6 +58,62 @@ class IPadCustody(unittest.TestCase):
     def validate(self, guard=lambda: True, expiry=10**14):
         check_review(self.review(), self.package, "fixture", guard, expiry)
 
+    def test_select_independent_of_build_and_other_entries(self):
+        from ipad_signed_custody import select_manifest
+        for build in ("82", "501234"):
+            self.package.build = build
+            prefix = f"release-apple-internal-{self.package.version}-{build}-"
+            entries = {}
+            for target, suffix in (("ipad", "ipad"), ("ipad-mini", "ipad-mini"),
+                                   ("macmini", "mac-mini"), ("macbook", "macbook"),
+                                   ("iphone", "iphone-watch-moment-attest")):
+                entries[prefix + suffix] = dict(target=target,
+                    name=f"PLATFORM_4_1_APPLE_{build}_{suffix.upper().replace('-', '_')}_SIGNING_MANIFEST.json",
+                    sha256=hashlib.sha256(target.encode()).hexdigest())
+            descriptor = dict(schema_version=1, kind="private_apple_signing_descriptor",
+                              operation="signed_host_receipt_only", apple_product_sha=self.package.source_sha,
+                              build=int(build), release_version=self.package.version, manifests=entries)
+            for key, entry in entries.items():
+                target = entry["target"]
+                self.assertEqual(select_manifest(encode(descriptor), self.package, target, target.encode()), key)
+                with self.assertRaises(ControllerUnavailable):
+                    select_manifest(encode(descriptor), self.package, target, b"wrong")
+            entries[prefix + "mac-mini"]["target"] = "macbook"
+            with self.assertRaises(ControllerUnavailable):
+                select_manifest(encode(descriptor), self.package, "macbook", b"macbook")
+
+    def test_mac_requires_exact_enrollment_and_widget(self):
+        self.package.platform = "macos"
+        self.package.bundle_id = "dev.djconnect.mac"
+        name = "release-apple-internal-4.1.27-40595-mac-mini"
+        self.data.update(manifest_id=name, deployment_constraints=dict(
+            dispatch_now=[], signing_receipt_only=["macmini"]))
+        self.data["artifact_bindings"][0].update(target_device="macmini", paired_watch_validation="disabled")
+        manifest = encode(self.data)
+
+        def resolve(head, target, device):
+            self.assertEqual((head, target, device), ("c"*40, "macmini", "mini"))
+            return encode(dict(schema_version=1, kind="private_apple_signing_descriptor",
+                operation="signed_host_receipt_only", apple_product_sha=self.package.source_sha,
+                build=40595, release_version=self.package.version, manifests={name:
+                    dict(target="macmini", name="PLATFORM_4_1_APPLE_40595_MAC_MINI_SIGNING_MANIFEST.json",
+                         sha256=hashlib.sha256(manifest).hexdigest())}))
+
+        review = IPadReview(self.root, "c"*40, resolve, manifest, "macmini")
+        def validate():
+            check_review(review, self.package, "mini", lambda: True, 10**14)
+        validate()
+        root = self.app / "Contents"
+        for folder, identifier in ((root, self.package.bundle_id), (root / "PlugIns/DJConnectWidget.appex/Contents",
+                                  "dev.djconnect.mac.track-insight-widget")):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleIdentifier=identifier,
+                CFBundleVersion=self.package.build, CFBundleShortVersionString=self.package.version,
+                CFBundleSupportedPlatforms=["MacOSX"])))
+        slot = reserve(self.root, self.package)
+        retain(slot, self.app, signed_tree_sha256(self.app), self.package, self.job, review, validate)
+        self.assertEqual(json.loads((slot / "retained.json").read_bytes())["target"], "macmini")
+
     def test_exact_review(self):
         self.validate()
 

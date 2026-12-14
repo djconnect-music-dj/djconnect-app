@@ -420,17 +420,23 @@ def run_authenticated_development_release(
         if ipad_review is not None:
             from ipad_signed_custody import check_review, reserve, retain
             from signed_iphone_host_receipt import signed_tree_sha256
-            require(pin.mobile_playback_activity_role is True and pin.mobile_widget_role is True)
+            if package.platform == "macos":
+                require(pin.macos_widget_role is True and ipad_review.target in ("macmini", "macbook"))
+                device = (signer_policy.mac_mini_provisioning_udid if ipad_review.target == "macmini"
+                          else signer_policy.macbook_provisioning_udid)
+            else:
+                require(pin.mobile_playback_activity_role is True and pin.mobile_widget_role is True)
+                device = signer_policy.ios_device_udid
 
             def validate():
-                check_review(ipad_review, package, signer_policy.ios_device_udid,
+                check_review(ipad_review, package, device,
                              exclusive_job_guard, expires_at_ms)
 
             validate()
             slot = reserve(ipad_review.directory, package)
             validate()
         with sign_checked_bundle(opened_package=opened_package, package=package, policy=signer_policy,
-                                 standalone_ipad=ipad_review is not None) as app:
+                                 standalone_ipad=ipad_review is not None and package.platform == "ios") as app:
             if ipad_review is not None:
                 original = signed_tree_sha256(app)
             yield app
