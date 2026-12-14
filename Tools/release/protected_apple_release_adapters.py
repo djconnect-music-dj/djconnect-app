@@ -417,6 +417,12 @@ def sign_checked_bundle(*, opened_package, package, policy, standalone_ipad=Fals
         raise ControllerUnavailable("Protected Apple signer unavailable") from None
 
 
+def _reviewed_mobile_platform(review):
+    if review is None:
+        return None
+    return {"iphone": "ios", "ipad": "ipados", "ipad-mini": "ipados"}.get(review.target)
+
+
 def run_authenticated_development_release(
     *, pin, job, collector_policy, signer_policy, seal, signature, qualification, packaging,
     asset, source, private_unsigned_path, publish_redacted, now_ms, expires_at_ms, exclusive_job_guard=None,
@@ -472,9 +478,11 @@ def run_authenticated_development_release(
                 require(publish_redacted.complete and not publish_redacted.failed)
                 retain(slot, app, original, package, job, ipad_review, validate)
 
+    mobile_platform = _reviewed_mobile_platform(ipad_review)
     return run_internal_controller_reference(
         pin=pin, job=job, package=package, private_unsigned_path=private_unsigned_path, signing_adapter=signer,
         paired_target=ipad_review is not None and ipad_review.target == "iphone",
+        **({"mobile_platform": mobile_platform} if mobile_platform is not None else {}),
         publish_redacted=publish_redacted, now_ms=now_ms, expires_at_ms=expires_at_ms,
     )
 
@@ -489,7 +497,7 @@ def run_authenticated_development_handoff(*, pin, job, source, now_ms, expires_a
     publisher = ProtectedAppleRedactedHandoff(coordinates=coordinates,
         exclusive_job_is_current=exclusive_job_is_current, upload_exact_member=upload_exact_member,
         read_by_id=read_by_id, require_playback_role=pin.mobile_playback_activity_role,
-        require_mobile_widget=pin.mobile_widget_role)
+        require_mobile_widget=pin.mobile_widget_role, mobile_platform=_reviewed_mobile_platform(admission.get("ipad_review")))
     receipt_ids = run_authenticated_development_release(pin=pin, job=job, source=source,
         now_ms=now_ms, expires_at_ms=expires_at_ms, publish_redacted=publisher,
         exclusive_job_guard=lambda: exclusive_job_is_current(coordinates), **admission)

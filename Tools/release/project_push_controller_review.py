@@ -257,7 +257,7 @@ def _check_unsigned_bundle_identity(file, package, size):
 def run_internal_controller_reference(
     *, pin: ControllerPin, job: ControllerJobWitness, package: PackageWitness, private_unsigned_path: Path,
     signing_adapter: IsolatedUnsignedPackageSigner, publish_redacted: RedactedPublisher, now_ms: int, expires_at_ms: int,
-    paired_target=False,
+    paired_target=False, mobile_platform=None,
 ) -> tuple[str, str]:
     """Only internal signed-tree profiles. An injected signer is never provided here."""
     _qualify(pin, job, package)
@@ -268,6 +268,8 @@ def run_internal_controller_reference(
     demand_profile = "ios_internal" if package.platform == "ios" else "macos_internal"
     require(type(pin.macos_widget_role) is bool and type(pin.mobile_playback_activity_role) is bool)
     require(type(pin.mobile_widget_role) is bool)
+    require(mobile_platform is None or (package.platform == "ios" and mobile_platform in ("ios", "ipados")))
+    platform_options = {"mobile_platform": mobile_platform} if mobile_platform is not None else {}
     with_widget = package.platform == "ios" and pin.mobile_widget_role
     with_playback = package.platform == "ios" and pin.mobile_playback_activity_role
     with_mac_widget = package.platform == "macos" and pin.macos_widget_role
@@ -310,7 +312,7 @@ def run_internal_controller_reference(
                 if with_widget:
                     return emitter(privately_signed, coordinates, redacted_only,
                                    require_playback_role=with_playback, require_mobile_widget=True,
-                                   **({"paired_target": True} if paired_target else {}))
+                                   **({"paired_target": True} if paired_target else {}), **platform_options)
                 if with_playback:
-                    return emitter(privately_signed, coordinates, redacted_only, require_playback_role=True)
-                return emitter(privately_signed, coordinates, redacted_only)
+                    return emitter(privately_signed, coordinates, redacted_only, require_playback_role=True, **platform_options)
+                return emitter(privately_signed, coordinates, redacted_only, **platform_options)

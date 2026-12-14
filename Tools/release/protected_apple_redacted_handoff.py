@@ -28,10 +28,12 @@ class ScopedUploadReceipt:
 class ProtectedAppleRedactedHandoff:
     """Bind the existing redacted emitter to an independently scoped writer."""
 
-    def __init__(self, *, coordinates, exclusive_job_is_current, upload_exact_member, read_by_id, require_playback_role=False, require_mobile_widget=False):
+    def __init__(self, *, coordinates, exclusive_job_is_current, upload_exact_member, read_by_id, require_playback_role=False, require_mobile_widget=False, mobile_platform=None):
         require(type(coordinates) is ProtectedRunCoordinates)
         require(type(require_playback_role) is bool)
         require(type(require_mobile_widget) is bool)
+        require(mobile_platform in (None, "ios", "ipados"))
+        self.mobile_platform = mobile_platform
         self.require_mobile_widget = require_mobile_widget
         self.require_playback_role = require_playback_role
         self.coordinates = coordinates
@@ -75,6 +77,7 @@ class ProtectedAppleRedactedHandoff:
                 mobile_widget = self.require_mobile_widget and profile == "ios_widget_internal"
                 require(((profile == "ios_internal" or mobile_widget) and platform in ("ios", "ipados")) or
                         (profile in ("macos_internal", "macos_widget_internal") and platform == "macos"))
+                require(self.mobile_platform is None or platform == self.mobile_platform)
                 widget = profile == "macos_widget_internal" or mobile_widget
                 mobile = profile == "ios_internal" or mobile_widget
                 activity = mobile and not widget and self.require_playback_role
@@ -110,7 +113,7 @@ class ProtectedAppleRedactedHandoff:
                 digests.append(hashlib.sha256(item.encode("ascii")).hexdigest())
             if self.require_mobile_widget:
                 families = {platform for platform, _ in pairs}
-                require("ipados" in families and len(pairs) == 2 * len(families)
+                require((self.mobile_platform or "ipados") in families and len(pairs) == 2 * len(families)
                         and len({d["extension_executable_sha256"] for (_, w), d in pairs.items() if w}) == 1
                         and len({(d["signed_artifact_sha256"], d["signed_executable_sha256"], d["build"])
                                  for d in pairs.values()}) == 1)
