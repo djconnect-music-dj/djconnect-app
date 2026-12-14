@@ -216,22 +216,29 @@ _PROVENANCE_HEADER = bytes.fromhex(
 ) + b"com.apple.provenance\0"
 
 
-def _exclude_provenance(archive, paths):
+def _exclude_provenance(archive, paths, *, macos=False):
     for key in list(paths):
         if not key[-1].startswith("._"):
             continue
         entry, kind, mode = paths[key]
         sibling = key[:-1] + (key[-1][2:],)
         require(sibling in paths and not sibling[-1].startswith("._")
-                and paths[sibling][1] != stat.S_IFLNK and kind == stat.S_IFREG
+                and kind == stat.S_IFREG
                 and not mode & 0o111 and not entry.is_dir() and entry.file_size == 163)
+        if paths[sibling][1] == stat.S_IFLNK:
+            # ditto attaches provenance to framework aliases too. The full
+            # target chain must still pass the extraction checks below.
+            require(macos and sibling[:3] == (ROOT, "Contents", "Frameworks")
+                    and sibling[3].endswith(".framework")
+                    and sibling[4:] in (("Resources",), ("Versions", "Current"),
+                                        (sibling[3][:-len(".framework")],)))
         with archive.open(entry) as stream:
             data = stream.read(164)
             require(len(data) == 163 and data[:-11] == _PROVENANCE_HEADER)
         del paths[key]
 
 
-def extract_sealed_unsigned_app(source, destination, *, standalone_ipad=False):
+def extract_sealed_unsigned_app(source, destination, *, standalone_ipad=False, macos=False):
     """Read the checked, anonymous snapshot only. Do not execute archive members."""
     require(source.readable() and not source.writable() and stat.S_ISREG(os.fstat(source.fileno()).st_mode)
             and os.fstat(source.fileno()).st_nlink == 0 and not any(destination.iterdir()))
@@ -242,8 +249,9 @@ def extract_sealed_unsigned_app(source, destination, *, standalone_ipad=False):
             members = archive.infolist()
             require(len(members) == entry_count)
             paths = _paths(members)
-            if standalone_ipad is True:
-                _exclude_provenance(archive, paths)
+            if standalone_ipad is True or macos is True:
+                require(not (standalone_ipad and macos))
+                _exclude_provenance(archive, paths, macos=macos)
             links = {}
             directories = {(ROOT,)}
             for key, (entry, kind, _) in paths.items():
@@ -364,7 +372,8 @@ def sign_checked_bundle(*, opened_package, package, policy, standalone_ipad=Fals
         host_home = pwd.getpwuid(os.geteuid()).pw_dir
         with tempfile.TemporaryDirectory(prefix="djc-protected-signing-") as work:
             directory = Path(work)
-            signed = extract_sealed_unsigned_app(opened_package, directory, standalone_ipad=standalone_ipad)
+            signed = extract_sealed_unsigned_app(opened_package, directory, standalone_ipad=standalone_ipad,
+                                                 macos=package.platform == "macos")
             environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": host_home,
                            "TMPDIR": work, "PYTHONNOUSERSITE": "1"}
             arguments = ["/bin/bash", str(policy.tools_root / files[0]), str(signed), policy.signing_identity]

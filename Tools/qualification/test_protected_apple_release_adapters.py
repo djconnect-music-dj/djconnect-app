@@ -120,7 +120,7 @@ class ProtectedAppleReleaseAdapters(unittest.TestCase):
 
 
 class OfflineExtraction(unittest.TestCase):
-    def extract(self, entries, *, anonymous=True, verify=lambda _: None, ipad=False):
+    def extract(self, entries, *, anonymous=True, verify=lambda _: None, ipad=False, macos=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             package = root / "sealed.zip"
@@ -135,7 +135,7 @@ class OfflineExtraction(unittest.TestCase):
             with package.open("rb") as sealed:
                 if anonymous:
                     package.unlink()
-                app = adapters.extract_sealed_unsigned_app(sealed, sandbox, standalone_ipad=ipad)
+                app = adapters.extract_sealed_unsigned_app(sealed, sandbox, standalone_ipad=ipad, macos=macos)
                 verify(app)
 
     def test_adjacent_provenance_is_not_a_second_extension(self):
@@ -163,6 +163,31 @@ class OfflineExtraction(unittest.TestCase):
                                  (path, b"Widget.appex", stat.S_IFLNK)]:
             with self.subTest(name=name, kind=kind), self.assertRaises(ControllerUnavailable):
                 self.extract(entries + [(name, data, kind)], ipad=True)
+
+    def test_mac_framework_provenance_keeps_only_validated_aliases(self):
+        root = "DJConnect.app/Contents/Frameworks/Fixture.framework/"
+        blob = adapters._PROVENANCE_HEADER + bytes(11)
+        entries = [(root + "Versions/A/Fixture", b"fixture", stat.S_IFREG),
+                   (root + "Versions/Current", b"A", stat.S_IFLNK),
+                   (root + "Fixture", b"Versions/Current/Fixture", stat.S_IFLNK)]
+        sidecar = (root + "._Fixture", blob, stat.S_IFREG | 0o600)
+
+        def verify(app):
+            framework = app / "Contents/Frameworks/Fixture.framework"
+            self.assertEqual(sorted(p.name for p in framework.iterdir()), ["Fixture", "Versions"])
+            self.assertTrue((framework / "Fixture").is_symlink())
+            self.assertEqual((framework / "Fixture").read_bytes(), b"fixture")
+
+        self.extract(entries + [sidecar], macos=True, verify=verify)
+        with self.assertRaises(ControllerUnavailable):
+            self.extract(entries + [sidecar], ipad=True)
+        for name, target, data in [("Other", b"Versions/A/Fixture", blob),
+                                   ("Fixture", b"../../../../outside", blob),
+                                   ("Fixture", b"._Fixture", blob),
+                                   ("Fixture", b"Versions/A/Fixture", bytes(163))]:
+            with self.subTest(name=name, target=target), self.assertRaises(ControllerUnavailable):
+                self.extract(entries[:-1] + [(root + name, target, stat.S_IFLNK),
+                             (root + "._" + name, data, stat.S_IFREG | 0o600)], macos=True)
 
     def test_extracts_only_app_structure_and_contained_framework_aliases(self):
         root = "DJConnect.app/Contents/Frameworks/Fixture.framework"
