@@ -165,6 +165,28 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
             self.assertEqual(widget["app_attest_environment"], "production")
             self.assertEqual(widget["apns_environment"], "sandbox")
 
+    def test_team_scope_is_profile_only_and_cannot_replace_the_group(self):
+        app, info, grants, profile, leaf, _ = self.inputs()
+        info["CFBundleSupportedPlatforms"] = ["MacOSX"]
+        _, wi, wr, wp, _ = self.add_widget(app, info, leaf, "widget")
+        key = "com.apple.security.application-groups"
+        group, team = "group.dev.djconnect", f"{shape.TEAM_ID}.*"
+
+        def inspect(signed, granted):
+            envelope = wp | {"Entitlements": wp["Entitlements"] | {key: granted}}
+            widget = (wi, wr | {key: signed}, envelope, leaf)
+            with patch.object(mac, "_read_mac_widget_role", return_value=widget):
+                self.inspect(app, require_widget_role=True)
+
+        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)):
+            for allowed in ([group, team], [team, group]):
+                inspect([group], allowed)
+            for invalid in ([team], [group, "OTHER.*"], [group, group], [group, team, team], []):
+                with self.subTest(invalid=invalid), self.assertRaises(InvalidReceipt):
+                    inspect([group], invalid)
+            with self.assertRaises(InvalidReceipt):
+                inspect([group, team], [group, team])
+
     def test_no_dual_mac_evidence_on_missing_entitlement_wrong_realm_wrong_build_or_leaf(self):
         app, info, grants, profile, leaf, executable = self.inputs()
         info["CFBundleSupportedPlatforms"] = ["MacOSX"]
