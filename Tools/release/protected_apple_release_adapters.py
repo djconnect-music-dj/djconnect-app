@@ -358,7 +358,7 @@ def _qualify_ios_bundle_paths(app):
 
 
 @contextmanager
-def sign_checked_bundle(*, opened_package, package, policy, standalone_ipad=False):
+def sign_checked_bundle(*, opened_package, package, policy, standalone_ipad=False, paired=None):
     """Invoke only a pinned existing sign-only recipe; final tree stays private."""
     require(sys.platform == "darwin" and type(policy) is InstalledSignerPolicy
             and type(package) is PackageWitness and package.platform in PLATFORMS
@@ -395,8 +395,23 @@ def sign_checked_bundle(*, opened_package, package, policy, standalone_ipad=Fals
                 # separately qualified Watch is provided. Do not pass Watch or
                 # TestFlight settings via this development-only closure.
                 arguments.append(policy.ios_device_udid)
+                if paired is not None:
+                    from project_paired_signing import prepare
+                    review, job, validate = paired
+                    validate()
+                    folder, verify_pair = prepare(signed, package, review, policy, job)
+                    arguments.extend([review.pair.watch_udid, str(folder)])
+                    environment.update(OPERATION="signed_host_receipt_only",
+                                       GITHUB_REF="refs/heads/project-release-controller",
+                                       MANIFEST_ID=json.loads(review.manifest)["manifest_id"],
+                                       DJC_PROJECT_RELEASE=package.version + "-" + package.build)
+                    validate()
             subprocess.run(arguments, cwd=policy.tools_root, env=environment, stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=True)
+            if paired is not None:
+                validate()
+                verify_pair()
+                validate()
             yield signed
     except (OSError, subprocess.SubprocessError):
         raise ControllerUnavailable("Protected Apple signer unavailable") from None
@@ -444,7 +459,10 @@ def run_authenticated_development_release(
             validate()
             slot = reserve(ipad_review.directory, package)
             validate()
-        with sign_checked_bundle(opened_package=opened_package, package=package, policy=signer_policy,
+        options = {}
+        if ipad_review is not None and ipad_review.target == "iphone":
+            options["paired"] = (ipad_review, job, validate)
+        with sign_checked_bundle(opened_package=opened_package, package=package, policy=signer_policy, **options,
                                  standalone_ipad=ipad_review is not None and package.platform == "ios") as app:
             if ipad_review is not None:
                 original = signed_tree_sha256(app)
@@ -456,6 +474,7 @@ def run_authenticated_development_release(
 
     return run_internal_controller_reference(
         pin=pin, job=job, package=package, private_unsigned_path=private_unsigned_path, signing_adapter=signer,
+        paired_target=ipad_review is not None and ipad_review.target == "iphone",
         publish_redacted=publish_redacted, now_ms=now_ms, expires_at_ms=expires_at_ms,
     )
 

@@ -56,6 +56,14 @@ def make_plan(*, manifest_bytes, approved_manifest_sha256, manifest_id, candidat
     verify_binding(manifest, manifest_id=manifest_id, source_sha=candidate_sha, source_repository=REPOSITORY,
                    device="iphone", repository_id=PRIVATE_REPOSITORY_ID, asset_id=artifact_id,
                    checksum=artifact_sha256, operation="signed_host_receipt_only")
+    return _watch_plan(manifest=manifest, version=version, build=build, nested_watch_info=nested_watch_info,
+                       selected_profile=selected_profile, selected_profile_sha256=selected_profile_sha256,
+                       expected_watch_udid=expected_watch_udid, signing_identity_sha1=signing_identity_sha1, now=now)
+
+
+def _watch_plan(*, manifest, version, build, nested_watch_info, selected_profile, selected_profile_sha256,
+                expected_watch_udid, signing_identity_sha1, now):
+    """Shared profile checks after either protected path has verified its own release binding."""
     constraints = manifest.get("deployment_constraints")
     require(isinstance(constraints, dict) and constraints.get("dispatch_now") == [])
     plan = constraints.get(ROLE_KEY)
