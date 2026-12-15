@@ -3173,7 +3173,7 @@ public final class DJConnectAppModel: ObservableObject {
                 }
             } else if notificationPermissionStatus == .denied || notificationPermissionStatus == .restricted {
                 if pairingStatus == .paired, !isDemoMode,
-                   oldValue == .granted || !visiblePushCategories.isEmpty {
+                   oldValue == .granted || !visiblePushCategories.isEmpty || defaults.bool(forKey: pushRegisteredKey) {
                     saveVisiblePushChoices(askDJ: false, moments: false)
                 }
             }
@@ -3285,6 +3285,8 @@ public final class DJConnectAppModel: ObservableObject {
     private var nowPlayingPollTask: Task<Void, Never>?
     private let refreshScheduler = DJConnectRefreshScheduler()
     private let permissionCoordinator = DJConnectPermissionCoordinator()
+    private var notificationPermissionReaderForTests: (@MainActor () async -> DJConnectPermissionStatus)?
+    private var notificationPermissionRead: Task<DJConnectPermissionStatus, Never>?
     private var openPermissionSettingsTask: Task<Void, Never>?
     private var outputSelectionGeneration = 0
     private var playbackOutputObservation = 0
@@ -16339,7 +16341,10 @@ public final class DJConnectAppModel: ObservableObject {
             return
         }
         guard !visiblePushCategories.isEmpty else {
-            unregisterPushNotifications(retireHostWake: false)
+            // APNs may provide a token before the first OS permission read.
+            if notificationPermissionStatus != .unknown {
+                unregisterPushNotifications(retireHostWake: false)
+            }
             return
         }
         guard let environment = visiblePushSigningEnvironment else {
@@ -17800,30 +17805,44 @@ public final class DJConnectAppModel: ObservableObject {
         #endif
     }
 
+    func useNotificationPermissionReaderForTests(_ read: @escaping @MainActor () async -> DJConnectPermissionStatus) {
+        notificationPermissionReaderForTests = read
+    }
+
+    private func readNotificationPermission() async -> DJConnectPermissionStatus {
+        if let notificationPermissionRead { return await notificationPermissionRead.value }
+        let task = Task { @MainActor in
+            if let notificationPermissionReaderForTests { return await notificationPermissionReaderForTests() }
+            return await permissionCoordinator.currentNotificationPermissionStatus()
+        }
+        notificationPermissionRead = task
+        let permission = await task.value
+        notificationPermissionRead = nil
+        return permission
+    }
+
     public func requestRemoteNotificationRegistration() {
         #if canImport(UserNotifications)
-        guard pairingStatus == .paired, !isDemoMode, !visiblePushCategories.isEmpty else { return }
-        guard let environment = visiblePushSigningEnvironment else {
-            recordPushRegistrationFailure("apns_signing_environment_unverified")
-            return
-        }
+        guard pairingStatus == .paired, !isDemoMode else { return }
         let pairing = pairingTaskGeneration
         guard !remoteNotificationRegistrationInProgress else { return }
         remoteNotificationRegistrationInProgress = true
         Task { @MainActor in
             defer { remoteNotificationRegistrationInProgress = false }
             guard pairingStatus == .paired, !isDemoMode, pairingTaskGeneration == pairing else { return }
-            let center = UNUserNotificationCenter.current()
-            logPush("init platform=\(identity.platform.rawValue) client_type=\(identity.clientType.rawValue) bundle_id=\(Bundle.main.bundleIdentifier ?? "<missing>") app_version=\(appVersion) app_build=\(buildVersion) protocol_version=\(Self.protocolVersion) env=\(environment.rawValue)", level: .info)
-            let authorized = await requestRemoteNotificationAuthorizationIfNeeded(
-                center: center
-            )
-            refreshPermissionStatuses()
+            let permission = await readNotificationPermission()
             guard pairingStatus == .paired, !isDemoMode, pairingTaskGeneration == pairing else { return }
-            guard authorized else {
-                logPush("remote notification registration not started permission_granted=false", level: .warning)
+            // Commit the same OS permission read before deriving registration categories.
+            notificationPermissionStatus = permission
+            guard permission == .granted else {
+                logPush("remote notification registration not started permission=\(permission.rawValue)", level: .warning)
                 return
             }
+            guard let environment = visiblePushSigningEnvironment else {
+                recordPushRegistrationFailure("apns_signing_environment_unverified")
+                return
+            }
+            logPush("init platform=\(identity.platform.rawValue) client_type=\(identity.clientType.rawValue) bundle_id=\(Bundle.main.bundleIdentifier ?? "<missing>") app_version=\(appVersion) app_build=\(buildVersion) protocol_version=\(Self.protocolVersion) env=\(environment.rawValue)", level: .info)
             if currentAPNsPushToken == nil {
                 registerForSystemRemoteNotifications()
             } else {
@@ -21474,8 +21493,11 @@ public final class DJConnectAppModel: ObservableObject {
             log(.info, "Retrying wakeword listening after permission status refresh")
             resumeWakeWordListeningIfNeeded()
         }
+        let pairing = pairingTaskGeneration
         Task { @MainActor in
-            notificationPermissionStatus = await permissionCoordinator.currentNotificationPermissionStatus()
+            let permission = await readNotificationPermission()
+            guard pairingTaskGeneration == pairing else { return }
+            notificationPermissionStatus = permission
         }
     }
 
