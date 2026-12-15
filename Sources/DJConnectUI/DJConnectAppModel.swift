@@ -3285,6 +3285,8 @@ public final class DJConnectAppModel: ObservableObject {
     private var nowPlayingPollTask: Task<Void, Never>?
     private let refreshScheduler = DJConnectRefreshScheduler()
     private let permissionCoordinator = DJConnectPermissionCoordinator()
+    private var notificationPermissionReaderForTests: (@MainActor () async -> DJConnectPermissionStatus)?
+    private var notificationPermissionRead: Task<DJConnectPermissionStatus, Never>?
     private var openPermissionSettingsTask: Task<Void, Never>?
     private var outputSelectionGeneration = 0
     private var playbackOutputObservation = 0
@@ -17803,17 +17805,24 @@ public final class DJConnectAppModel: ObservableObject {
         #endif
     }
 
-    public func requestRemoteNotificationRegistration() {
-        #if canImport(UserNotifications)
-        requestRemoteNotificationRegistration(readPermission: permissionCoordinator.currentNotificationPermissionStatus)
-        #else
-        notificationPermissionStatus = .unavailable
-        #endif
+    func useNotificationPermissionReaderForTests(_ read: @escaping @MainActor () async -> DJConnectPermissionStatus) {
+        notificationPermissionReaderForTests = read
     }
 
-    func requestRemoteNotificationRegistration(
-        readPermission: @escaping @MainActor () async -> DJConnectPermissionStatus
-    ) {
+    private func readNotificationPermission() async -> DJConnectPermissionStatus {
+        if let notificationPermissionRead { return await notificationPermissionRead.value }
+        let task = Task { @MainActor in
+            if let notificationPermissionReaderForTests { return await notificationPermissionReaderForTests() }
+            return await permissionCoordinator.currentNotificationPermissionStatus()
+        }
+        notificationPermissionRead = task
+        let permission = await task.value
+        notificationPermissionRead = nil
+        return permission
+    }
+
+    public func requestRemoteNotificationRegistration() {
+        #if canImport(UserNotifications)
         guard pairingStatus == .paired, !isDemoMode else { return }
         let pairing = pairingTaskGeneration
         guard !remoteNotificationRegistrationInProgress else { return }
@@ -17821,7 +17830,7 @@ public final class DJConnectAppModel: ObservableObject {
         Task { @MainActor in
             defer { remoteNotificationRegistrationInProgress = false }
             guard pairingStatus == .paired, !isDemoMode, pairingTaskGeneration == pairing else { return }
-            let permission = await readPermission()
+            let permission = await readNotificationPermission()
             guard pairingStatus == .paired, !isDemoMode, pairingTaskGeneration == pairing else { return }
             // Commit the same OS permission read before deriving registration categories.
             notificationPermissionStatus = permission
@@ -17840,6 +17849,9 @@ public final class DJConnectAppModel: ObservableObject {
                 registerStoredPushTokenIfPossible()
             }
         }
+        #else
+        notificationPermissionStatus = .unavailable
+        #endif
     }
 
     public func handleRemoteNotificationDeviceToken(_ deviceToken: Data) {
@@ -21481,8 +21493,11 @@ public final class DJConnectAppModel: ObservableObject {
             log(.info, "Retrying wakeword listening after permission status refresh")
             resumeWakeWordListeningIfNeeded()
         }
+        let pairing = pairingTaskGeneration
         Task { @MainActor in
-            notificationPermissionStatus = await permissionCoordinator.currentNotificationPermissionStatus()
+            let permission = await readNotificationPermission()
+            guard pairingTaskGeneration == pairing else { return }
+            notificationPermissionStatus = permission
         }
     }
 

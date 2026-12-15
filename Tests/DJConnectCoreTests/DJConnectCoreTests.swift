@@ -14615,9 +14615,11 @@ func grantedSystemPermissionRegistersTestPushWithoutOtherAlertChoices() async th
     }
     let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
     model.useVisiblePushSigningEnvironmentForTests(.sandbox)
+    model.useNotificationPermissionReaderForTests { .granted }
     model.handleRemoteNotificationDeviceToken(Data([1, 2]))
     #expect(registrations.payloads.isEmpty)
-    model.requestRemoteNotificationRegistration(readPermission: { .granted })
+    model.refreshPermissionStatuses()
+    model.requestRemoteNotificationRegistration()
     for _ in 0..<100 where !defaults.bool(forKey: "DJConnectPushRegistered") {
         try await Task.sleep(for: .milliseconds(20))
     }
