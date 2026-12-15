@@ -397,7 +397,7 @@ def sign_checked_bundle(*, opened_package, package, policy, standalone_ipad=Fals
                 arguments.append(policy.ios_device_udid)
                 if paired is not None:
                     from project_paired_signing import prepare
-                    review, job, validate = paired
+                    review, job, validate, capture_watch = paired
                     validate()
                     folder, verify_pair = prepare(signed, package, review, policy, job)
                     arguments.extend([review.pair.watch_udid, str(folder)])
@@ -410,7 +410,7 @@ def sign_checked_bundle(*, opened_package, package, policy, standalone_ipad=Fals
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=True)
             if paired is not None:
                 validate()
-                verify_pair()
+                capture_watch(verify_pair())
                 validate()
             yield signed
     except (OSError, subprocess.SubprocessError):
@@ -443,6 +443,13 @@ def run_authenticated_development_release(
     require(0 < now_ms < expires_at_ms <= _exact_object(seal)["expires_at_ms"]
             and private_unsigned_path.lstat().st_size == asset.size)
 
+    verified_watch = None
+
+    def capture_watch(result):
+        nonlocal verified_watch
+        require(verified_watch is None)
+        verified_watch = result
+
     @contextmanager
     def signer(*, opened_package, package):
         if exclusive_job_guard is not None:
@@ -467,7 +474,7 @@ def run_authenticated_development_release(
             validate()
         options = {}
         if ipad_review is not None and ipad_review.target == "iphone":
-            options["paired"] = (ipad_review, job, validate)
+            options["paired"] = (ipad_review, job, validate, capture_watch)
         with sign_checked_bundle(opened_package=opened_package, package=package, policy=signer_policy, **options,
                                  standalone_ipad=ipad_review is not None and package.platform == "ios") as app:
             if ipad_review is not None:
@@ -482,6 +489,7 @@ def run_authenticated_development_release(
     return run_internal_controller_reference(
         pin=pin, job=job, package=package, private_unsigned_path=private_unsigned_path, signing_adapter=signer,
         paired_target=ipad_review is not None and ipad_review.target == "iphone",
+        watch_candidate_readback=(lambda: verified_watch) if mobile_platform == "ios" else None,
         **({"mobile_platform": mobile_platform} if mobile_platform is not None else {}),
         publish_redacted=publish_redacted, now_ms=now_ms, expires_at_ms=expires_at_ms,
     )
@@ -498,7 +506,8 @@ def run_authenticated_development_handoff(*, pin, job, source, now_ms, expires_a
         exclusive_job_is_current=exclusive_job_is_current, upload_exact_member=upload_exact_member,
         read_by_id=read_by_id, require_playback_role=pin.mobile_playback_activity_role,
         require_mobile_widget=pin.mobile_widget_role, mobile_platform=_reviewed_mobile_platform(admission.get("ipad_review")),
-        require_watch_widget=_reviewed_mobile_platform(admission.get("ipad_review")) == "ios")
+        require_watch_widget=_reviewed_mobile_platform(admission.get("ipad_review")) == "ios",
+        require_watch_moments=_reviewed_mobile_platform(admission.get("ipad_review")) == "ios")
     receipt_ids = run_authenticated_development_release(pin=pin, job=job, source=source,
         now_ms=now_ms, expires_at_ms=expires_at_ms, publish_redacted=publisher,
         exclusive_job_guard=lambda: exclusive_job_is_current(coordinates), **admission)

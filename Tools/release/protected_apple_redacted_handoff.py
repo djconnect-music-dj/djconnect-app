@@ -28,13 +28,15 @@ class ScopedUploadReceipt:
 class ProtectedAppleRedactedHandoff:
     """Bind the existing redacted emitter to an independently scoped writer."""
 
-    def __init__(self, *, coordinates, exclusive_job_is_current, upload_exact_member, read_by_id, require_playback_role=False, require_mobile_widget=False, mobile_platform=None, require_watch_widget=False):
+    def __init__(self, *, coordinates, exclusive_job_is_current, upload_exact_member, read_by_id, require_playback_role=False, require_mobile_widget=False, mobile_platform=None, require_watch_widget=False, require_watch_moments=False):
         require(type(coordinates) is ProtectedRunCoordinates)
         require(type(require_playback_role) is bool)
         require(type(require_mobile_widget) is bool)
         require(mobile_platform in (None, "ios", "ipados"))
         require(type(require_watch_widget) is bool and (not require_watch_widget
                 or require_mobile_widget and require_playback_role and mobile_platform == "ios"))
+        require(type(require_watch_moments) is bool and (not require_watch_moments or require_watch_widget))
+        self.require_watch_moments = require_watch_moments
         self.require_watch_widget = require_watch_widget
         self.mobile_platform = mobile_platform
         self.require_mobile_widget = require_mobile_widget
@@ -72,6 +74,7 @@ class ProtectedAppleRedactedHandoff:
             digests = []
             pairs = {}
             watch_widget = None
+            watch_moments = None
             for item in items:
                 require(type(item) is str)
                 descriptor = json.loads(item)
@@ -80,28 +83,34 @@ class ProtectedAppleRedactedHandoff:
                 platform = descriptor.get("platform")
                 mobile_widget = self.require_mobile_widget and profile == "ios_widget_internal"
                 watch = self.require_watch_widget and profile == "watch_widget_internal" and platform == "watchos"
-                require(watch or ((profile == "ios_internal" or mobile_widget) and platform in ("ios", "ipados")) or
+                moments = self.require_watch_moments and profile == "watch_moments_internal" and platform == "watchos"
+                require(watch or moments or ((profile == "ios_internal" or mobile_widget) and platform in ("ios", "ipados")) or
                         (profile in ("macos_internal", "macos_widget_internal") and platform == "macos"))
-                require(watch or self.mobile_platform is None or platform == self.mobile_platform)
+                require(watch or moments or self.mobile_platform is None or platform == self.mobile_platform)
                 widget = profile == "macos_widget_internal" or mobile_widget or watch
-                mobile = profile == "ios_internal" or mobile_widget or watch
-                activity = mobile and not widget and self.require_playback_role
+                mobile = profile == "ios_internal" or mobile_widget or watch or moments
+                activity = mobile and not (widget or moments) and self.require_playback_role
                 expected = DESCRIPTOR_KEYS | ({"extension_bundle_id", "extension_executable_sha256"} if widget else set())
                 if activity:
                     expected |= {PLAYBACK_FIELD}
+                if moments:
+                    expected |= {"signed_capability", "signed_app_attest_environment_marker"}
                 require(set(descriptor) == expected
                         and (not activity or descriptor[PLAYBACK_FIELD] == PRIVATE_PLAYBACK_SCOPE)
+                        and (not moments or (
+                            descriptor["signed_capability"] == "watch_moment_app_attest_v1"
+                            and descriptor["signed_app_attest_environment_marker"] == "development"))
                         and descriptor["source_sha"] == c.source_sha
                         and type(descriptor["schema_version"]) is int and descriptor["schema_version"] == 1
                         and descriptor["kind"] == "apple_project_push_release_v1"
                         and descriptor["team_id"] == "ZEML4LPXH4"
-                        and descriptor["bundle_id"] == ("dev.djconnect.ios.watch" if watch else "dev.djconnect.ios" if mobile else "dev.djconnect.mac")
+                        and descriptor["bundle_id"] == ("dev.djconnect.ios.watch" if (watch or moments) else "dev.djconnect.ios" if mobile else "dev.djconnect.mac")
                         and descriptor["distribution"] == "development"
                         and descriptor["artifact_format"] == "djconnect-signed-app-tree-v1"
                         and descriptor["apns_environment"] == "sandbox"
                         and descriptor["app_attest_environment"] == ("development" if mobile else "production")
                         and descriptor["app_attest_signing_shape"] == ("development" if mobile else "mac_cdhash_no_environment")
-                        and descriptor["roles"] == (["watch_smart_stack"] if watch else ["widgetkit"] if widget else
+                        and descriptor["roles"] == (["watch_moments"] if moments else ["watch_smart_stack"] if watch else ["widgetkit"] if widget else
                                                     ["ask_dj", "live_activity", "moments"] if activity else ["ask_dj", "moments"])
                         and valid(NUMBER, descriptor["build"])
                         and valid(DIGEST, descriptor["signed_artifact_sha256"])
@@ -117,6 +126,9 @@ class ProtectedAppleRedactedHandoff:
                 if watch:
                     require(watch_widget is None)
                     watch_widget = descriptor
+                elif moments:
+                    require(watch_moments is None)
+                    watch_moments = descriptor
                 elif self.require_mobile_widget:
                     require(mobile and (platform, widget) not in pairs)
                     pairs[platform, widget] = descriptor
@@ -133,6 +145,11 @@ class ProtectedAppleRedactedHandoff:
                 require(all(watch_widget[k] == phone[k] for k in ("build", "signed_artifact_sha256", "expires_at_ms"))
                         and len({watch_widget["signed_executable_sha256"], watch_widget["extension_executable_sha256"],
                                  phone["signed_executable_sha256"], widget["extension_executable_sha256"]}) == 4)
+            require((watch_moments is not None) is self.require_watch_moments)
+            if watch_moments is not None:
+                require(all(watch_moments[k] == watch_widget[k]
+                            for k in ("build", "signed_executable_sha256", "expires_at_ms"))
+                        and watch_moments["signed_artifact_sha256"] != watch_widget["signed_artifact_sha256"])
             require(len(set(digests)) == len(digests))
             self.descriptor_digests = sorted(digests)
         else:

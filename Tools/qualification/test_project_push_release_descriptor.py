@@ -145,6 +145,73 @@ class ProjectReleaseDescriptorTests(unittest.TestCase):
             with self.assertRaises(InvalidReceipt):
                 projection._mobile_projection(host, widgets=unpaired, **options)
 
+    def test_paired_watch_moments_requires_matching_post_signing_verification(self):
+        from protected_watch_moment_evidence import ATTEST_REALM, CAPABILITY, qualification_candidate
+        info, grants = self.signed_host_fixture("development")
+        host = mobile.build_receipt(self.metadata(), info, grants, "c"*64, "d"*64)
+        watch_info = dict(info, CFBundleIdentifier=mobile.WATCH_HOST, CFBundleShortVersionString="4.1.22",
+                          CFBundleSupportedPlatforms=["WatchOS"], WKCompanionAppBundleIdentifier=mobile.BUNDLE_ID,
+                          **{CAPABILITY: "watch_moment_app_attest_v1", ATTEST_REALM: "development"})
+        watch_grants = grants | {
+            "application-identifier": mobile.TEAM_ID + "." + mobile.WATCH_HOST,
+            "com.apple.security.application-groups": ["group.dev.djconnect"],
+        }
+        profile = {"TeamIdentifier": [mobile.TEAM_ID], "Entitlements": watch_grants}
+        metadata = self.metadata()
+        metadata.pop("distribution")
+        metadata.update(manifest_id="release-apple-internal-4.1.22-40590-watch", artifact_id="33", artifact_sha256="2"*64)
+
+        with tempfile.TemporaryDirectory() as work:
+            app = Path(work)
+            watch = app / "Watch" / "DJConnect.app"
+            watch.mkdir(parents=True)
+            executable = watch / "DJConnect"
+            executable.write_bytes(b"watch fixture")
+            watch_executable = hashlib.sha256(executable.read_bytes()).hexdigest()
+            stack = json.loads(projection._mobile_projection(host, expires_at_ms=2000, now_ms=1000)[0]) | {
+                "bundle_id": mobile.WATCH_HOST, "platform": "watchos", "profile": "watch_widget_internal",
+                "roles": ["watch_smart_stack"], "signed_executable_sha256": watch_executable,
+                "extension_bundle_id": mobile.WATCH_WIDGET, "extension_executable_sha256": "3"*64,
+            }
+            signed = qualification_candidate(metadata, watch_info, watch_grants, profile,
+                                             mobile.signed_tree_sha256(watch), "e"*64, watch_executable)
+            options = dict(workflow_sha="b"*40, run_id="17", run_attempt="1")
+            with patch("protected_watch_moment_relay.app_targets", return_value=(watch, [])):
+                moment = json.loads(projection.project_verified_watch_moments(app, stack, signed, **options))
+                self.assertEqual(moment["profile"], "watch_moments_internal")
+                self.assertEqual(moment["signed_artifact_sha256"], mobile.signed_tree_sha256(watch))
+                self.assertEqual(moment["roles"], ["watch_moments"])
+                self.assertNotIn("extension_bundle_id", moment)
+                self.assertNotIn("signed_provisioning_profile_sha256", moment)
+                import apple_redacted_push_evidence as redacted
+                host_row = json.loads(projection._mobile_projection(
+                    host, expires_at_ms=2000, now_ms=1000, require_playback_role=True,
+                )[0])
+                widget = {key: value for key, value in host_row.items() if key != projection.PLAYBACK_FIELD} | {
+                    "profile": "ios_widget_internal", "roles": ["widgetkit"],
+                    "extension_bundle_id": mobile.IOS_WIDGET, "extension_executable_sha256": "4"*64,
+                }
+                context = redacted.ProtectedRunCoordinates("17", "1", "b"*40, "a"*40, "c"*40, "18", 2000, 1000)
+                with patch.object(redacted, "inspect_development_mobile_tree",
+                                  return_value=tuple(map(canonical, (host_row, widget, stack)))):
+                    options_for_export = dict(require_playback_role=True, require_mobile_widget=True,
+                                              paired_target=True, mobile_platform="ios")
+                    rows = redacted._descriptors(app, context, **options_for_export, watch_candidate=signed)
+                    self.assertEqual(rows, sorted(map(lambda d: canonical(d).decode("ascii"),
+                                                      (host_row, widget, stack, moment))))
+                    with self.assertRaises(redacted.EvidenceUnavailable):
+                        redacted._descriptors(app, context, **options_for_export)
+                for different in (stack | {"signed_executable_sha256": "f"*64},
+                                  stack | {"source_sha": "f"*40}, stack | {"build": "91"},
+                                  stack | {"signed_artifact_sha256": moment["signed_artifact_sha256"]}):
+                    with self.assertRaises(InvalidReceipt):
+                        projection.project_verified_watch_moments(app, different, signed, **options)
+                with self.assertRaises(InvalidReceipt):
+                    projection.project_verified_watch_moments(app, stack, signed, **(options | {"run_attempt": "2"}))
+                executable.write_bytes(b"changed")
+                with self.assertRaises(InvalidReceipt):
+                    projection.project_verified_watch_moments(app, stack, signed, **options)
+
     def test_exact_testflight_widget_projection_never_promotes_watch_host(self):
         info, grants = self.signed_host_fixture("production")
         host = mobile.build_receipt(self.metadata("testflight"), info, grants, "c"*64, "d"*64)

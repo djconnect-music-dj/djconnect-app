@@ -208,6 +208,42 @@ def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_
                               require_playback_role=require_playback_role, require_watch_widget=paired_target)
 
 
+def project_verified_watch_moments(app, stack, candidate, *, workflow_sha, run_id, run_attempt):
+    """Project the paired signer's exact post-signing verification result."""
+    from protected_watch_moment_evidence import FACTS_KEYS
+    from protected_watch_moment_relay import app_targets
+
+    require(type(candidate) is dict and set(candidate) == {"candidate_evidence", "policy_projection"})
+    proof = candidate["candidate_evidence"]
+    policy = candidate["policy_projection"]
+    require(type(proof) is dict and type(policy) is dict
+            and set(proof) == set(FACTS_KEYS) | {"kind", "schema_version", "platform", "bundle_id", "team_id",
+                "signed_build", "distribution", "apns_environment", "aps_environment_entitlement",
+                "app_attest_environment_entitlement", "signed_artifact_sha256", "signed_provisioning_profile_sha256",
+                "signed_executable_sha256"}
+            and policy.get("protected_release_receipt_sha256") == hashlib.sha256(canonical(proof)).hexdigest())
+    watch, _ = app_targets(app)
+    require(proof["kind"] == "ordinary_watch_moment_signed_distribution_v1"
+            and proof["schema_version"] == 1 and proof["repository"] == REPOSITORY
+            and proof["relay_source_sha"] == workflow_sha and proof["run_id"] == run_id
+            and proof["run_attempt"] == run_attempt
+            and proof["candidate_sha"] == stack["source_sha"]
+            and proof["signed_build"] == stack["build"] and proof["team_id"] == TEAM_ID
+            and proof["platform"] == "watchos" and proof["bundle_id"] == WATCH_HOST
+            and proof["distribution"] == "development" and proof["apns_environment"] == "sandbox"
+            and proof["aps_environment_entitlement"] == proof["app_attest_environment_entitlement"] == "development"
+            and proof["signed_artifact_sha256"] == signed_tree_sha256(watch)
+            and proof["signed_artifact_sha256"] != stack["signed_artifact_sha256"]
+            and proof["signed_executable_sha256"] == stack["signed_executable_sha256"])
+    return canonical({key: value for key, value in stack.items()
+                      if key not in {"extension_bundle_id", "extension_executable_sha256"}} | {
+        "profile": "watch_moments_internal", "roles": ["watch_moments"],
+        "signed_artifact_sha256": proof["signed_artifact_sha256"],
+        "signed_capability": "watch_moment_app_attest_v1",
+        "signed_app_attest_environment_marker": "development",
+    })
+
+
 def provenance_bytes(canonical_descriptor: bytes) -> bytes:
     """Domain-separated bytes to endorse; this operation is not an endorsement."""
     return canonical([DOMAIN, canonical_descriptor.decode("ascii")])

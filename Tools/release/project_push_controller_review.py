@@ -257,7 +257,7 @@ def _check_unsigned_bundle_identity(file, package, size):
 def run_internal_controller_reference(
     *, pin: ControllerPin, job: ControllerJobWitness, package: PackageWitness, private_unsigned_path: Path,
     signing_adapter: IsolatedUnsignedPackageSigner, publish_redacted: RedactedPublisher, now_ms: int, expires_at_ms: int,
-    paired_target=False, mobile_platform=None,
+    paired_target=False, mobile_platform=None, watch_candidate_readback=None,
 ) -> tuple[str, str]:
     """Only internal signed-tree profiles. An injected signer is never provided here."""
     _qualify(pin, job, package)
@@ -277,8 +277,10 @@ def run_internal_controller_reference(
     if with_widget:
         expected_profiles.add("ios_widget_internal")
     require(type(paired_target) is bool and (not paired_target or (with_widget and with_playback and mobile_platform == "ios")))
+    require((watch_candidate_readback is not None) is paired_target)
     if paired_target:
-        expected_profiles.add("watch_widget_internal")
+        require(callable(watch_candidate_readback))
+        expected_profiles.update(("watch_widget_internal", "watch_moments_internal"))
     initial = private_unsigned_path.lstat()
     require(stat.S_ISREG(initial.st_mode) and initial.st_nlink == 1 and initial.st_uid == os.getuid()
             and stat.S_IMODE(initial.st_mode) == 0o600 and 0 < initial.st_size <= MAX_UNSIGNED_BYTES)
@@ -295,7 +297,7 @@ def run_internal_controller_reference(
             for record in records:
                 item = json.loads(record)
                 require(item.get("profile") in expected_profiles and item.get("source_sha") == source
-                        and item.get("bundle_id") == ("dev.djconnect.ios.watch" if item["profile"] == "watch_widget_internal"
+                        and item.get("bundle_id") == ("dev.djconnect.ios.watch" if item["profile"] in ("watch_widget_internal", "watch_moments_internal")
                                                       else package.bundle_id) and item.get("build") == package.build)
                 profiles.add(item["profile"])
             require(profiles == expected_profiles and (not with_mac_widget or len(records) == 2))
@@ -324,7 +326,8 @@ def run_internal_controller_reference(
                         release_coordinates = replace(coordinates, expires_at_ms=release_expiry)
                     return emitter(privately_signed, release_coordinates, redacted_only,
                                    require_playback_role=with_playback, require_mobile_widget=True,
-                                   **({"paired_target": True} if paired_target else {}), **platform_options)
+                                   **({"paired_target": True, "watch_candidate": watch_candidate_readback()}
+                                      if paired_target else {}), **platform_options)
                 if with_playback:
                     return emitter(privately_signed, coordinates, redacted_only, require_playback_role=True, **platform_options)
                 return emitter(privately_signed, coordinates, redacted_only, **platform_options)
