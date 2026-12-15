@@ -655,6 +655,15 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             if post { response["operation_id"] = operation.uuidString.lowercased() }
             return (200, try JSONSerialization.data(withJSONObject: response))
         }
+        if scenario.hasPrefix("widgetReleaseOffer") {
+            if scenario == "widgetReleaseOfferLegacy" {
+                return (200, Data(#"{"contract_version":1,"ready":true}"#.utf8))
+            }
+            if scenario == "widgetReleaseOfferInvalid" {
+                return (200, Data(#"{"contract_version":1,"ready":true,"project_release_contract":2}"#.utf8))
+            }
+            return (200, Data(#"{"contract_version":1,"ready":true,"project_release_contract":1}"#.utf8))
+        }
         if scenario == "ordinaryInstall" {
             if count == 1 { return (428, Data()) }
             if count == 2 { return (409, Data()) }
@@ -947,4 +956,40 @@ extension SurfacePushHTTPTests {
         // No response path here constructs a context clock, role owner,
         // registration, native SDK candidate or background-read credential.
     }
+}
+
+@Test(.isolatedClientResources, arguments: [("widgetReleaseOfferCurrent", true), ("widgetReleaseOfferLegacy", false)])
+@MainActor func widgetReleaseLocatorUsesOnlyAnAdvertisedContract(_ scenario: String, _ expected: Bool) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let projectSupported = try await fixture.client().prepareWidgetFirstKey(
+        negotiatingProjectRelease: true, isCurrent: { true })
+    #expect(projectSupported == expected)
+    #expect(fixture.requests.first?.value(forHTTPHeaderField: "X-DJConnect-Widget-Release-Contract") == "1")
+}
+
+@Test(.isolatedClientResources)
+@MainActor func widgetReleaseRejectsAnUnknownContract() async {
+    let fixture = OrdinaryWidgetConsentFixture("widgetReleaseOfferInvalid")
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    await #expect(throws: DJConnectError.invalidResponse) {
+        try await fixture.client().prepareWidgetFirstKey(negotiatingProjectRelease: true, isCurrent: { true })
+    }
+}
+
+@Test func widgetReleaseLocatorPreservesTheExactSignedBuildAndPlatform() {
+    let locator = DJConnectWidgetProjectReleaseLocator(build: "812345", client: .ios,
+        mobilePlatform: "ipados", environment: .sandbox, negotiated: true)
+    #expect(locator?.fields == ["project_release_build": "812345", "project_release_platform": "ipados",
+                               "apns_environment": "sandbox"])
+    #expect(DJConnectWidgetProjectReleaseLocator(build: "0812345", client: .ios, mobilePlatform: "ipados",
+        environment: .sandbox, negotiated: true) == nil)
+    #expect(DJConnectWidgetProjectReleaseLocator(build: "812345", client: .ios, mobilePlatform: "watchos",
+        environment: .sandbox, negotiated: true) == nil)
+    #expect(DJConnectWidgetProjectReleaseLocator(build: "812345", client: .ios, mobilePlatform: "ipados",
+        environment: .sandbox, negotiated: false) == nil)
+    #expect(DJConnectWidgetProjectReleaseLocator(build: "812345", client: .ios, mobilePlatform: "ipados",
+        environment: .production, negotiated: true) == nil)
 }

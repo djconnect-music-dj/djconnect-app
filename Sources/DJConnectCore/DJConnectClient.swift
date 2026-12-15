@@ -1,5 +1,42 @@
 import Foundation
 import CryptoKit
+#if os(iOS) && canImport(UIKit)
+import UIKit
+#endif
+
+/// Locates the app's signed release in the catalog. Relay verifies provenance independently.
+public struct DJConnectWidgetProjectReleaseLocator: Sendable {
+    let build: String
+    let platform: String?
+    let environment: DJConnectPushEnvironment
+
+    init?(build: String?, client: DJConnectClientType, mobilePlatform: String?,
+          environment: DJConnectPushEnvironment, negotiated: Bool) {
+        guard negotiated, environment == .sandbox,
+              let build, build.range(of: #"\A[1-9][0-9]{0,19}\z"#, options: .regularExpression) != nil else { return nil }
+        switch client {
+        case .ios:
+            guard let mobilePlatform, ["ios", "ipados"].contains(mobilePlatform) else { return nil }
+            platform = mobilePlatform
+        case .macos:
+            platform = nil
+        case .watchos:
+            platform = "watchos"
+        default:
+            return nil
+        }
+        self.build = build
+        self.environment = environment
+    }
+
+    var fields: [String: String] {
+        var payload = ["project_release_build": build, "apns_environment": environment.rawValue]
+        payload["project_release_platform"] = platform
+        return payload
+    }
+
+    var journalSuffix: String { "-project-" + (platform ?? "macos") + "-" + build }
+}
 #if canImport(DeviceCheck) && (os(macOS) || ((os(iOS) || os(watchOS)) && !targetEnvironment(simulator)))
 import DeviceCheck
 #endif
@@ -709,20 +746,22 @@ public final class DJConnectClient: Sendable {
     }
 
     @MainActor
+    @discardableResult
     public func prepareWidgetFirstKey(
         installationProof: (@MainActor @Sendable () async throws -> String)? = nil,
+        negotiatingProjectRelease: Bool = false,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
-    ) async throws {
+    ) async throws -> Bool {
         do {
-            try await readWidgetInstallationReadiness(isCurrent: isCurrent)
-            return
+            return try await readWidgetInstallationReadiness(negotiatingProjectRelease: negotiatingProjectRelease,
+                                                             isCurrent: isCurrent)
         } catch DJConnectError.server(statusCode: 428, message: _) {
             guard let installationProof, isCurrent() else { throw DJConnectError.invalidResponse }
             let proof = try await installationProof()
             guard isCurrent() else { throw CancellationError() }
             do {
-                try await readWidgetInstallationReadiness(proof: proof, isCurrent: isCurrent)
-                return
+                return try await readWidgetInstallationReadiness(proof: proof,
+                    negotiatingProjectRelease: negotiatingProjectRelease, isCurrent: isCurrent)
             } catch DJConnectError.server(statusCode: 409, message: _) {
                 // Core accepted the proof and must read back the saved credential.
             }
@@ -731,8 +770,8 @@ public final class DJConnectClient: Sendable {
             try await Task.sleep(for: .milliseconds(delay))
             guard isCurrent() else { throw CancellationError() }
             do {
-                try await readWidgetInstallationReadiness(isCurrent: isCurrent)
-                return
+                return try await readWidgetInstallationReadiness(negotiatingProjectRelease: negotiatingProjectRelease,
+                                                                 isCurrent: isCurrent)
             } catch DJConnectError.server(statusCode: 503, message: _) {
                 continue
             }
@@ -741,14 +780,19 @@ public final class DJConnectClient: Sendable {
     }
 
     private func readWidgetInstallationReadiness(
-        proof: String? = nil, isCurrent: @escaping @MainActor @Sendable () -> Bool
-    ) async throws {
+        proof: String? = nil, negotiatingProjectRelease: Bool,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> Bool {
         let body = try widgetFirstKeyIdentity(installationProof: proof)
-        let data = try await widgetPairExchange(route: "pair-witness/bootstrap", body: body, isCurrent: isCurrent)
-        let fields = try RendezvousFlatJSON.parse(data, maximumBytes: 1024)
-        guard fields == ["contract_version": .integer(1), "ready": .bool(true)] else {
+        let data = try await widgetPairExchange(route: "pair-witness/bootstrap", body: body,
+            negotiatingWidgetProjectRelease: negotiatingProjectRelease, isCurrent: isCurrent)
+        var fields = try RendezvousFlatJSON.parse(data, maximumBytes: 1024)
+        let contract = fields.removeValue(forKey: "project_release_contract")
+        guard fields == ["contract_version": .integer(1), "ready": .bool(true)],
+              contract == nil || negotiatingProjectRelease && contract == .integer(1) else {
             throw DJConnectError.invalidResponse
         }
+        return contract == .integer(1)
     }
 
     public func requestWidgetFirstKeyChallenge(
@@ -767,6 +811,7 @@ public final class DJConnectClient: Sendable {
     public func registerWidgetFirstKey(
         _ challenge: WidgetFirstKeyChallenge, keyIdentifier: String, attestation: Data,
         apnsEnvironment: DJConnectPushEnvironment? = nil,
+        projectRelease: DJConnectWidgetProjectReleaseLocator? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Data {
         guard let key = Data(base64Encoded: keyIdentifier), key.count == 32,
@@ -775,7 +820,7 @@ public final class DJConnectClient: Sendable {
         }
         return try await widgetFirstKeyReceipt("register", challenge: challenge, proof: [
             "kind": "attestation", "key_id_b64": keyIdentifier, "proof_b64": attestation.base64EncodedString()
-        ], apnsEnvironment: apnsEnvironment, isCurrent: isCurrent)
+        ], apnsEnvironment: apnsEnvironment, projectRelease: projectRelease, isCurrent: isCurrent)
     }
 
     public func recoverWidgetFirstKey(
@@ -827,6 +872,22 @@ public final class DJConnectClient: Sendable {
         let ownerCurrent: @MainActor () -> Bool = {
             isCurrent() && (try? self.widgetPairingBinding(token: self.loadedToken())) == binding
         }
+        let environment = apnsEnvironment ?? .sandbox
+        let supportsProjectRelease = try await prepareWidgetFirstKey(installationProof: installationProof,
+            negotiatingProjectRelease: environment == .sandbox, isCurrent: ownerCurrent)
+        guard ownerCurrent() else { throw CancellationError() }
+        var platform: String?
+        #if os(iOS) && canImport(UIKit)
+        switch UIDevice.current.userInterfaceIdiom {
+        case .pad: platform = "ipados"
+        case .phone: platform = "ios"
+        default: break
+        }
+        #endif
+        let projectRelease = DJConnectWidgetProjectReleaseLocator(
+            build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+            client: identity.clientType, mobilePlatform: platform, environment: environment,
+            negotiated: supportsProjectRelease)
         let hadOriginalJournal = FileManager.default.fileExists(atPath:journal.path)
         let loadOriginal: () throws -> WidgetFirstKeyOperation.Record? = {
             let bytes: Data
@@ -846,8 +907,7 @@ public final class DJConnectClient: Sendable {
             guard bytes.count <= 65_536 else { throw DJConnectError.invalidResponse }
             try bytes.write(to: journal, options: .pushEnrollmentJournal)
         }, challenge: {
-            try await self.prepareWidgetFirstKey(installationProof: installationProof, isCurrent: isCurrent)
-            return try await self.requestWidgetFirstKeyChallenge(isCurrent: isCurrent)
+            try await self.requestWidgetFirstKeyChallenge(isCurrent: isCurrent)
         }, ownerCurrent: ownerCurrent, current: { challenge in
             ownerCurrent() && challenge.isCurrent() && challenge.pairingBinding == binding
         }, generateKey: {
@@ -856,7 +916,7 @@ public final class DJConnectClient: Sendable {
             try await service.attestKey(key, clientDataHash: hash)
         }, register: { challenge, key, proof in
             try await self.registerWidgetFirstKey(challenge, keyIdentifier: key, attestation: proof,
-                apnsEnvironment: apnsEnvironment, isCurrent: isCurrent)
+                apnsEnvironment: apnsEnvironment, projectRelease: projectRelease, isCurrent: isCurrent)
         }, status: { challenge in
             try await self.recoverWidgetFirstKey(challenge, isCurrent: isCurrent)
         })
@@ -876,7 +936,8 @@ public final class DJConnectClient: Sendable {
             }
             try original.challenge.validateReceipt(receipt)
             let realmSuffix = apnsEnvironment == .production ? "-production" : ""
-            let destination = directory.appendingPathComponent("reauthorization-" + sourceReference + realmSuffix)
+            let destination = directory.appendingPathComponent(
+                "reauthorization-" + sourceReference + realmSuffix + (projectRelease?.journalSuffix ?? ""))
             let load: () throws -> WidgetReauthorizationOperation.Record? = {
                 let bytes: Data
                 do { bytes = try Data(contentsOf:destination) }
@@ -892,7 +953,7 @@ public final class DJConnectClient: Sendable {
                 DJConnectOperationIdentity.uuidV7(milliseconds:Int(Date().timeIntervalSince1970*1000))
             },challenge:{ operation in
                 try await self.requestWidgetReauthorizationChallenge(operationID:operation,receipt:receipt,
-                    apnsEnvironment:apnsEnvironment,isCurrent:isCurrent)
+                    apnsEnvironment:apnsEnvironment,projectRelease:projectRelease,isCurrent:isCurrent)
             },assertion:{ key,hash in
                 // Existing real key only: no generateKey or attestKey path.
                 try await service.generateAssertion(key,clientDataHash:hash)
@@ -911,13 +972,18 @@ public final class DJConnectClient: Sendable {
 
     @MainActor func requestWidgetReauthorizationChallenge(operationID: String, receipt: Data,
         apnsEnvironment: DJConnectPushEnvironment? = nil,
+        projectRelease: DJConnectWidgetProjectReleaseLocator? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> WidgetReauthorizationOperation.Challenge {
         guard WidgetReauthorizationOperation.uuidV7(operationID), receipt.count <= 4096 else { throw DJConnectError.invalidResponse }
         try DJConnectSurfacePushJSON.validate(receipt)
         let object = try JSONSerialization.jsonObject(with:receipt)
         var payload: [String: Any] = ["contract_version":1,"device_id":identity.deviceID,
             "client_type":identity.clientType.rawValue,"operation_id":operationID,"first_key_receipt":object]
-        if apnsEnvironment == .production { payload["apns_environment"] = DJConnectPushEnvironment.production.rawValue }
+        if let projectRelease {
+            for (key, value) in projectRelease.fields { payload[key] = value }
+        } else if apnsEnvironment == .production {
+            payload["apns_environment"] = DJConnectPushEnvironment.production.rawValue
+        }
         let body = try WidgetReauthorizationOperation.canonical(payload)
         let started = ProcessInfo.processInfo.systemUptime
         let data = try await widgetPairExchange(route:"challenge",body:body,reauthorization:true,isCurrent:isCurrent)
@@ -944,13 +1010,18 @@ public final class DJConnectClient: Sendable {
     private func widgetFirstKeyReceipt(
         _ action: String, challenge: WidgetFirstKeyChallenge, proof: [String: String]?,
         apnsEnvironment: DJConnectPushEnvironment? = nil,
+        projectRelease: DJConnectWidgetProjectReleaseLocator? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Data {
         var payload: [String: Any] = ["contract_version": 1, "device_id": identity.deviceID,
                                       "client_type": identity.clientType.rawValue, "operation_id": challenge.operationID]
         if let proof { payload["apple_proof"] = proof }
-        if action == "register", apnsEnvironment == .production {
-            payload["apns_environment"] = DJConnectPushEnvironment.production.rawValue
+        if action == "register" {
+            if let projectRelease {
+                for (key, value) in projectRelease.fields { payload[key] = value }
+            } else if apnsEnvironment == .production {
+                payload["apns_environment"] = DJConnectPushEnvironment.production.rawValue
+            }
         }
         let body = try JSONSerialization.data(withJSONObject: payload)
         guard body.count <= 32_768 else { throw DJConnectError.invalidResponse }
@@ -1177,6 +1248,7 @@ public final class DJConnectClient: Sendable {
         route: String, body: Data?, expectedPairing: Data? = nil, reauthorization: Bool = false,
         query: [URLQueryItem] = [],
         negotiatingWidgetConsentEpoch: Bool = false,
+        negotiatingWidgetProjectRelease: Bool = false,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Data {
         #if os(watchOS)
@@ -1203,6 +1275,9 @@ public final class DJConnectClient: Sendable {
         }
         if negotiatingWidgetConsentEpoch {
             request.setValue("2", forHTTPHeaderField: "X-DJConnect-Widget-Consent-Contract")
+        }
+        if negotiatingWidgetProjectRelease {
+            request.setValue("1", forHTTPHeaderField: "X-DJConnect-Widget-Release-Contract")
         }
         let current: @MainActor @Sendable () -> Bool = {
             isCurrent() && (try? self.tokenStore.loadToken()) == originalToken
