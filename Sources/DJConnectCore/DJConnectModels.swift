@@ -3,7 +3,7 @@ import CoreFoundation
 
 public enum DJConnectApplicationVersion {
     /// Public app version declared by the Apple project. The protocol is versioned independently.
-    public static let publicReleaseIdentity = "4.1.37"
+    public static let publicReleaseIdentity = "4.1.38"
 
     public static var releaseVersion: String {
         bundleValue(for: "CFBundleShortVersionString")
@@ -8338,7 +8338,7 @@ public extension DJConnectEnvelope {
         musicBackendRevision = try values.decodeIfPresent(Int.self, forKey: .musicBackendRevision)
         musicBackendCapabilities = try values.decodeIfPresent(DJConnectMusicBackendCapabilities.self, forKey: .musicBackendCapabilities)
         musicTargetPlayer = try values.decodeIfPresent(DJConnectMusicTargetPlayer.self, forKey: .musicTargetPlayer)
-        musicBackendError = try values.decodeIfPresent(String.self, forKey: .musicBackendError)
+        musicBackendError = values.decodeMusicBackendErrorIfPresent(.musicBackendError)
         clientType = try values.decodeIfPresent(DJConnectClientType.self, forKey: .clientType)
         deviceLanguage = try values.decodeIfPresent(String.self, forKey: .deviceLanguage)
         language = try values.decodeIfPresent(String.self, forKey: .language)

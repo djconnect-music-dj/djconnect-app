@@ -148,6 +148,39 @@ private func pairingRecoveryClient(_ wire: PairingRecoveryWire, token: DJConnect
     #expect(wire.requests == ["/api/djconnect/v1/status"])
 }
 
+@Test(.isolatedClientResources, arguments: [true, false])
+@MainActor func pairingCompletesWithStructuredMusicBackendError(includesMessage: Bool) async throws {
+    let code = "music_backend_not_configured"
+    let message = "Kies een muziekbackend"
+    var backendError = ["code": code]
+    if includesMessage { backendError["message"] = message }
+    let status = try JSONSerialization.data(withJSONObject: [
+        "success": true,
+        "ha_install_id": "final-install",
+        "ha_major_minor": "4.1",
+        "integration_version": "4.1.32",
+        "backend_available": false,
+        "music_backend": "later_manual",
+        "music_backend_available": false,
+        "music_backend_error": backendError,
+        "playback": ["has_playback": false],
+    ])
+    let wire = PairingRecoveryWire { _, _ in (200, status) }
+    defer { wire.close() }
+    let (model, defaults, token, suite) = try pendingPairingModel(wire.session())
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    try await model.waitForHomeAssistantPairingCompletion(client: pairingRecoveryClient(wire, token: token))
+
+    #expect(model.pairingStatus == .paired)
+    #expect(!model.backendAvailable)
+    #expect(model.musicBackendSummary.musicBackendError == (includesMessage ? message : code))
+    #expect(defaults.string(forKey: "DJConnectHAInstallID") == "final-install")
+    #expect(!defaults.bool(forKey: "DJConnectHomeAssistantSetupPending"))
+    #expect(try token.loadToken() == "accepted-fixture-token")
+    #expect(wire.requests == ["/api/djconnect/v1/status"])
+}
+
 @Test(.isolatedClientResources) @MainActor func pairingCompletionDoesNotAdmitIncompatibleIntegrationVersion() async throws {
     let wire = PairingRecoveryWire { _, _ in
         (200, Data(#"{"success":true,"ha_install_id":"final-install","ha_major_minor":"3.2"}"#.utf8))
