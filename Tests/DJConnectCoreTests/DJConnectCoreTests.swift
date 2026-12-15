@@ -14600,6 +14600,34 @@ private extension String {
     #expect(registrations.payloads.map { $0["push_environment"] as? String } == ["production", "production"])
 }
 
+@MainActor @Test(.isolatedClientResources)
+func grantedSystemPermissionRegistersTestPushWithoutOtherAlertChoices() async throws {
+    let defaults = try testDefaults()
+    let host = "test-push-permission.local"
+    let registrations = RequestJSONRecorder()
+    let session = mockSession(host: host) { request in
+        if request.url?.path == "/api/djconnect/v1/push/register" {
+            try registrations.append(request)
+            return (try httpResponse(for: request, statusCode: 200),
+                    Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8))
+        }
+        return (try httpResponse(for: request, statusCode: 404), Data())
+    }
+    let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
+    model.useVisiblePushSigningEnvironmentForTests(.sandbox)
+    model.handleRemoteNotificationDeviceToken(Data([1, 2]))
+    #expect(registrations.payloads.isEmpty)
+    model.requestRemoteNotificationRegistration(readPermission: { .granted })
+    for _ in 0..<100 where !defaults.bool(forKey: "DJConnectPushRegistered") {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let registration = try #require(registrations.payloads.first)
+    #expect(registrations.payloads.count == 1)
+    #expect(registration["test_push_authorized"] as? Bool == true)
+    #expect(registration["categories"] as? [String] == [])
+    #expect(registration["push_environment"] as? String == "sandbox")
+}
+
 @MainActor @Test(.isolatedClientResources) func obsoletePushRegistrationCannotReconfirmAfterUnpairing() async throws {
     let defaults = try visiblePushOptInDefaults(), gate = PushReplyGate()
     let session = mockSession(host: "push-unpaired.local") { request in
