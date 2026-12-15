@@ -257,7 +257,7 @@ def _check_unsigned_bundle_identity(file, package, size):
 def run_internal_controller_reference(
     *, pin: ControllerPin, job: ControllerJobWitness, package: PackageWitness, private_unsigned_path: Path,
     signing_adapter: IsolatedUnsignedPackageSigner, publish_redacted: RedactedPublisher, now_ms: int, expires_at_ms: int,
-    paired_target=False, mobile_platform=None, watch_candidate_readback=None,
+    paired_target=False, mobile_platform=None, watch_candidate_readback=None, mac_release_target=False,
 ) -> tuple[str, str]:
     """Only internal signed-tree profiles. An injected signer is never provided here."""
     _qualify(pin, job, package)
@@ -273,6 +273,7 @@ def run_internal_controller_reference(
     with_widget = package.platform == "ios" and pin.mobile_widget_role
     with_playback = package.platform == "ios" and pin.mobile_playback_activity_role
     with_mac_widget = package.platform == "macos" and pin.macos_widget_role
+    require(type(mac_release_target) is bool and (not mac_release_target or with_mac_widget))
     expected_profiles = {demand_profile, "macos_widget_internal"} if with_mac_widget else {demand_profile}
     if with_widget:
         expected_profiles.add("ios_widget_internal")
@@ -313,7 +314,15 @@ def run_internal_controller_reference(
                 # Signature, full stable tree and exact signed executable are
                 # read inside the signer's same isolated staging lifetime.
                 if with_mac_widget:
-                    return emitter(privately_signed, coordinates, redacted_only, require_widget_role=True)
+                    release_coordinates = coordinates
+                    if mac_release_target:
+                        from project_macos_release_descriptor import signed_macos_release_expiry
+                        from signed_host_distribution import signed_tree_sha256
+                        original_tree = signed_tree_sha256(privately_signed)
+                        release_expiry = signed_macos_release_expiry(privately_signed, now_ms=now_ms)
+                        require(signed_tree_sha256(privately_signed) == original_tree)
+                        release_coordinates = replace(coordinates, expires_at_ms=release_expiry)
+                    return emitter(privately_signed, release_coordinates, redacted_only, require_widget_role=True)
                 if with_widget:
                     release_coordinates = coordinates
                     if mobile_platform is not None:

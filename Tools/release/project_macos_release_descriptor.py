@@ -5,7 +5,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 
-from project_push_release_descriptor import KIND, MAX_SAFE_INTEGER
+from project_push_release_descriptor import KIND, MAX_SAFE_INTEGER, profile_and_leaf_expiry_ms
 from protected_watch_moment_relay import verified_cms
 from protected_watch_moment_signing_plan import _read_regular
 from signed_iphone_host_receipt import (
@@ -95,6 +95,20 @@ def _widget_executable(app, *, host_leaf, build, now_ms, expires_at_ms, host_exe
     digest = bounded_file_sha256(executable_dir / name, 134_217_728)
     require(digest != host_executable)
     return digest
+
+
+def signed_macos_release_expiry(app: Path, *, now_ms: int) -> int:
+    """Read the exact signed Mac host and its WidgetKit extension's deadlines."""
+    plugin = app / "Contents" / "PlugIns"
+    widget = plugin / "DJConnectWidget.appex"
+    require(plugin.is_dir() and not plugin.is_symlink() and widget.is_dir() and not widget.is_symlink())
+    _, _, host_profile, host_leaf = _read_mac_role(app)
+    _, _, widget_profile, widget_leaf = _read_mac_widget_role(widget)
+    require(type(host_leaf) is bytes and bool(host_leaf) and host_leaf == widget_leaf)
+    deadline = min(profile_and_leaf_expiry_ms(host_profile, host_leaf),
+                   profile_and_leaf_expiry_ms(widget_profile, widget_leaf))
+    require(now_ms < deadline <= MAX_SAFE_INTEGER)
+    return deadline
 
 
 def inspect_development_macos_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms,

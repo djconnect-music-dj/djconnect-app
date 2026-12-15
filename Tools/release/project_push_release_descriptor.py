@@ -136,10 +136,30 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, re
     return tuple(out)
 
 
-def signed_mobile_release_expiry(app: Path, *, now_ms: int, paired_target: bool) -> int:
-    """Bound published mobile provenance by the exact installed signing material."""
+def profile_and_leaf_expiry_ms(profile, leaf) -> int:
+    """Return the earlier verified profile or signing leaf deadline."""
     from datetime import datetime, timezone
     import subprocess
+
+    def expiry_ms(date):
+        require(isinstance(date, datetime))
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        return int(date.timestamp() * 1000)
+
+    certificates = profile.get("DeveloperCertificates")
+    require(profile.get("TeamIdentifier") == [TEAM_ID] and type(certificates) is list and leaf in certificates)
+    end = subprocess.check_output(
+        ["/usr/bin/openssl", "x509", "-inform", "DER", "-noout", "-enddate"],
+        input=leaf, stderr=subprocess.DEVNULL, timeout=10,
+    ).decode("ascii").strip()
+    require(end.startswith("notAfter="))
+    certificate_expiry = datetime.strptime(end.removeprefix("notAfter="), "%b %d %H:%M:%S %Y GMT")
+    return min(expiry_ms(profile.get("ExpirationDate")), expiry_ms(certificate_expiry))
+
+
+def signed_mobile_release_expiry(app: Path, *, now_ms: int, paired_target: bool) -> int:
+    """Bound published mobile provenance by the exact installed signing material."""
     from protected_watch_moment_relay import app_targets, verified_cms
     from protected_watch_moment_signing_plan import _read_regular
     from signed_macos_widget_distribution import read_macos_signing_leaf
@@ -152,26 +172,12 @@ def signed_mobile_release_expiry(app: Path, *, now_ms: int, paired_target: bool)
         require(plugins.is_dir() and not plugins.is_symlink())
         bundles = [app, plugins / "DJConnectWidget.appex"]
 
-    def expiry_ms(date):
-        require(isinstance(date, datetime))
-        if date.tzinfo is None:
-            date = date.replace(tzinfo=timezone.utc)
-        return int(date.timestamp() * 1000)
-
     expiries = []
     for bundle in bundles:
         require(bundle.is_dir() and not bundle.is_symlink())
         profile = verified_cms(_read_regular(bundle / "embedded.mobileprovision", 1_048_576))
-        leaf = read_macos_signing_leaf(bundle)
-        certificates = profile.get("DeveloperCertificates")
-        require(profile.get("TeamIdentifier") == [TEAM_ID] and type(certificates) is list and leaf in certificates)
-        end = subprocess.check_output(
-            ["/usr/bin/openssl", "x509", "-inform", "DER", "-noout", "-enddate"],
-            input=leaf, stderr=subprocess.DEVNULL, timeout=10,
-        ).decode("ascii").strip()
-        require(end.startswith("notAfter="))
-        certificate_expiry = datetime.strptime(end.removeprefix("notAfter="), "%b %d %H:%M:%S %Y GMT")
-        expiries.extend((expiry_ms(profile.get("ExpirationDate")), expiry_ms(certificate_expiry)))
+        expiry = profile_and_leaf_expiry_ms(profile, read_macos_signing_leaf(bundle))
+        expiries.append(expiry)
     deadline = min(expiries)
     require(now_ms < deadline <= MAX_SAFE_INTEGER)
     return deadline

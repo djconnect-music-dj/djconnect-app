@@ -423,6 +423,10 @@ def _reviewed_mobile_platform(review):
     return {"iphone": "ios", "ipad": "ipados", "ipad-mini": "ipados"}.get(review.target)
 
 
+def _reviewed_mac_target(review):
+    return review is not None and review.target in ("macmini", "macbook")
+
+
 def run_authenticated_development_release(
     *, pin, job, collector_policy, signer_policy, seal, signature, qualification, packaging,
     asset, source, private_unsigned_path, publish_redacted, now_ms, expires_at_ms, exclusive_job_guard=None,
@@ -490,6 +494,7 @@ def run_authenticated_development_release(
         pin=pin, job=job, package=package, private_unsigned_path=private_unsigned_path, signing_adapter=signer,
         paired_target=ipad_review is not None and ipad_review.target == "iphone",
         watch_candidate_readback=(lambda: verified_watch) if mobile_platform == "ios" else None,
+        **({"mac_release_target": True} if _reviewed_mac_target(ipad_review) else {}),
         **({"mobile_platform": mobile_platform} if mobile_platform is not None else {}),
         publish_redacted=publish_redacted, now_ms=now_ms, expires_at_ms=expires_at_ms,
     )
@@ -507,7 +512,8 @@ def run_authenticated_development_handoff(*, pin, job, source, now_ms, expires_a
         read_by_id=read_by_id, require_playback_role=pin.mobile_playback_activity_role,
         require_mobile_widget=pin.mobile_widget_role, mobile_platform=_reviewed_mobile_platform(admission.get("ipad_review")),
         require_watch_widget=_reviewed_mobile_platform(admission.get("ipad_review")) == "ios",
-        require_watch_moments=_reviewed_mobile_platform(admission.get("ipad_review")) == "ios")
+        require_watch_moments=_reviewed_mobile_platform(admission.get("ipad_review")) == "ios",
+        allow_mac_release_expiry=_reviewed_mac_target(admission.get("ipad_review")))
     receipt_ids = run_authenticated_development_release(pin=pin, job=job, source=source,
         now_ms=now_ms, expires_at_ms=expires_at_ms, publish_redacted=publisher,
         exclusive_job_guard=lambda: exclusive_job_is_current(coordinates), **admission)

@@ -28,7 +28,7 @@ class ScopedUploadReceipt:
 class ProtectedAppleRedactedHandoff:
     """Bind the existing redacted emitter to an independently scoped writer."""
 
-    def __init__(self, *, coordinates, exclusive_job_is_current, upload_exact_member, read_by_id, require_playback_role=False, require_mobile_widget=False, mobile_platform=None, require_watch_widget=False, require_watch_moments=False):
+    def __init__(self, *, coordinates, exclusive_job_is_current, upload_exact_member, read_by_id, require_playback_role=False, require_mobile_widget=False, mobile_platform=None, require_watch_widget=False, require_watch_moments=False, allow_mac_release_expiry=False):
         require(type(coordinates) is ProtectedRunCoordinates)
         require(type(require_playback_role) is bool)
         require(type(require_mobile_widget) is bool)
@@ -36,6 +36,9 @@ class ProtectedAppleRedactedHandoff:
         require(type(require_watch_widget) is bool and (not require_watch_widget
                 or require_mobile_widget and require_playback_role and mobile_platform == "ios"))
         require(type(require_watch_moments) is bool and (not require_watch_moments or require_watch_widget))
+        require(type(allow_mac_release_expiry) is bool and (not allow_mac_release_expiry
+                or mobile_platform is None and not require_mobile_widget and not require_playback_role))
+        self.allow_mac_release_expiry = allow_mac_release_expiry
         self.require_watch_moments = require_watch_moments
         self.require_watch_widget = require_watch_widget
         self.mobile_platform = mobile_platform
@@ -73,6 +76,7 @@ class ProtectedAppleRedactedHandoff:
             require(type(items) is list and 1 <= len(items) <= 8)
             digests = []
             pairs = {}
+            mac_rows = {}
             watch_widget = None
             watch_moments = None
             for item in items:
@@ -117,7 +121,7 @@ class ProtectedAppleRedactedHandoff:
                         and valid(DIGEST, descriptor["signed_executable_sha256"])
                         and type(descriptor["expires_at_ms"]) is int
                         and (c.now_ms < descriptor["expires_at_ms"] <= 2**53 - 1
-                             if self.mobile_platform is not None
+                             if self.mobile_platform is not None or self.allow_mac_release_expiry
                              else descriptor["expires_at_ms"] == c.expires_at_ms))
                 if widget:
                     require(descriptor["extension_bundle_id"] == descriptor["bundle_id"] + (".complications" if watch else ".track-insight-widget")
@@ -132,6 +136,9 @@ class ProtectedAppleRedactedHandoff:
                 elif self.require_mobile_widget:
                     require(mobile and (platform, widget) not in pairs)
                     pairs[platform, widget] = descriptor
+                if self.allow_mac_release_expiry:
+                    require(platform == "macos" and profile not in mac_rows)
+                    mac_rows[profile] = descriptor
                 digests.append(hashlib.sha256(item.encode("ascii")).hexdigest())
             if self.require_mobile_widget:
                 families = {platform for platform, _ in pairs}
@@ -139,6 +146,11 @@ class ProtectedAppleRedactedHandoff:
                         and len({d["extension_executable_sha256"] for (_, w), d in pairs.items() if w}) == 1
                         and len({(d["signed_artifact_sha256"], d["signed_executable_sha256"], d["build"], d["expires_at_ms"])
                                  for d in pairs.values()}) == 1)
+            if self.allow_mac_release_expiry:
+                require(set(mac_rows) == {"macos_internal", "macos_widget_internal"})
+                host = mac_rows["macos_internal"]
+                widget = mac_rows["macos_widget_internal"]
+                require(all(host[k] == widget[k] for k in ("build", "signed_artifact_sha256", "signed_executable_sha256", "expires_at_ms")))
             require((watch_widget is not None) is self.require_watch_widget)
             if watch_widget is not None:
                 phone, widget = pairs["ios", False], pairs["ios", True]
