@@ -11,7 +11,7 @@ import hashlib
 from pathlib import Path
 
 from signed_host_distribution import (
-    BUNDLE_ID, DISTRIBUTIONS, IOS_WIDGET, SIGNING_REQUIREMENT, TEAM_ID, build_receipt,
+    BUNDLE_ID, DISTRIBUTIONS, IOS_WIDGET, SIGNING_REQUIREMENT, TEAM_ID, WATCH_HOST, WATCH_WIDGET, build_receipt,
     read_signed_host, signed_executable_sha256, signed_tree_sha256, widget_distribution,
 )
 from signed_iphone_host_receipt import REPOSITORY, canonical, require, valid
@@ -47,7 +47,7 @@ def _receipt(document):
     return payload
 
 
-def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, require_playback_role=False, require_mobile_widget=False):
+def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, require_playback_role=False, require_mobile_widget=False, require_watch_widget=False):
     """Project outputs of the existing verified readers, never arbitrary receipts."""
     host = _receipt(host_document)
     require(HOST_FIELDS <= host.keys() <= HOST_FIELDS | SCOPES.keys())
@@ -94,6 +94,8 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, re
     require(type(require_mobile_widget) is bool)
     if require_mobile_widget:
         require(not public and widgets is not None and 2 in families)
+    if require_watch_widget:
+        require(require_mobile_widget and not public and 1 in families)
     if widgets is not None:
         payload = _receipt(widgets)
         require(set(payload) == WIDGET_SHARED | {"schema_version", "kind", "host_receipt_sha256", "widget_targets"}
@@ -103,7 +105,7 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, re
         targets = payload["widget_targets"]
         require(type(targets) is list and all(type(target) is dict for target in targets))
         mobile = [target for target in targets if target.get("client_type") == "ios"]
-        require(len(mobile) == 1 and (not require_mobile_widget or len(targets) == 1))
+        require(len(mobile) == 1 and (not require_mobile_widget or len(targets) == 1 + int(require_watch_widget)))
         target = mobile[0]
         require(set(target) == {"client_type", "device_families", "host", "extension"}
                 and target["device_families"] == families
@@ -117,9 +119,68 @@ def _mobile_projection(host_document, *, expires_at_ms, now_ms, widgets=None, re
                 "profile": "ios_widget_testflight" if public else "ios_widget_internal", "platform": platform, "roles": ["widgetkit"],
                 "extension_bundle_id": IOS_WIDGET, "extension_executable_sha256": extension["executable_sha256"],
             }) for platform in platforms)
-        # Watch extension/APNs != independent Watch host App Attest; neither
-        # native Watch Moments nor Watch Smart Stack is promoted by this reader.
+        if require_watch_widget:
+            watches = [target for target in targets if target.get("client_type") == "watchos"]
+            require(len(watches) == 1 and set(watches[0]) == {"client_type", "host", "extension"})
+            watch, complication = watches[0]["host"], watches[0]["extension"]
+            require(all(type(role) is dict and set(role) == {"bundle_id","executable_sha256"}
+                        and valid(DIGEST, role["executable_sha256"]) for role in (watch, complication)))
+            require(watch["bundle_id"] == WATCH_HOST and complication["bundle_id"] == WATCH_WIDGET
+                    and len({host["signed_executable_sha256"], extension["executable_sha256"],
+                             watch["executable_sha256"], complication["executable_sha256"]}) == 4)
+            out.append(canonical(base | {
+                "profile": "watch_widget_internal", "platform": "watchos", "bundle_id": WATCH_HOST,
+                "roles": ["watch_smart_stack"], "signed_executable_sha256": watch["executable_sha256"],
+                "extension_bundle_id": WATCH_WIDGET, "extension_executable_sha256": complication["executable_sha256"],
+            }))
     return tuple(out)
+
+
+def profile_and_leaf_expiry_ms(profile, leaf) -> int:
+    """Return the earlier verified profile or signing leaf deadline."""
+    from datetime import datetime, timezone
+    import subprocess
+
+    def expiry_ms(date):
+        require(isinstance(date, datetime))
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        return int(date.timestamp() * 1000)
+
+    certificates = profile.get("DeveloperCertificates")
+    require(profile.get("TeamIdentifier") == [TEAM_ID] and type(certificates) is list and leaf in certificates)
+    end = subprocess.check_output(
+        ["/usr/bin/openssl", "x509", "-inform", "DER", "-noout", "-enddate"],
+        input=leaf, stderr=subprocess.DEVNULL, timeout=10,
+    ).decode("ascii").strip()
+    require(end.startswith("notAfter="))
+    certificate_expiry = datetime.strptime(end.removeprefix("notAfter="), "%b %d %H:%M:%S %Y GMT")
+    return min(expiry_ms(profile.get("ExpirationDate")), expiry_ms(certificate_expiry))
+
+
+def signed_mobile_release_expiry(app: Path, *, now_ms: int, paired_target: bool) -> int:
+    """Bound published mobile provenance by the exact installed signing material."""
+    from protected_watch_moment_relay import app_targets, verified_cms
+    from protected_watch_moment_signing_plan import _read_regular
+    from signed_macos_widget_distribution import read_macos_signing_leaf
+
+    if paired_target:
+        watch, widgets = app_targets(app)
+        bundles = [app, watch, *(bundle for bundle, _ in widgets)]
+    else:
+        plugins = app / "PlugIns"
+        require(plugins.is_dir() and not plugins.is_symlink())
+        bundles = [app, plugins / "DJConnectWidget.appex"]
+
+    expiries = []
+    for bundle in bundles:
+        require(bundle.is_dir() and not bundle.is_symlink())
+        profile = verified_cms(_read_regular(bundle / "embedded.mobileprovision", 1_048_576))
+        expiry = profile_and_leaf_expiry_ms(profile, read_macos_signing_leaf(bundle))
+        expiries.append(expiry)
+    deadline = min(expiries)
+    require(now_ms < deadline <= MAX_SAFE_INTEGER)
+    return deadline
 
 
 def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_id, run_attempt, expires_at_ms, now_ms, require_playback_role=False, require_mobile_widget=False, paired_target=False):
@@ -139,16 +200,54 @@ def inspect_development_mobile_tree(app: Path, *, source_sha, workflow_sha, run_
         if paired_target:
             from protected_watch_moment_relay import app_targets
             require(paired_target is True and require_playback_role)
-            app_targets(app)
+            watch_app, _ = app_targets(app)
+            _, watch_entitlements = read_signed_host(watch_app, signing_requirement=SIGNING_REQUIREMENT)
+            require(watch_entitlements.get("com.apple.developer.devicecheck.appattest-environment") == "development")
         else:
             require(not watch.exists() and not watch.is_symlink())
         groups = entitlements.get("com.apple.security.application-groups")
         require(type(groups) is list and "group.dev.djconnect" in groups)
-        widgets = widget_distribution(app, host, include_watch=False, standalone_ipad=True)
+        widgets = widget_distribution(app, host, include_watch=paired_target, standalone_ipad=True)
         require(signed_tree_sha256(app) == before)
     return _mobile_projection(host, expires_at_ms=expires_at_ms, now_ms=now_ms,
                               widgets=widgets, require_mobile_widget=require_mobile_widget,
-                              require_playback_role=require_playback_role)
+                              require_playback_role=require_playback_role, require_watch_widget=paired_target)
+
+
+def project_verified_watch_moments(app, stack, candidate, *, workflow_sha, run_id, run_attempt):
+    """Project the paired signer's exact post-signing verification result."""
+    from protected_watch_moment_evidence import FACTS_KEYS
+    from protected_watch_moment_relay import app_targets
+
+    require(type(candidate) is dict and set(candidate) == {"candidate_evidence", "policy_projection"})
+    proof = candidate["candidate_evidence"]
+    policy = candidate["policy_projection"]
+    require(type(proof) is dict and type(policy) is dict
+            and set(proof) == set(FACTS_KEYS) | {"kind", "schema_version", "platform", "bundle_id", "team_id",
+                "signed_build", "distribution", "apns_environment", "aps_environment_entitlement",
+                "app_attest_environment_entitlement", "signed_artifact_sha256", "signed_provisioning_profile_sha256",
+                "signed_executable_sha256"}
+            and policy.get("protected_release_receipt_sha256") == hashlib.sha256(canonical(proof)).hexdigest())
+    watch, _ = app_targets(app)
+    require(proof["kind"] == "ordinary_watch_moment_signed_distribution_v1"
+            and proof["schema_version"] == 1 and proof["repository"] == REPOSITORY
+            and proof["relay_source_sha"] == workflow_sha and proof["run_id"] == run_id
+            and proof["run_attempt"] == run_attempt
+            and proof["candidate_sha"] == stack["source_sha"]
+            and proof["signed_build"] == stack["build"] and proof["team_id"] == TEAM_ID
+            and proof["platform"] == "watchos" and proof["bundle_id"] == WATCH_HOST
+            and proof["distribution"] == "development" and proof["apns_environment"] == "sandbox"
+            and proof["aps_environment_entitlement"] == proof["app_attest_environment_entitlement"] == "development"
+            and proof["signed_artifact_sha256"] == signed_tree_sha256(watch)
+            and proof["signed_artifact_sha256"] != stack["signed_artifact_sha256"]
+            and proof["signed_executable_sha256"] == stack["signed_executable_sha256"])
+    return canonical({key: value for key, value in stack.items()
+                      if key not in {"extension_bundle_id", "extension_executable_sha256"}} | {
+        "profile": "watch_moments_internal", "roles": ["watch_moments"],
+        "signed_artifact_sha256": proof["signed_artifact_sha256"],
+        "signed_capability": "watch_moment_app_attest_v1",
+        "signed_app_attest_environment_marker": "development",
+    })
 
 
 def provenance_bytes(canonical_descriptor: bytes) -> bytes:

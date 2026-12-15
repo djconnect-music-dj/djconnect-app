@@ -89,6 +89,23 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
             with self.subTest(case=n), patch.object(mac, "_read_mac_role", return_value=fixture), self.assertRaises(InvalidReceipt):
                 self.inspect(app)
 
+    def test_signed_mac_deadline_uses_both_profiles_and_same_leaf(self):
+        app, info, grants, profile, leaf, _ = self.inputs()
+        widget = app / "Contents" / "PlugIns" / "DJConnectWidget.appex"
+        widget.mkdir(parents=True)
+        for widget_seconds, expected in ((7, 7000), (9, 8000)):
+            widget_profile = profile | {"ExpirationDate": datetime.fromtimestamp(widget_seconds, timezone.utc)}
+            with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)), \
+                 patch.object(mac, "_read_mac_widget_role", return_value=({}, {}, widget_profile, leaf)), \
+                 patch("subprocess.check_output", return_value=b"notAfter=Jan  1 00:00:08 1970 GMT"):
+                self.assertEqual(mac.signed_macos_release_expiry(app, now_ms=1000), expected)
+                with self.assertRaises(InvalidReceipt):
+                    mac.signed_macos_release_expiry(app, now_ms=expected)
+        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)), \
+             patch.object(mac, "_read_mac_widget_role", return_value=({}, {}, profile, b"wrong signed leaf")), \
+             self.assertRaises(InvalidReceipt):
+            mac.signed_macos_release_expiry(app, now_ms=1000)
+
     def test_mutated_non_executable_member_invalidates_complete_signed_tree(self):
         app, info, grants, profile, leaf, _ = self.inputs()
         extra = app / "Contents" / "Resources"

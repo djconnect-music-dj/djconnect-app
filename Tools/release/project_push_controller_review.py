@@ -6,7 +6,7 @@ Never call this with candidate-supplied run/asset facts or a caller-supplied
 controller pin. No configured pins or operational entry point are present.
 """
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -257,7 +257,7 @@ def _check_unsigned_bundle_identity(file, package, size):
 def run_internal_controller_reference(
     *, pin: ControllerPin, job: ControllerJobWitness, package: PackageWitness, private_unsigned_path: Path,
     signing_adapter: IsolatedUnsignedPackageSigner, publish_redacted: RedactedPublisher, now_ms: int, expires_at_ms: int,
-    paired_target=False,
+    paired_target=False, mobile_platform=None, watch_candidate_readback=None, mac_release_target=False,
 ) -> tuple[str, str]:
     """Only internal signed-tree profiles. An injected signer is never provided here."""
     _qualify(pin, job, package)
@@ -268,13 +268,20 @@ def run_internal_controller_reference(
     demand_profile = "ios_internal" if package.platform == "ios" else "macos_internal"
     require(type(pin.macos_widget_role) is bool and type(pin.mobile_playback_activity_role) is bool)
     require(type(pin.mobile_widget_role) is bool)
+    require(mobile_platform is None or (package.platform == "ios" and mobile_platform in ("ios", "ipados")))
+    platform_options = {"mobile_platform": mobile_platform} if mobile_platform is not None else {}
     with_widget = package.platform == "ios" and pin.mobile_widget_role
     with_playback = package.platform == "ios" and pin.mobile_playback_activity_role
     with_mac_widget = package.platform == "macos" and pin.macos_widget_role
+    require(type(mac_release_target) is bool and (not mac_release_target or with_mac_widget))
     expected_profiles = {demand_profile, "macos_widget_internal"} if with_mac_widget else {demand_profile}
     if with_widget:
         expected_profiles.add("ios_widget_internal")
-    require(type(paired_target) is bool and (not paired_target or (with_widget and with_playback)))
+    require(type(paired_target) is bool and (not paired_target or (with_widget and with_playback and mobile_platform == "ios")))
+    require((watch_candidate_readback is not None) is paired_target)
+    if paired_target:
+        require(callable(watch_candidate_readback))
+        expected_profiles.update(("watch_widget_internal", "watch_moments_internal"))
     initial = private_unsigned_path.lstat()
     require(stat.S_ISREG(initial.st_mode) and initial.st_nlink == 1 and initial.st_uid == os.getuid()
             and stat.S_IMODE(initial.st_mode) == 0o600 and 0 < initial.st_size <= MAX_UNSIGNED_BYTES)
@@ -291,7 +298,8 @@ def run_internal_controller_reference(
             for record in records:
                 item = json.loads(record)
                 require(item.get("profile") in expected_profiles and item.get("source_sha") == source
-                        and item.get("bundle_id") == package.bundle_id and item.get("build") == package.build)
+                        and item.get("bundle_id") == ("dev.djconnect.ios.watch" if item["profile"] in ("watch_widget_internal", "watch_moments_internal")
+                                                      else package.bundle_id) and item.get("build") == package.build)
                 profiles.add(item["profile"])
             require(profiles == expected_profiles and (not with_mac_widget or len(records) == 2))
         else:
@@ -306,11 +314,29 @@ def run_internal_controller_reference(
                 # Signature, full stable tree and exact signed executable are
                 # read inside the signer's same isolated staging lifetime.
                 if with_mac_widget:
-                    return emitter(privately_signed, coordinates, redacted_only, require_widget_role=True)
+                    release_coordinates = coordinates
+                    if mac_release_target:
+                        from project_macos_release_descriptor import signed_macos_release_expiry
+                        from signed_host_distribution import signed_tree_sha256
+                        original_tree = signed_tree_sha256(privately_signed)
+                        release_expiry = signed_macos_release_expiry(privately_signed, now_ms=now_ms)
+                        require(signed_tree_sha256(privately_signed) == original_tree)
+                        release_coordinates = replace(coordinates, expires_at_ms=release_expiry)
+                    return emitter(privately_signed, release_coordinates, redacted_only, require_widget_role=True)
                 if with_widget:
-                    return emitter(privately_signed, coordinates, redacted_only,
+                    release_coordinates = coordinates
+                    if mobile_platform is not None:
+                        from project_push_release_descriptor import signed_mobile_release_expiry
+                        from signed_host_distribution import signed_tree_sha256
+                        original_tree = signed_tree_sha256(privately_signed)
+                        release_expiry = signed_mobile_release_expiry(
+                            privately_signed, now_ms=now_ms, paired_target=paired_target)
+                        require(signed_tree_sha256(privately_signed) == original_tree)
+                        release_coordinates = replace(coordinates, expires_at_ms=release_expiry)
+                    return emitter(privately_signed, release_coordinates, redacted_only,
                                    require_playback_role=with_playback, require_mobile_widget=True,
-                                   **({"paired_target": True} if paired_target else {}))
+                                   **({"paired_target": True, "watch_candidate": watch_candidate_readback()}
+                                      if paired_target else {}), **platform_options)
                 if with_playback:
-                    return emitter(privately_signed, coordinates, redacted_only, require_playback_role=True)
-                return emitter(privately_signed, coordinates, redacted_only)
+                    return emitter(privately_signed, coordinates, redacted_only, require_playback_role=True, **platform_options)
+                return emitter(privately_signed, coordinates, redacted_only, **platform_options)

@@ -31,7 +31,7 @@ class ProtectedAppleRedactedHandoffFixture(unittest.TestCase):
             exclusive_job_is_current=lambda c: self.current and c == self.fixture.context,
             upload_exact_member=upload or self.upload, read_by_id=read or self.read)
 
-    def mobile_widget(self, *, change=None):
+    def mobile_widget(self, *, change=None, mobile_platform=None, publisher_platform=None, release_expiry=None):
         from unittest.mock import patch
         from test_project_push_release_descriptor import ProjectReleaseDescriptorTests
         f = self.fixture
@@ -53,11 +53,43 @@ class ProtectedAppleRedactedHandoffFixture(unittest.TestCase):
         port = ProtectedAppleRedactedHandoff(coordinates=f.context,
             exclusive_job_is_current=lambda c: self.current and c == f.context,
             upload_exact_member=self.upload, read_by_id=self.read,
-            require_playback_role=True, require_mobile_widget=True)
+            require_playback_role=True, require_mobile_widget=True, mobile_platform=publisher_platform)
         with patch.object(fixtures.projection, "read_signed_host", return_value=(info, grants)), \
              patch.object(mobile, "read_signed_host", return_value=(ext, claims)):
-            return fixtures.producer.emit_development_mobile_reference(f.app, f.context, port,
-                require_playback_role=True, require_mobile_widget=True)
+            publication = f.context if release_expiry is None else replace(f.context, expires_at_ms=release_expiry)
+            return fixtures.producer.emit_development_mobile_reference(f.app, publication, port,
+                require_playback_role=True, require_mobile_widget=True, mobile_platform=mobile_platform)
+
+    def test_internal_evidence_admits_only_the_reviewed_mobile_target(self):
+        for target in ("ios", "ipados"):
+            with self.subTest(target=target):
+                fixture = type(self)()
+                fixture.setUp()
+                try:
+                    self.assertEqual(fixture.mobile_widget(mobile_platform=target, publisher_platform=target), ("91", "92"))
+                    self.assertEqual(len(fixture.records), 2)
+                finally:
+                    fixture.doCleanups()
+
+    def test_mobile_publisher_denies_other_target_before_upload(self):
+        with self.assertRaises(EvidenceUnavailable):
+            self.mobile_widget(mobile_platform="ios", publisher_platform="ipados")
+        self.assertEqual(self.records, {})
+
+    def test_development_release_deadline_does_not_extend_publication_lease(self):
+        with self.assertRaises(EvidenceUnavailable):
+            self.mobile_widget(release_expiry=12000)
+        self.assertEqual(self.records, {})
+
+        fixture = type(self)()
+        fixture.setUp()
+        try:
+            self.assertEqual(fixture.mobile_widget(mobile_platform="ipados", publisher_platform="ipados",
+                                                 release_expiry=12000), ("91", "92"))
+            self.assertEqual(fixture.fixture.context.expires_at_ms, 3000)
+            self.assertEqual(len(fixture.records), 2)
+        finally:
+            fixture.doCleanups()
 
     def test_mobile_widget_and_playback_are_separate_and_exact(self):
         import json

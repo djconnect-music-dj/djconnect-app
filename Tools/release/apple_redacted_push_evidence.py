@@ -105,10 +105,13 @@ def _check_readback(stored, context, artifact_name, payload):
         raise EvidenceUnavailable("Redacted Apple project release evidence unavailable") from None
 
 
-def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=None, *, require_mac_widget=False, require_playback_role=False, require_mobile_widget=False, paired_target=False):
+def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=None, *, require_mac_widget=False, require_playback_role=False, require_mobile_widget=False, paired_target=False, mobile_platform=None, watch_candidate=None):
     require(type(require_mac_widget) is bool and (not require_mac_widget or profile == "macos_internal"))
     require(type(require_playback_role) is bool and (not require_playback_role or profile in ("ios_internal", "ios_testflight")))
     require(type(require_mobile_widget) is bool and (not require_mobile_widget or profile == "ios_internal"))
+    require(mobile_platform is None or (profile == "ios_internal"
+            and mobile_platform in ("ios", "ipados")
+            and (not paired_target or mobile_platform == "ios")))
     production = profile == "ios_testflight"
     if profile == "macos_internal":
         reader, platforms, bundle_id, realm, shape = (inspect_development_macos_tree, ("macos",),
@@ -142,7 +145,7 @@ def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=
         )
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         raise EvidenceUnavailable("Redacted Apple project release evidence unavailable") from None
-    require(type(candidates) is tuple and 1 <= len(candidates) <= (len(platforms) * 2 + 1 if production else len(platforms) * (1 + int(require_mobile_widget)) + int(require_mac_widget))
+    require(type(candidates) is tuple and 1 <= len(candidates) <= (len(platforms) * 2 + 1 if production else len(platforms) * (1 + int(require_mobile_widget)) + int(require_mac_widget) + int(paired_target))
             and all(type(raw) is bytes and 1 <= len(raw) <= 4096 for raw in candidates))
     values = []
     subjects = set()
@@ -158,9 +161,11 @@ def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=
         is_mac_widget = require_mac_widget and d.get("profile") == "macos_widget_internal"
         is_widget = (is_mac_widget or (production and d.get("profile") == "ios_widget_testflight")
                      or (require_mobile_widget and d.get("profile") == "ios_widget_internal"))
-        is_watch = production and d.get("profile") == "watch_widget_testflight"
+        is_public_watch = production and d.get("profile") == "watch_widget_testflight"
+        is_internal_watch = paired_target and d.get("profile") == "watch_widget_internal"
+        is_watch = is_public_watch or is_internal_watch
         if is_watch:
-            require(qualified_watch_artifact is not None and d.get("platform") == "watchos")
+            require((not is_public_watch or qualified_watch_artifact is not None) and d.get("platform") == "watchos")
         activity = require_playback_role and not (is_widget or is_watch)
         expected_keys = DESCRIPTOR_KEYS | (extension_fields if is_widget or is_watch else set())
         if activity:
@@ -192,7 +197,8 @@ def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=
                     and valid(DIGEST, d["extension_executable_sha256"])
                     and d["extension_executable_sha256"] != d["signed_executable_sha256"])
             if is_watch:
-                require(d["signed_artifact_sha256"] == qualified_watch_artifact.signed_ipa_sha256)
+                require(watch_pair is None and (not is_public_watch
+                        or d["signed_artifact_sha256"] == qualified_watch_artifact.signed_ipa_sha256))
                 watch_pair = (d["signed_executable_sha256"], d["extension_executable_sha256"])
             else:
                 widget_rows[d["platform"]] = (d["signed_executable_sha256"], d["extension_executable_sha256"])
@@ -211,16 +217,34 @@ def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=
     if require_mac_widget:
         require(set(host_rows) == set(widget_rows) == {"macos"})
     if require_mobile_widget:
-        require("ipados" in widget_rows)
+        require((mobile_platform or "ipados") in widget_rows)
+    require((watch_candidate is not None) is paired_target)
+    require(not paired_target or watch_pair is not None)
     if watch_pair is not None:
         used = set(host_rows.values()) | {pair[1] for pair in widget_rows.values()}
         require("ios" in host_rows and len(set(watch_pair)) == 2 and not used.intersection(watch_pair))
+    if paired_target:
+        from project_push_release_descriptor import project_verified_watch_moments
+        stack, = [json.loads(raw) for raw in values if json.loads(raw)["platform"] == "watchos"]
+        try:
+            native_watch = project_verified_watch_moments(
+                app, stack, watch_candidate, workflow_sha=context.workflow_head_sha,
+                run_id=context.run_id, run_attempt=context.run_attempt,
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            raise EvidenceUnavailable("Redacted Apple project release evidence unavailable") from None
+        values = sorted([*values, native_watch.decode("ascii")])
+    if mobile_platform is not None:
+        require(mobile_platform in host_rows)
+        return [raw for raw in values if json.loads(raw)["platform"] == mobile_platform
+                or paired_target and json.loads(raw)["platform"] == "watchos"]
     return values
 
 
 def emit_development_mobile_reference(app: Path, context: ProtectedRunCoordinates,
                                       publish_redacted: RedactedPublisher, *, require_playback_role: bool = False,
-                                      require_mobile_widget: bool = False, paired_target=False) -> tuple[str, str]:
+                                      require_mobile_widget: bool = False, paired_target=False,
+                                      mobile_platform=None, watch_candidate=None) -> tuple[str, str]:
     """Inspect final signed iOS/iPad development bytes and emit redacted-only records.
 
     Prepared coordinates originate out-of-band from the protected job. The
@@ -228,7 +252,8 @@ def emit_development_mobile_reference(app: Path, context: ProtectedRunCoordinate
     installed here. Fail closed on any inconsistent bundle, attempt or readback.
     """
     return _emit(app, context, publish_redacted, "ios_internal", require_playback_role=require_playback_role,
-                 require_mobile_widget=require_mobile_widget, paired_target=paired_target)
+                 require_mobile_widget=require_mobile_widget, paired_target=paired_target, mobile_platform=mobile_platform,
+                               watch_candidate=watch_candidate)
 
 
 def emit_development_macos_reference(app: Path, context: ProtectedRunCoordinates,
@@ -247,10 +272,11 @@ def emit_testflight_mobile_reference(ipa: Path, context: ProtectedRunCoordinates
                  require_playback_role=require_playback_role)
 
 
-def _emit(app, context, publish_redacted, profile, qualified_watch_artifact=None, *, require_mac_widget=False, require_playback_role=False, require_mobile_widget=False, paired_target=False):
+def _emit(app, context, publish_redacted, profile, qualified_watch_artifact=None, *, require_mac_widget=False, require_playback_role=False, require_mobile_widget=False, paired_target=False, mobile_platform=None, watch_candidate=None):
     exact = context.common()
     descriptors = _descriptors(app, context, profile, qualified_watch_artifact, require_mac_widget=require_mac_widget, require_playback_role=require_playback_role,
-                               require_mobile_widget=require_mobile_widget, paired_target=paired_target)
+                               require_mobile_widget=require_mobile_widget, paired_target=paired_target, mobile_platform=mobile_platform,
+                               watch_candidate=watch_candidate)
     tag = context.run_id + "-" + context.run_attempt
     evidence_name = "project-push-role-evidence-" + tag
     report_name = "project-push-verification-" + tag
