@@ -119,6 +119,32 @@ class ProjectReleaseDescriptorTests(unittest.TestCase):
                         self.inspect(app, expires_at_ms=expiry)
                 self.assertEqual([json.loads(r)["platform"] for r in self.inspect(app)], ["ipados"])
 
+    def test_paired_development_smart_stack_requires_its_own_signed_executables(self):
+        info, grants = self.signed_host_fixture("development")
+        host = mobile.build_receipt(self.metadata("development"), info, grants, "c"*64, "d"*64)
+        subjects = {mobile.IOS_WIDGET: "e"*64, mobile.WATCH_HOST: "f"*64, mobile.WATCH_WIDGET: "1"*64}
+
+        def read_widget(_path, _host, identifier, **_options):
+            return {"bundle_id": identifier, "executable_sha256": subjects[identifier]}
+
+        with tempfile.TemporaryDirectory() as work:
+            app = Path(work)
+            (app / "PlugIns").mkdir()
+            (app / "Watch" / "DJConnect.app" / "PlugIns" / "Complications.appex").mkdir(parents=True)
+            with patch.object(mobile, "read_widget_target", side_effect=read_widget):
+                widgets = mobile.widget_distribution(app, host)
+                unpaired = mobile.widget_distribution(app, host, include_watch=False)
+            options = dict(expires_at_ms=2000, now_ms=1000, require_playback_role=True,
+                           require_mobile_widget=True, require_watch_widget=True)
+            rows = [json.loads(row) for row in projection._mobile_projection(host, widgets=widgets, **options)]
+            watch, = [row for row in rows if row["platform"] == "watchos"]
+            self.assertEqual(watch["roles"], ["watch_smart_stack"])
+            self.assertEqual(watch["signed_artifact_sha256"], "c"*64)
+            self.assertEqual(watch["signed_executable_sha256"], subjects[mobile.WATCH_HOST])
+            self.assertEqual(watch["extension_executable_sha256"], subjects[mobile.WATCH_WIDGET])
+            with self.assertRaises(InvalidReceipt):
+                projection._mobile_projection(host, widgets=unpaired, **options)
+
     def test_exact_testflight_widget_projection_never_promotes_watch_host(self):
         info, grants = self.signed_host_fixture("production")
         host = mobile.build_receipt(self.metadata("testflight"), info, grants, "c"*64, "d"*64)

@@ -497,7 +497,8 @@ def run_authenticated_development_handoff(*, pin, job, source, now_ms, expires_a
     publisher = ProtectedAppleRedactedHandoff(coordinates=coordinates,
         exclusive_job_is_current=exclusive_job_is_current, upload_exact_member=upload_exact_member,
         read_by_id=read_by_id, require_playback_role=pin.mobile_playback_activity_role,
-        require_mobile_widget=pin.mobile_widget_role, mobile_platform=_reviewed_mobile_platform(admission.get("ipad_review")))
+        require_mobile_widget=pin.mobile_widget_role, mobile_platform=_reviewed_mobile_platform(admission.get("ipad_review")),
+        require_watch_widget=_reviewed_mobile_platform(admission.get("ipad_review")) == "ios")
     receipt_ids = run_authenticated_development_release(pin=pin, job=job, source=source,
         now_ms=now_ms, expires_at_ms=expires_at_ms, publish_redacted=publisher,
         exclusive_job_guard=lambda: exclusive_job_is_current(coordinates), **admission)

@@ -145,7 +145,7 @@ def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=
         )
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         raise EvidenceUnavailable("Redacted Apple project release evidence unavailable") from None
-    require(type(candidates) is tuple and 1 <= len(candidates) <= (len(platforms) * 2 + 1 if production else len(platforms) * (1 + int(require_mobile_widget)) + int(require_mac_widget))
+    require(type(candidates) is tuple and 1 <= len(candidates) <= (len(platforms) * 2 + 1 if production else len(platforms) * (1 + int(require_mobile_widget)) + int(require_mac_widget) + int(paired_target))
             and all(type(raw) is bytes and 1 <= len(raw) <= 4096 for raw in candidates))
     values = []
     subjects = set()
@@ -161,9 +161,11 @@ def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=
         is_mac_widget = require_mac_widget and d.get("profile") == "macos_widget_internal"
         is_widget = (is_mac_widget or (production and d.get("profile") == "ios_widget_testflight")
                      or (require_mobile_widget and d.get("profile") == "ios_widget_internal"))
-        is_watch = production and d.get("profile") == "watch_widget_testflight"
+        is_public_watch = production and d.get("profile") == "watch_widget_testflight"
+        is_internal_watch = paired_target and d.get("profile") == "watch_widget_internal"
+        is_watch = is_public_watch or is_internal_watch
         if is_watch:
-            require(qualified_watch_artifact is not None and d.get("platform") == "watchos")
+            require((not is_public_watch or qualified_watch_artifact is not None) and d.get("platform") == "watchos")
         activity = require_playback_role and not (is_widget or is_watch)
         expected_keys = DESCRIPTOR_KEYS | (extension_fields if is_widget or is_watch else set())
         if activity:
@@ -195,7 +197,8 @@ def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=
                     and valid(DIGEST, d["extension_executable_sha256"])
                     and d["extension_executable_sha256"] != d["signed_executable_sha256"])
             if is_watch:
-                require(d["signed_artifact_sha256"] == qualified_watch_artifact.signed_ipa_sha256)
+                require(watch_pair is None and (not is_public_watch
+                        or d["signed_artifact_sha256"] == qualified_watch_artifact.signed_ipa_sha256))
                 watch_pair = (d["signed_executable_sha256"], d["extension_executable_sha256"])
             else:
                 widget_rows[d["platform"]] = (d["signed_executable_sha256"], d["extension_executable_sha256"])
@@ -215,12 +218,14 @@ def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=
         require(set(host_rows) == set(widget_rows) == {"macos"})
     if require_mobile_widget:
         require((mobile_platform or "ipados") in widget_rows)
+    require(not paired_target or watch_pair is not None)
     if watch_pair is not None:
         used = set(host_rows.values()) | {pair[1] for pair in widget_rows.values()}
         require("ios" in host_rows and len(set(watch_pair)) == 2 and not used.intersection(watch_pair))
     if mobile_platform is not None:
         require(mobile_platform in host_rows)
-        return [raw for raw in values if json.loads(raw)["platform"] == mobile_platform]
+        return [raw for raw in values if json.loads(raw)["platform"] == mobile_platform
+                or paired_target and json.loads(raw)["platform"] == "watchos"]
     return values
 
 

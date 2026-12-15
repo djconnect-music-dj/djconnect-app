@@ -276,7 +276,9 @@ def run_internal_controller_reference(
     expected_profiles = {demand_profile, "macos_widget_internal"} if with_mac_widget else {demand_profile}
     if with_widget:
         expected_profiles.add("ios_widget_internal")
-    require(type(paired_target) is bool and (not paired_target or (with_widget and with_playback)))
+    require(type(paired_target) is bool and (not paired_target or (with_widget and with_playback and mobile_platform == "ios")))
+    if paired_target:
+        expected_profiles.add("watch_widget_internal")
     initial = private_unsigned_path.lstat()
     require(stat.S_ISREG(initial.st_mode) and initial.st_nlink == 1 and initial.st_uid == os.getuid()
             and stat.S_IMODE(initial.st_mode) == 0o600 and 0 < initial.st_size <= MAX_UNSIGNED_BYTES)
@@ -293,7 +295,8 @@ def run_internal_controller_reference(
             for record in records:
                 item = json.loads(record)
                 require(item.get("profile") in expected_profiles and item.get("source_sha") == source
-                        and item.get("bundle_id") == package.bundle_id and item.get("build") == package.build)
+                        and item.get("bundle_id") == ("dev.djconnect.ios.watch" if item["profile"] == "watch_widget_internal"
+                                                      else package.bundle_id) and item.get("build") == package.build)
                 profiles.add(item["profile"])
             require(profiles == expected_profiles and (not with_mac_widget or len(records) == 2))
         else:
