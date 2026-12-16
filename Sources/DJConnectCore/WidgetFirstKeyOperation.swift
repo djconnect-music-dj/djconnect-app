@@ -13,6 +13,7 @@ import Foundation
         var proof: Data?
         var receipt: Data? = nil // Comparison DATA only, never restored admission.
         var projectPublicationOperationID: String? = nil // Prior Relay lookup only.
+        var replacesUnsubmittedOperationID: String? = nil
     }
     enum Failure: Error { case closed, sdkOutcomeUnknown, invalidRecord }
     struct Ports {
@@ -21,6 +22,7 @@ import Foundation
         let challenge: @MainActor () async throws -> DJConnectClient.WidgetFirstKeyChallenge
         let ownerCurrent: @MainActor () -> Bool
         let current: @MainActor (DJConnectClient.WidgetFirstKeyChallenge) -> Bool
+        var canReplaceExpiredProof: @MainActor (DJConnectClient.WidgetFirstKeyChallenge) -> Bool = { _ in false }
         let generateKey: @MainActor () async throws -> String
         let attestKey: @MainActor (String, Data) async throws -> Data
         let register: @MainActor (DJConnectClient.WidgetFirstKeyChallenge, String, Data) async throws -> Data
@@ -51,61 +53,50 @@ import Foundation
     static func run(_ ports: Ports) async throws {
         try Task.checkCancellation()
         guard ports.ownerCurrent() else { throw Failure.closed }
-        var record: Record
-        if let existing = try ports.load() {
-            try validate(existing); record = existing
-            try check(record, ports: ports)
-            // Serialized phase/key/proof data is not cold-restored SDK or
-            // submission authority. Only a previously submitted original can
-            // query its actual outcome, within that original deadline.
-            guard [.registrationStarted, .registered].contains(record.phase) else {
-                throw Failure.sdkOutcomeUnknown
+        var abandonedOperation: String?
+        if var previous = try ports.load() {
+            try validate(previous)
+            if previous.phase == .proofReady, previous.receipt == nil,
+               previous.replacesUnsubmittedOperationID == nil,
+               ports.canReplaceExpiredProof(previous.challenge) {
+                // A proofReady record precedes the durable registrationStarted
+                // write. Reserve one new challenge without submitting the old proof.
+                abandonedOperation = previous.challenge.operationID
+            } else {
+                try check(previous, ports: ports)
+                guard [.registrationStarted, .registered].contains(previous.phase) else {
+                    throw Failure.sdkOutcomeUnknown
+                }
+                let data = try await ports.status(previous.challenge)
+                try retainReceipt(data, record: &previous, ports: ports)
+                try check(previous, ports: ports)
+                return
             }
-            let data = try await ports.status(record.challenge)
-            try retainReceipt(data, record: &record, ports: ports)
-            try check(record, ports: ports)
-            return
-        } else {
-            let challenge = try await ports.challenge()
-            record = .init(challenge: challenge, phase: .generationStarted)
-            try check(record, ports: ports)
-            // Durable original operation BEFORE the irreversible SDK call.
-            try ports.save(record)
-            let key = try await ports.generateKey()
-            guard let bytes = Data(base64Encoded: key), bytes.count == 32,
-                  bytes.base64EncodedString() == key else { throw Failure.invalidRecord }
-            // Preserve the real returned reference even when its owner was
-            // withdrawn during the SDK await. Never replace that key on retry.
-            record.keyIdentifier = key; record.phase = .keyGenerated
-            try ports.save(record)
         }
+
+        let challenge = try await ports.challenge()
+        guard challenge.operationID != abandonedOperation else { throw Failure.invalidRecord }
+        var record = Record(challenge: challenge, phase: .generationStarted,
+                            replacesUnsubmittedOperationID: abandonedOperation)
         try check(record, ports: ports)
-        if [.generationStarted, .attestationStarted].contains(record.phase) {
-            // The SDK may have committed without returning its result. A new
-            // key/attestation would manufacture a replacement original effect.
-            throw Failure.sdkOutcomeUnknown
-        }
-        if record.phase == .keyGenerated {
-            let key = record.keyIdentifier!
-            record.phase = .attestationStarted; try ports.save(record)
-            let proof = try await ports.attestKey(key, record.challenge.clientDataHash)
-            guard (1...16_384).contains(proof.count) else { throw Failure.invalidRecord }
-            record.proof = proof; record.phase = .proofReady
-            try ports.save(record)
-            try check(record, ports: ports)
-        }
-        if record.phase == .proofReady {
-            try check(record, ports: ports)
-            record.phase = .registrationStarted; try ports.save(record)
-            let data = try await ports.register(record.challenge, record.keyIdentifier!, record.proof!)
-            try retainReceipt(data, record: &record, ports: ports)
-        } else if [.registrationStarted, .registered].contains(record.phase) {
-            // A persisted registered marker is metadata only. Recovery still
-            // needs a genuine ACK for this exact still-current original flow.
-            try check(record, ports: ports)
-            let data = try await ports.status(record.challenge)
-            try retainReceipt(data, record: &record, ports: ports)
-        } else { throw Failure.invalidRecord }
+        try ports.save(record)
+        let key = try await ports.generateKey()
+        guard let bytes = Data(base64Encoded: key), bytes.count == 32,
+              bytes.base64EncodedString() == key else { throw Failure.invalidRecord }
+        record.keyIdentifier = key; record.phase = .keyGenerated
+        try ports.save(record)
+        try check(record, ports: ports)
+        record.phase = .attestationStarted
+        try ports.save(record)
+        let proof = try await ports.attestKey(key, challenge.clientDataHash)
+        guard (1...16_384).contains(proof.count) else { throw Failure.invalidRecord }
+        record.proof = proof; record.phase = .proofReady
+        try ports.save(record)
+        try check(record, ports: ports)
+        record.phase = .registrationStarted
+        try ports.save(record)
+        let data = try await ports.register(challenge, key, proof)
+        try retainReceipt(data, record: &record, ports: ports)
         try check(record, ports: ports)
     }
 }
