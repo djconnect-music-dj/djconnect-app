@@ -3339,7 +3339,9 @@ struct SessionConnectionPopoverContent: View {
                 } label: {
                     Label(text("ui.stop.demo.mode"), systemImage: "stop.fill")
                 }
-                .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .destructive, expands: true, usesDestructiveGlass: true))
+                .djConnectButtonStyle(DJConnectButtonStyle(
+                    emphasis: .destructive, expands: true, usesDestructiveGlass: true, foregroundColor: .white
+                ))
                 .accessibilityIdentifier("connection-stop-demo")
             } else {
                 #if os(iOS)
