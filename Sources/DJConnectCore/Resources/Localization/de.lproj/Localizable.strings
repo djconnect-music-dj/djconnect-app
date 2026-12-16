@@ -1072,7 +1072,7 @@
 "ui.connection.status" = "Verbindungsstatus";
 "ui.connection.llm_backend.title" = "KI-Backend";
 "ui.connection.llm_backend.active" = "Aktiv. Die letzten KI-Anfragen waren erfolgreich.";
-"ui.connection.llm_backend.configured" = "In Home Assistant eingerichtet. Das KI-Backend wurde noch nicht vollständig bestätigt.";
+"ui.connection.llm_backend.configured" = "In Home Assistant eingerichtet.";
 "ui.connection.llm_backend.billing" = "Ein KI-Anbieter lehnt Anfragen ab. Prüfe das API-Konto und die Abrechnung beim Anbieter und versuche es erneut.";
 "ui.connection.llm_backend.unavailable" = "Ein KI-Anbieter hat nicht wie erwartet geantwortet. Prüfe die KI-Integration in Home Assistant und versuche es erneut.";
 "ui.connection.llm_backend.configuration_required" = "Prüfe den ausgewählten Konversationsagenten und die KI-Aufgaben in Home Assistant.";
@@ -1377,6 +1377,8 @@
 "watch.session.enable_speech" = "Aktiviere Apple TTS, um DJ-Beiträge auf dieser Watch anzuhören.";
 "watch.session.speech_unavailable" = "Dieser DJ-Beitrag kann gerade nicht abgespielt werden. Versuche es erneut.";
 
+"ui.music.spotify_active" = "Spotify aktiv";
+"ui.music.music_assistant_active" = "Music Assistant aktiv";
 "ui.music.availability.unconfirmed" = "Nicht überprüfbar";
 
 "ui.session.history.search_sessions" = "Frühere Sitzungen durchsuchen";
@@ -1752,9 +1754,7 @@
 "ui.surface.push.widget" = "Widget";
 "ui.surface.push.widget.detail" = "Halte deine Sitzung aktuell, sobald du das DJConnect-Widget hinzufügst.";
 "ui.surface.push.activity" = "Live-Aktivität";
-"ui.surface.push.activity.detail" = "Zeige deine Sitzung auf dem Sperrbildschirm und in der Dynamic Island an. Hält eine bestehende Live-Aktivität auf unterstützten Geräten aktuell.";
-"ui.surface.push.activity_private_playback" = "Titel und Fortschritt ohne Öffnen der App";
-"ui.surface.push.activity_private_playback.detail" = "Titel, Interpret und Fortschritt über Apple an die nächste Live-Aktivität senden, auch auf dem Sperrbildschirm. Ohne DJ-Text oder Cover.";
+"ui.surface.push.activity.detail" = "Zeige deine Sitzung auf dem Sperrbildschirm und in der Dynamic Island an. Auf unterstützten Geräten werden Titel, Interpret und Fortschritt über Apple aktualisiert, während die App im Hintergrund läuft.";
 
 "ui.vibecast.destinations.choose_screen" = "Wähle deinen Bildschirm";
 "ui.vibecast.destinations.description" = "Mit VibeCast zeigst du deine DJ-Session auf einem Fernseher oder einem anderen Bildschirm.";

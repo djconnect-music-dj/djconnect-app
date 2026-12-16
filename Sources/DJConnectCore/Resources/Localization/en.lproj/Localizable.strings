@@ -1072,7 +1072,7 @@
 "ui.connection.status" = "Connection status";
 "ui.connection.llm_backend.title" = "AI backend";
 "ui.connection.llm_backend.active" = "Active. Recent AI requests succeeded.";
-"ui.connection.llm_backend.configured" = "Configured in Home Assistant. The AI backend has not been fully confirmed yet.";
+"ui.connection.llm_backend.configured" = "Configured in Home Assistant.";
 "ui.connection.llm_backend.billing" = "An AI provider is rejecting requests. Check the API account and billing with the provider, then try again.";
 "ui.connection.llm_backend.unavailable" = "An AI provider failed to respond. Check the AI integration in Home Assistant, then try again.";
 "ui.connection.llm_backend.configuration_required" = "Check the conversation agent and AI tasks selected in Home Assistant.";
@@ -1377,6 +1377,8 @@
 "watch.session.enable_speech" = "Enable Apple TTS to listen to DJ contributions on this Watch.";
 "watch.session.speech_unavailable" = "This DJ contribution cannot be played right now. Try again.";
 
+"ui.music.spotify_active" = "Spotify active";
+"ui.music.music_assistant_active" = "Music Assistant active";
 "ui.music.availability.unconfirmed" = "Cannot verify";
 
 "ui.session.history.search_sessions" = "Search previous sessions";
@@ -1752,9 +1754,7 @@
 "ui.surface.push.widget" = "Widget";
 "ui.surface.push.widget.detail" = "Keep your session up to date when you add the DJConnect widget.";
 "ui.surface.push.activity" = "Live Activity";
-"ui.surface.push.activity.detail" = "Show your session on the Lock Screen and in the Dynamic Island. Keeps an existing Live Activity current where supported.";
-"ui.surface.push.activity_private_playback" = "Track and progress without opening the app";
-"ui.surface.push.activity_private_playback.detail" = "Send the title, artist and progress through Apple to your next Live Activity, including the Lock Screen. No DJ text or artwork.";
+"ui.surface.push.activity.detail" = "Show your session on the Lock Screen and in the Dynamic Island. On supported devices, send the title, artist and progress through Apple while the app is in the background.";
 
 "ui.vibecast.destinations.choose_screen" = "Choose your screen";
 "ui.vibecast.destinations.description" = "VibeCast shows your DJ session on a TV or other display.";

@@ -698,16 +698,16 @@ enum DJConnectSection: Hashable {
 }
 
 private extension EnvironmentValues {
-    @Entry var djConnectDetailOwnsBackground = false
+    @Entry var djConnectUsesConstrainedDetail = false
 }
 
 /// Screens can also appear outside the shared detail viewport, for example in a sheet.
 struct DJConnectMainScreenBackground: View {
     var mood: String? = nil
-    @Environment(\.djConnectDetailOwnsBackground) private var detailOwnsBackground
+    @Environment(\.djConnectUsesConstrainedDetail) private var usesConstrainedDetail
 
     var body: some View {
-        if !detailOwnsBackground {
+        if !usesConstrainedDetail {
             if let mood {
                 DJSessionPinnedMoodBackground(mood: mood).ignoresSafeArea(.container)
             } else {
@@ -725,14 +725,14 @@ struct DJConnectDetailViewport<Content: View>: View {
     var body: some View {
         GeometryReader { viewport in
             let maximum = djConnectListViewportLimit(for: viewport.size)
-            let ownsBackground = section.usesConstrainedDetail && maximum != nil
+            let usesConstrainedDetail = section.usesConstrainedDetail && maximum != nil
             content
-                .environment(\.djConnectDetailOwnsBackground, ownsBackground)
+                .environment(\.djConnectUsesConstrainedDetail, usesConstrainedDetail)
                 .frame(width: section.detailWidth(in: viewport.size.width, maximum: maximum),
                        height: viewport.size.height, alignment: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background {
-                    if ownsBackground {
+                    if usesConstrainedDetail {
                         DJConnectMainScreenBackground(mood: section == .djSession ? mood : nil)
                     }
                 }
@@ -11884,8 +11884,8 @@ private struct AskDJView: View {
         #else
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .pad {
-            // Match Queue: use the available pane with the shared 16-point
-            // horizontal content inset, including rotation and Split View.
+            // More supplies the same centered viewport as the other list screens
+            // in landscape. The chat uses its full width with the shared gutters.
             return size.width
         }
         #endif
@@ -14359,8 +14359,26 @@ extension View {
     }
 }
 
+/// Keep the same editor mounted while the localized placeholder sets its idle width.
+private struct AskDJPromptWidth: Layout {
+    let fitsPlaceholder: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let field = subviews[1]
+        guard fitsPlaceholder else { return field.sizeThatFits(proposal) }
+        let placeholderWidth = subviews[0].sizeThatFits(.unspecified).width
+        let width = min(proposal.width ?? placeholderWidth, placeholderWidth)
+        return field.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[1].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 struct AskDJInputBar: View {
     @ObservedObject var model: DJConnectAppModel
+    @ObservedObject private var history: DJConnectSessionHistoryModel
     @State private var suggestionsOpen = false
     @State private var helpPlacement = AskDJHelpPanelLayout.Placement()
     @StateObject private var helpTapRegions = AskDJHelpTapRegions()
@@ -14402,6 +14420,7 @@ struct AskDJInputBar: View {
         self.surfaceColors = surfaceColors
         self.helpSurface = helpSurface
         _editorDraftValue = State(initialValue: model.askDJDraft)
+        history = model.sessionHistory
     }
 
     private var usesOpaqueSurface: Bool { reduceTransparency || !glassEnabled }
@@ -14478,6 +14497,14 @@ struct AskDJInputBar: View {
         return isInputFocused.wrappedValue && isMacEditorEngaged
         #endif
     }
+    private var fitsPlaceholder: Bool {
+        guard floating, !isInputFocused.wrappedValue, model.askDJDraft.isEmpty, !suggestionsOpen else { return false }
+        #if os(iOS)
+        guard !isNativeEditorFocused else { return false }
+        #endif
+        return history.selectedEntry == nil && model.voiceErrorMessage == nil
+    }
+
     private var composerLayout: AnyLayout {
         isExpanded
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -14490,62 +14517,69 @@ struct AskDJInputBar: View {
         // AnyLayout keeps the same native editor mounted during focus changes,
         // preserving first responder, selection and the unsent draft.
         composerLayout {
-            ZStack(alignment: isExpanded ? .topLeading : .leading) {
-                if model.askDJDraft.isEmpty {
-                    placeholderView
-                        .foregroundStyle(.white.opacity(0.74))
-                        .padding(.horizontal, 14)
-                        .padding(.top, isExpanded ? 11 : 0)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+            AskDJPromptWidth(fitsPlaceholder: fitsPlaceholder) {
+                placeholderView
+                    .padding(.leading, 14)
+                    .padding(.trailing, 14 + 44)
+                    .hidden()
+                    .accessibilityHidden(true)
+                ZStack(alignment: isExpanded ? .topLeading : .leading) {
+                    if model.askDJDraft.isEmpty {
+                        placeholderView
+                            .foregroundStyle(.white.opacity(0.74))
+                            .padding(.horizontal, 14)
+                            .padding(.top, isExpanded ? 11 : 0)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
 
-                #if os(iOS)
-                AskDJPromptTextView(text: editorDraft, isInputFocused: isInputFocused,
-                                    isEditing: $isNativeEditorFocused, replacementRevision: model.askDJDraftRevision, replacementText: model.askDJDraft,
-                                    inputSelection: model.askDJCatalogueInputSelection, selectionRequest: model.askDJCatalogueFocusRequest,
-                                    singleLine: floating,
-                                    submit: { if canSend { send() } })
-                    .frame(minHeight: 44)
-                #else
-                TextField("", text: editorDraft, selection: $promptSelection, axis: floating ? .horizontal : .vertical)
-                    .lineLimit(isExpanded ? 2...4 : 1...1)
-                    .textFieldStyle(.plain)
-                    .accessibilityLabel("Ask DJ")
-                    .focused(isInputFocused)
-                    .onChange(of: caretRequest) { _, request in
-                        guard let request else { return }
-                        isMacEditorEngaged = true
-                        let draft = model.askDJDraft
-                        // Apply after the native editor's initial focus selection.
-                        // Subsequent typing and deliberate text selection stay untouched.
-                        DispatchQueue.main.async {
-                            guard caretRequest == request, isInputFocused.wrappedValue, model.askDJDraft == draft else { return }
-                            promptSelection = TextSelection(insertionPoint: model.askDJDraft.endIndex)
+                    #if os(iOS)
+                    AskDJPromptTextView(text: editorDraft, isInputFocused: isInputFocused,
+                                        isEditing: $isNativeEditorFocused, replacementRevision: model.askDJDraftRevision, replacementText: model.askDJDraft,
+                                        inputSelection: model.askDJCatalogueInputSelection, selectionRequest: model.askDJCatalogueFocusRequest,
+                                        singleLine: floating,
+                                        submit: { if canSend { send() } })
+                        .frame(minHeight: 44)
+                    #else
+                    TextField("", text: editorDraft, selection: $promptSelection, axis: floating ? .horizontal : .vertical)
+                        .lineLimit(isExpanded ? 2...4 : 1...1)
+                        .textFieldStyle(.plain)
+                        .accessibilityLabel("Ask DJ")
+                        .focused(isInputFocused)
+                        .onChange(of: caretRequest) { _, request in
+                            guard let request else { return }
+                            isMacEditorEngaged = true
+                            let draft = model.askDJDraft
+                            // Apply after the native editor's initial focus selection.
+                            // Subsequent typing and deliberate text selection stay untouched.
+                            DispatchQueue.main.async {
+                                guard caretRequest == request, isInputFocused.wrappedValue, model.askDJDraft == draft else { return }
+                                promptSelection = TextSelection(insertionPoint: model.askDJDraft.endIndex)
+                            }
                         }
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .frame(height: floating ? 44 : nil)
-                    .onSubmit {
-                        if floating && canSend { send() }
-                    }
-                    .onKeyPress(.return, phases: .down) { key in
-                        let modifiers = key.modifiers.intersection([.control, .command, .option, .shift])
-                        if modifiers.isEmpty || modifiers == .control {
-                            if canSend { send() }
-                        } else if !floating {
-                            insertPromptNewline()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .frame(height: floating ? 44 : nil)
+                        .onSubmit {
+                            if floating && canSend { send() }
                         }
-                        return .handled
-                    }
-                    .background(AskDJMacOutsideClickDismissal(isInputFocused: isInputFocused, isEditing: $isMacEditorEngaged, allowsDismissal: !suggestionsOpen && !model.askDJHelpIsPresented))
-                #endif
+                        .onKeyPress(.return, phases: .down) { key in
+                            let modifiers = key.modifiers.intersection([.control, .command, .option, .shift])
+                            if modifiers.isEmpty || modifiers == .control {
+                                if canSend { send() }
+                            } else if !floating {
+                                insertPromptNewline()
+                            }
+                            return .handled
+                        }
+                        .background(AskDJMacOutsideClickDismissal(isInputFocused: isInputFocused, isEditing: $isMacEditorEngaged, allowsDismissal: !suggestionsOpen && !model.askDJHelpIsPresented))
+                    #endif
+                }
+                .padding(.trailing, model.askDJDraft.isEmpty ? 44 : 0)
+                .accessibilityIdentifier("ask-dj-composer-input")
+                .frame(maxWidth: .infinity)
             }
-            .padding(.trailing, model.askDJDraft.isEmpty ? 44 : 0)
-            .accessibilityIdentifier("ask-dj-composer-input")
-            .frame(maxWidth: .infinity)
             .layoutPriority(1)
             .background {
                 if !isExpanded {
@@ -14611,6 +14645,9 @@ struct AskDJInputBar: View {
             .fixedSize(horizontal: !isExpanded, vertical: false)
         }
         }
+        .task(id: model.composerHAVoiceAvailabilityID) {
+            await model.refreshComposerHAVoiceAvailability()
+        }
         .background(AskDJHelpTapRegion(regions: helpTapRegions, isPanel: false,
             enabled: suggestionsOpen && model.askDJDraft.isEmpty && !model.isSendingAskDJText && !model.isRecordingVoice,
             close: { suggestionsOpen = false }))
@@ -14621,6 +14658,7 @@ struct AskDJInputBar: View {
             suggestionsOpen = false
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isExpanded)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: fitsPlaceholder)
         .onChange(of: model.askDJDraftRevision) { _, _ in
             let value = model.askDJDraft
             if editorDraftValue != value { editorDraftValue = value }
@@ -17587,7 +17625,22 @@ private struct MoreView: View {
             .background(DJConnectMainScreenBackground())
             .navigationTitle(screenTitle(model.language, key: "More", isDemoMode: model.isDemoMode))
             .navigationDestination(item: $destinationSelection) { section in
+                #if os(iOS)
+                switch section {
+                case .askDJ, .settings, .about, .logs, .legal, .privacy:
+                    if UIDevice.current.userInterfaceIdiom == .pad {
+                        DJConnectDetailViewport(section: section, mood: nil) {
+                            destination(section)
+                        }
+                    } else {
+                        destination(section)
+                    }
+                default:
+                    destination(section)
+                }
+                #else
                 destination(section).djConnectMouseBackNavigation()
+                #endif
             }
         }
     }
@@ -18716,14 +18769,6 @@ struct SettingsView: View {
                         nativePushConsentToggle(.widget, title: "ui.surface.push.widget")
                         #if os(iOS)
                         nativePushConsentToggle(.liveActivityUpdate, title: "ui.surface.push.activity")
-                        if model.canChoosePrivateActivityPlaybackUpdates || model.privateActivityPlaybackUpdatesSelected {
-                            pushSettingsToggle(title: "ui.surface.push.activity_private_playback", isOn: Binding(
-                                get: { model.privateActivityPlaybackUpdatesSelected },
-                                set: { model.setPrivateActivityPlaybackUpdatesAllowed($0) }
-                            ))
-                            .accessibilityIdentifier("settings-surface-private-activity-playback")
-                            .djCompactSettingsListRow()
-                        }
                         #endif
                     }
                     PermissionStatusRow(
@@ -19312,8 +19357,10 @@ private struct AboutView: View {
     private var horizontalSizeClass: UserInterfaceSizeClass? { contentSizeClass ?? nativeHorizontalSizeClass }
     private let websiteURL = URL(string: "https://djconnect.dev")!
 
+    @Environment(\.djConnectUsesConstrainedDetail) private var usesConstrainedDetail
+
     private var contentMaxWidth: CGFloat {
-        horizontalSizeClass == .regular ? .infinity : 760
+        usesConstrainedDetail || horizontalSizeClass == .regular ? .infinity : 760
     }
 
     var body: some View {
@@ -19433,8 +19480,7 @@ private struct AboutView: View {
                         }
                         AboutStackedRow(label: localizedKey(model.language, "ui.music")) {
                             SelectableValue(
-                                localizedKey(model.language, musicAvailability.map { $0 ? "ui.available" : "ui.unavailable" }
-                                    ?? "ui.music.availability.unconfirmed"),
+                                localizedKey(model.language, musicAvailabilityLabel),
                                 foregroundStyle: musicAvailability.map { $0 ? Color.green : Color.red } ?? .secondary
                             )
                         }
@@ -19478,6 +19524,19 @@ private struct AboutView: View {
         .accessibilityIdentifier("screen-about")
         .djConnectPopup(isPresented: $model.isShowingUpdateNotes) {
             UpdateNotesView(model: model)
+        }
+    }
+
+    private var musicAvailabilityLabel: String {
+        switch musicAvailability {
+        case .some(true):
+            switch model.musicBackendSummary.musicBackend {
+            case "spotify_direct": "ui.music.spotify_active"
+            case "music_assistant": "ui.music.music_assistant_active"
+            default: "ui.available"
+            }
+        case .some(false): "ui.unavailable"
+        case .none: "ui.music.availability.unconfirmed"
         }
     }
 
@@ -19579,8 +19638,10 @@ private struct LegalNoticesView: View {
     @Environment(\.djConnectContentSizeClass) private var contentSizeClass
     private var horizontalSizeClass: UserInterfaceSizeClass? { contentSizeClass ?? nativeHorizontalSizeClass }
 
+    @Environment(\.djConnectUsesConstrainedDetail) private var usesConstrainedDetail
+
     private var contentMaxWidth: CGFloat {
-        horizontalSizeClass == .regular ? .infinity : 760
+        usesConstrainedDetail || horizontalSizeClass == .regular ? .infinity : 760
     }
 
     var body: some View {
@@ -19631,8 +19692,10 @@ private struct PrivacyView: View {
     @Environment(\.djConnectContentSizeClass) private var contentSizeClass
     private var horizontalSizeClass: UserInterfaceSizeClass? { contentSizeClass ?? nativeHorizontalSizeClass }
 
+    @Environment(\.djConnectUsesConstrainedDetail) private var usesConstrainedDetail
+
     private var contentMaxWidth: CGFloat {
-        horizontalSizeClass == .regular ? .infinity : 760
+        usesConstrainedDetail || horizontalSizeClass == .regular ? .infinity : 760
     }
 
     var body: some View {

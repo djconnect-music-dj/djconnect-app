@@ -3339,7 +3339,9 @@ struct SessionConnectionPopoverContent: View {
                 } label: {
                     Label(text("ui.stop.demo.mode"), systemImage: "stop.fill")
                 }
-                .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .destructive, expands: true, usesDestructiveGlass: true))
+                .djConnectButtonStyle(DJConnectButtonStyle(
+                    emphasis: .destructive, expands: true, usesDestructiveGlass: true, foregroundColor: .white
+                ))
                 .accessibilityIdentifier("connection-stop-demo")
             } else {
                 #if os(iOS)
@@ -3392,29 +3394,30 @@ private struct LLMBackendConnectionStatus: View {
         if model.pairingStatus == .paired {
             let status = model.currentLLMBackendStatus
             let attention = status == .billing || status == .configurationRequired || status == .unavailable
-            HStack(spacing: 8) {
-                Label {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(localized("title")).font(.subheadline.weight(.semibold))
-                        Text(localized(status?.rawValue ?? "unknown")).font(.footnote)
-                    }
-                } icon: {
-                    Image(systemName: attention ? "exclamationmark.triangle" : "sparkles")
-                        .foregroundStyle(.white)
-                }
+            HStack(spacing: 10) {
+                SessionConnectionStatusLabel(
+                    title: localized("title"),
+                    subtitle: localized(status?.rawValue ?? "unknown"),
+                    icon: attention ? "exclamationmark.triangle" : "sparkles",
+                    tint: attention ? .orange : .white
+                )
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("connection-llm-backend-status")
-                Spacer(minLength: 0)
+                Spacer(minLength: 12)
                 Button(action: openCosts) {
                     Image(systemName: "info.circle")
                         .font(.headline)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 28, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(DJConnectLocalization.localized(key: "ui.ai_costs.title", language: model.language))
                 .accessibilityIdentifier("connection-ai-costs-link")
             }
+            .foregroundStyle(.white)
+            #if os(iOS)
+            .padding(.horizontal, 14)
+            #endif
             .task {
                 guard model.canRefreshSessionHistory else { return }
                 try? await model.withHomeAssistantClient(notifiesTransportFailure: false) {
@@ -3452,24 +3455,12 @@ struct SessionConnectionAboutLink: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: model.connectionPresentation.icon)
-                    .font(.headline)
-                    .foregroundStyle(model.connectionPresentation.color)
-                    .frame(width: 28, height: 28)
-                    .background(model.connectionPresentation.color.opacity(0.12), in: Circle())
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(DJConnectLocalization.localized(key: model.connectionPresentation.key, language: model.language))
-                        .font(.headline)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .layoutPriority(1)
+                SessionConnectionStatusLabel(
+                    title: DJConnectLocalization.localized(key: model.connectionPresentation.key, language: model.language),
+                    subtitle: subtitle,
+                    icon: model.connectionPresentation.icon,
+                    tint: model.connectionPresentation.color
+                )
                 Spacer(minLength: 12)
                 Image(systemName: "info.circle")
                     .font(.headline)
@@ -3483,6 +3474,36 @@ struct SessionConnectionAboutLink: View {
         .foregroundStyle(.white)
         .accessibilityHint(DJConnectLocalization.localized(key: "ui.about", language: model.language))
         .accessibilityIdentifier("connection-about-link")
+    }
+}
+
+private struct SessionConnectionStatusLabel: View {
+    let title: String
+    let subtitle: String?
+    let icon: String
+    let tint: Color
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.headline)
+                .foregroundStyle(tint)
+                .frame(width: 28, height: 28)
+                .background(tint.opacity(0.12), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .layoutPriority(1)
     }
 }
 

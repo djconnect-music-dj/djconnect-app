@@ -1072,7 +1072,7 @@
 "ui.connection.status" = "État de la connexion";
 "ui.connection.llm_backend.title" = "Backend IA";
 "ui.connection.llm_backend.active" = "Actif. Les requêtes IA récentes ont abouti.";
-"ui.connection.llm_backend.configured" = "Configuré dans Home Assistant. Le fonctionnement du backend IA n’a pas encore été entièrement confirmé.";
+"ui.connection.llm_backend.configured" = "Configuré dans Home Assistant.";
 "ui.connection.llm_backend.billing" = "Un fournisseur d’IA refuse des requêtes. Vérifiez le compte API et la facturation chez ce fournisseur, puis réessayez.";
 "ui.connection.llm_backend.unavailable" = "Un fournisseur d’IA n’a pas répondu correctement. Vérifiez l’intégration IA dans Home Assistant, puis réessayez.";
 "ui.connection.llm_backend.configuration_required" = "Vérifiez l’agent de conversation et les tâches IA sélectionnés dans Home Assistant.";
@@ -1377,6 +1377,8 @@
 "watch.session.enable_speech" = "Activez Apple TTS pour écouter les interventions du DJ sur cette Watch.";
 "watch.session.speech_unavailable" = "Cette intervention ne peut pas être lue pour le moment. Réessayez.";
 
+"ui.music.spotify_active" = "Spotify actif";
+"ui.music.music_assistant_active" = "Music Assistant actif";
 "ui.music.availability.unconfirmed" = "Impossible à vérifier";
 
 "ui.session.history.search_sessions" = "Rechercher des sessions précédentes";
@@ -1752,9 +1754,7 @@
 "ui.surface.push.widget" = "Widget";
 "ui.surface.push.widget.detail" = "Gardez votre session à jour lorsque vous ajoutez le widget DJConnect.";
 "ui.surface.push.activity" = "Activité en direct";
-"ui.surface.push.activity.detail" = "Affichez votre session sur l’écran verrouillé et dans la Dynamic Island. Maintient à jour une activité en direct existante si l’appareil le permet.";
-"ui.surface.push.activity_private_playback" = "Titre et progression sans ouvrir l’app";
-"ui.surface.push.activity_private_playback.detail" = "Envoyer le titre, l’artiste et la progression via Apple à la prochaine activité en direct, y compris sur l’écran verrouillé. Sans texte du DJ ni pochette.";
+"ui.surface.push.activity.detail" = "Affichez votre session sur l’écran verrouillé et dans la Dynamic Island. Sur les appareils compatibles, le titre, l’artiste et la progression sont actualisés via Apple lorsque l’app est en arrière-plan.";
 
 "ui.vibecast.destinations.choose_screen" = "Choisis ton écran";
 "ui.vibecast.destinations.description" = "VibeCast affiche ta session DJ sur un téléviseur ou un autre écran.";

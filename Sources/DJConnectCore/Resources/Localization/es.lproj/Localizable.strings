@@ -1072,7 +1072,7 @@
 "ui.connection.status" = "Estado de conexión";
 "ui.connection.llm_backend.title" = "Servicio de IA";
 "ui.connection.llm_backend.active" = "Activo. Las últimas solicitudes de IA se completaron correctamente.";
-"ui.connection.llm_backend.configured" = "Configurado en Home Assistant. Aún falta confirmar el funcionamiento de todo el servicio de IA.";
+"ui.connection.llm_backend.configured" = "Configurado en Home Assistant.";
 "ui.connection.llm_backend.billing" = "Un proveedor de IA rechaza solicitudes. Comprueba la cuenta de API y la facturación con el proveedor y vuelve a intentarlo.";
 "ui.connection.llm_backend.unavailable" = "Un proveedor de IA no respondió correctamente. Comprueba la integración de IA en Home Assistant y vuelve a intentarlo.";
 "ui.connection.llm_backend.configuration_required" = "Comprueba el agente de conversación y las tareas de IA seleccionadas en Home Assistant.";
@@ -1377,6 +1377,8 @@
 "watch.session.enable_speech" = "Activa Apple TTS para escuchar las intervenciones del DJ en este Watch.";
 "watch.session.speech_unavailable" = "Esta intervención no se puede reproducir ahora. Inténtalo de nuevo.";
 
+"ui.music.spotify_active" = "Spotify activo";
+"ui.music.music_assistant_active" = "Music Assistant activo";
 "ui.music.availability.unconfirmed" = "No se puede comprobar";
 
 "ui.session.history.search_sessions" = "Buscar sesiones anteriores";
@@ -1752,9 +1754,7 @@
 "ui.surface.push.widget" = "Widget";
 "ui.surface.push.widget.detail" = "Mantén tu sesión al día cuando añadas el widget de DJConnect.";
 "ui.surface.push.activity" = "Actividad en directo";
-"ui.surface.push.activity.detail" = "Muestra tu sesión en la pantalla bloqueada y en Dynamic Island. Mantiene al día una actividad en directo existente en dispositivos compatibles.";
-"ui.surface.push.activity_private_playback" = "Canción y progreso sin abrir la app";
-"ui.surface.push.activity_private_playback.detail" = "Envía el título, el artista y el progreso a través de Apple a la próxima actividad en directo, también en la pantalla bloqueada. Sin texto del DJ ni portada.";
+"ui.surface.push.activity.detail" = "Muestra tu sesión en la pantalla bloqueada y en Dynamic Island. En dispositivos compatibles, el título, el artista y el progreso se actualizan a través de Apple mientras la app está en segundo plano.";
 
 "ui.vibecast.destinations.choose_screen" = "Elige tu pantalla";
 "ui.vibecast.destinations.description" = "VibeCast muestra tu sesión de DJ en un televisor u otra pantalla.";
