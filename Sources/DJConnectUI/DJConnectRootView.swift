@@ -14359,8 +14359,26 @@ extension View {
     }
 }
 
+/// Keep the same editor mounted while the localized placeholder sets its idle width.
+private struct AskDJPromptWidth: Layout {
+    let fitsPlaceholder: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let field = subviews[1]
+        guard fitsPlaceholder else { return field.sizeThatFits(proposal) }
+        let placeholderWidth = subviews[0].sizeThatFits(.unspecified).width
+        let width = min(proposal.width ?? placeholderWidth, placeholderWidth)
+        return field.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[1].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 struct AskDJInputBar: View {
     @ObservedObject var model: DJConnectAppModel
+    @ObservedObject private var history: DJConnectSessionHistoryModel
     @State private var suggestionsOpen = false
     @State private var helpPlacement = AskDJHelpPanelLayout.Placement()
     @StateObject private var helpTapRegions = AskDJHelpTapRegions()
@@ -14402,6 +14420,7 @@ struct AskDJInputBar: View {
         self.surfaceColors = surfaceColors
         self.helpSurface = helpSurface
         _editorDraftValue = State(initialValue: model.askDJDraft)
+        history = model.sessionHistory
     }
 
     private var usesOpaqueSurface: Bool { reduceTransparency || !glassEnabled }
@@ -14478,6 +14497,14 @@ struct AskDJInputBar: View {
         return isInputFocused.wrappedValue && isMacEditorEngaged
         #endif
     }
+    private var fitsPlaceholder: Bool {
+        guard floating, !isInputFocused.wrappedValue, model.askDJDraft.isEmpty, !suggestionsOpen else { return false }
+        #if os(iOS)
+        guard !isNativeEditorFocused else { return false }
+        #endif
+        return history.selectedEntry == nil && model.voiceErrorMessage == nil
+    }
+
     private var composerLayout: AnyLayout {
         isExpanded
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -14490,62 +14517,69 @@ struct AskDJInputBar: View {
         // AnyLayout keeps the same native editor mounted during focus changes,
         // preserving first responder, selection and the unsent draft.
         composerLayout {
-            ZStack(alignment: isExpanded ? .topLeading : .leading) {
-                if model.askDJDraft.isEmpty {
-                    placeholderView
-                        .foregroundStyle(.white.opacity(0.74))
-                        .padding(.horizontal, 14)
-                        .padding(.top, isExpanded ? 11 : 0)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+            AskDJPromptWidth(fitsPlaceholder: fitsPlaceholder) {
+                placeholderView
+                    .padding(.leading, 14)
+                    .padding(.trailing, 14 + 44)
+                    .hidden()
+                    .accessibilityHidden(true)
+                ZStack(alignment: isExpanded ? .topLeading : .leading) {
+                    if model.askDJDraft.isEmpty {
+                        placeholderView
+                            .foregroundStyle(.white.opacity(0.74))
+                            .padding(.horizontal, 14)
+                            .padding(.top, isExpanded ? 11 : 0)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
 
-                #if os(iOS)
-                AskDJPromptTextView(text: editorDraft, isInputFocused: isInputFocused,
-                                    isEditing: $isNativeEditorFocused, replacementRevision: model.askDJDraftRevision, replacementText: model.askDJDraft,
-                                    inputSelection: model.askDJCatalogueInputSelection, selectionRequest: model.askDJCatalogueFocusRequest,
-                                    singleLine: floating,
-                                    submit: { if canSend { send() } })
-                    .frame(minHeight: 44)
-                #else
-                TextField("", text: editorDraft, selection: $promptSelection, axis: floating ? .horizontal : .vertical)
-                    .lineLimit(isExpanded ? 2...4 : 1...1)
-                    .textFieldStyle(.plain)
-                    .accessibilityLabel("Ask DJ")
-                    .focused(isInputFocused)
-                    .onChange(of: caretRequest) { _, request in
-                        guard let request else { return }
-                        isMacEditorEngaged = true
-                        let draft = model.askDJDraft
-                        // Apply after the native editor's initial focus selection.
-                        // Subsequent typing and deliberate text selection stay untouched.
-                        DispatchQueue.main.async {
-                            guard caretRequest == request, isInputFocused.wrappedValue, model.askDJDraft == draft else { return }
-                            promptSelection = TextSelection(insertionPoint: model.askDJDraft.endIndex)
+                    #if os(iOS)
+                    AskDJPromptTextView(text: editorDraft, isInputFocused: isInputFocused,
+                                        isEditing: $isNativeEditorFocused, replacementRevision: model.askDJDraftRevision, replacementText: model.askDJDraft,
+                                        inputSelection: model.askDJCatalogueInputSelection, selectionRequest: model.askDJCatalogueFocusRequest,
+                                        singleLine: floating,
+                                        submit: { if canSend { send() } })
+                        .frame(minHeight: 44)
+                    #else
+                    TextField("", text: editorDraft, selection: $promptSelection, axis: floating ? .horizontal : .vertical)
+                        .lineLimit(isExpanded ? 2...4 : 1...1)
+                        .textFieldStyle(.plain)
+                        .accessibilityLabel("Ask DJ")
+                        .focused(isInputFocused)
+                        .onChange(of: caretRequest) { _, request in
+                            guard let request else { return }
+                            isMacEditorEngaged = true
+                            let draft = model.askDJDraft
+                            // Apply after the native editor's initial focus selection.
+                            // Subsequent typing and deliberate text selection stay untouched.
+                            DispatchQueue.main.async {
+                                guard caretRequest == request, isInputFocused.wrappedValue, model.askDJDraft == draft else { return }
+                                promptSelection = TextSelection(insertionPoint: model.askDJDraft.endIndex)
+                            }
                         }
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .frame(height: floating ? 44 : nil)
-                    .onSubmit {
-                        if floating && canSend { send() }
-                    }
-                    .onKeyPress(.return, phases: .down) { key in
-                        let modifiers = key.modifiers.intersection([.control, .command, .option, .shift])
-                        if modifiers.isEmpty || modifiers == .control {
-                            if canSend { send() }
-                        } else if !floating {
-                            insertPromptNewline()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .frame(height: floating ? 44 : nil)
+                        .onSubmit {
+                            if floating && canSend { send() }
                         }
-                        return .handled
-                    }
-                    .background(AskDJMacOutsideClickDismissal(isInputFocused: isInputFocused, isEditing: $isMacEditorEngaged, allowsDismissal: !suggestionsOpen && !model.askDJHelpIsPresented))
-                #endif
+                        .onKeyPress(.return, phases: .down) { key in
+                            let modifiers = key.modifiers.intersection([.control, .command, .option, .shift])
+                            if modifiers.isEmpty || modifiers == .control {
+                                if canSend { send() }
+                            } else if !floating {
+                                insertPromptNewline()
+                            }
+                            return .handled
+                        }
+                        .background(AskDJMacOutsideClickDismissal(isInputFocused: isInputFocused, isEditing: $isMacEditorEngaged, allowsDismissal: !suggestionsOpen && !model.askDJHelpIsPresented))
+                    #endif
+                }
+                .padding(.trailing, model.askDJDraft.isEmpty ? 44 : 0)
+                .accessibilityIdentifier("ask-dj-composer-input")
+                .frame(maxWidth: .infinity)
             }
-            .padding(.trailing, model.askDJDraft.isEmpty ? 44 : 0)
-            .accessibilityIdentifier("ask-dj-composer-input")
-            .frame(maxWidth: .infinity)
             .layoutPriority(1)
             .background {
                 if !isExpanded {
@@ -14624,6 +14658,7 @@ struct AskDJInputBar: View {
             suggestionsOpen = false
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isExpanded)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: fitsPlaceholder)
         .onChange(of: model.askDJDraftRevision) { _, _ in
             let value = model.askDJDraft
             if editorDraftValue != value { editorDraftValue = value }
