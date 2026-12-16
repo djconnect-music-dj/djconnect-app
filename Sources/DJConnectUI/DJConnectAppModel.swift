@@ -2112,7 +2112,7 @@ public final class DJConnectAppModel: ObservableObject {
     private var widgetConsentRetryAfter: Date?
     private var confirmedWidgetConsent: UUID?
     private var completedWidgetFirstKeyOperation: String? // Actual current-process ACK only; never an admission.
-    private var widgetPreparation: (source: String, operation: String)?
+    private var widgetPreparation: (source: String, origin: URL, operation: String)?
     private var widgetLastAcceptedServerSessionScope: String?
     private var queuedWidgetEnableIntent: WidgetConsentIntent?
     private static let widgetReenableIntentKey = "DJConnectWidgetConsentReenable.v1"
@@ -13651,7 +13651,11 @@ public final class DJConnectAppModel: ObservableObject {
             do {
                 try await client.validateNeutralTransportOrigin(expectedInstallationID: installation, isCurrent: current)
                 guard let self, current() else { return }
+                let previousOrigin = self.neutralHTTPSOrigin(pairing: pairing)
                 self.recordVerifiedNeutralHTTPSOrigin(origin, pairing: pairing)
+                if previousOrigin != self.neutralHTTPSOrigin(pairing: pairing) {
+                    self.refreshWidgetConsent(force: true)
+                }
                 try await client.enrollNeutralPairedTransport(expectedInstallation: installation, installationProof: { [weak self] environment in
                     guard let self, current(), let issuer = self.trustedPairingIssuerBaseURL,
                           let pairedSession = self.defaults.string(forKey: self.pairingSessionIDKey),
@@ -14765,16 +14769,29 @@ public final class DJConnectAppModel: ObservableObject {
                     self.invalidateWidgetConsentEffect()
                     return
                 }
+                guard let origin = self.neutralHTTPSOrigin(pairing: intent.pairing) else {
+                    log(.debug, "WidgetKit enrollment waiting for verified paired HTTPS")
+                    return
+                }
+                // App Attest retains its original transport. Surface preparation,
+                // registration and extension reads share the verified HTTPS origin.
+                let surfaceClient = DJConnectClient(baseURL: origin, identity: client.identity,
+                    tokenStore: self.tokenStore, session: self.urlSession)
+                let surfaceCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
+                    isCurrent() && self?.neutralHTTPSOrigin(pairing: intent.pairing) == origin
+                }
                 if self.widgetPreparation?.source != sourceReference {
-                    self.widgetPreparation = (sourceReference,
+                    self.widgetPreparation = (sourceReference, origin,
                         DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)))
                 }
-                guard let operation = self.widgetPreparation?.operation else { return }
+                guard let preparation = self.widgetPreparation, preparation.origin == origin else { return }
                 // Core owns the original prepared scope. Reuse its operation
                 // after a lost reply instead of opening a second purpose.
                 phase = "surface preparation"
-                try await client.prepareNativeWidgetSurface(sessionID: session, operationID: operation, isCurrent: isCurrent)
-                guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
+                try await surfaceClient.prepareNativeWidgetSurface(
+                    sessionID: session, operationID: preparation.operation, isCurrent: surfaceCurrent
+                )
+                guard surfaceCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 self.completedWidgetFirstKeyOperation = sourceReference
                 self.lastAutomaticPassiveQueryAt = nil
                 self.scheduleAutomaticPassiveSessionSurfaces()
@@ -14808,18 +14825,19 @@ public final class DJConnectAppModel: ObservableObject {
               activeDJSession?.runtimeState == "active", profileDJSettings.active,
               let settings = profileDJSettings.response, settings.isValid,
               let session = activeDJSession?.id,
-              let installation = defaults.string(forKey: haInstallIDKey),
-              let origin = Self.normalizedHomeAssistantURL(from: haConnectionMode == .remote ? haRemoteURL : localHomeAssistantURL()) else {
+              let installation = defaults.string(forKey: haInstallIDKey) else {
             nativeWidgetPushOwner.bind(nil); nativeActivityPushOwner.bind(nil); return
         }
-        func scope(for role: DJConnectSurfacePushTaskOwner.Role) -> DJConnectSurfacePushTaskOwner.Scope? {
-            guard let consentGeneration = nativePushConsentGeneration(role) else { return nil }
+        let widgetOrigin = nativePushConsentPairing.flatMap { neutralHTTPSOrigin(pairing: $0) }
+        let activityOrigin = Self.normalizedHomeAssistantURL(from: haConnectionMode == .remote ? haRemoteURL : localHomeAssistantURL())
+        func scope(for role: DJConnectSurfacePushTaskOwner.Role, origin: URL?) -> DJConnectSurfacePushTaskOwner.Scope? {
+            guard let origin, let consentGeneration = nativePushConsentGeneration(role) else { return nil }
             return .init(installation: installation, binding: settings.binding, sessionID: session,
                          origin: origin, deviceID: identity.deviceID, clientType: identity.clientType.rawValue,
                          consentGeneration: consentGeneration)
         }
-        nativeWidgetPushOwner.bind(scope(for: .widget))
-        nativeActivityPushOwner.bind(scope(for: .liveActivityUpdate))
+        nativeWidgetPushOwner.bind(scope(for: .widget, origin: widgetOrigin))
+        nativeActivityPushOwner.bind(scope(for: .liveActivityUpdate, origin: activityOrigin))
     }
     private func observeNativePushToken(_ token: Data?, role: DJConnectSurfacePushTaskOwner.Role,
                                         target: [String: String], binding: String, session: String,
@@ -14848,22 +14866,23 @@ public final class DJConnectAppModel: ObservableObject {
         // A signed environment does not confer original clock/consent admission.
         owner.observe(candidate)
         let generation = owner.observationGeneration
-        guard let origin = Self.normalizedHomeAssistantURL(from: haConnectionMode == .remote ? haRemoteURL : localHomeAssistantURL()) else { return }
-        // No generic transport selection/mode reporting or replay: this client
-        // belongs to the already bound exact paired origin for this operation.
-        let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
         if role == .widget {
-            guard let intent = widgetConsentIntent else { return }
+            guard let intent = widgetConsentIntent, let origin = neutralHTTPSOrigin(pairing: intent.pairing),
+                  let preparation = widgetPreparation, preparation.origin == origin else { return }
             let source = widgetTrustSourceReference(intent)
-            guard completedWidgetFirstKeyOperation == source else { return }
+            guard preparation.source == source, completedWidgetFirstKeyOperation == source else { return }
+            let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
             owner.registerOnline(using: client, observationGeneration: generation, lockedDisplay: false) { [weak self] in
                 guard let self, let current = self.widgetConsentIntent else { return false }
                 return self.isAppInForeground && self.nativePushConsentGeneration(.widget) == intent.operationID &&
+                    self.neutralHTTPSOrigin(pairing: intent.pairing) == origin &&
                     self.completedWidgetFirstKeyOperation == source && self.widgetTrustSourceReference(current) == source &&
                     self.activeDJSession?.id == session && self.activeDJSession?.runtimeState == "active" &&
                     self.profileDJSettings.active && self.profileDJSettings.response?.binding == binding
             }
         } else {
+            guard let origin = Self.normalizedHomeAssistantURL(from: haConnectionMode == .remote ? haRemoteURL : localHomeAssistantURL()) else { return }
+            let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
             owner.register(using: client, observationGeneration: generation)
         }
     }
