@@ -191,6 +191,70 @@ import Testing
 }
 
 
+@Test(.isolatedClientResources, arguments: ["ipados", "ios", "macos", "watchos"])
+@MainActor func widgetProjectReleaseReceiptsValidateExactRoleAndStoreOnlyFirstKey(_ platform: String) throws {
+    let client: DJConnectClientType = platform == "macos" ? .macos : platform == "watchos" ? .watchos : .ios
+    let release = try #require(DJConnectWidgetProjectReleaseLocator(
+        build: "40625", client: client, mobilePlatform: platform, environment: .sandbox, negotiated: true))
+    let challenge = try WidgetFirstKeyFixture().challenge()
+    let receipt: [String: Any] = [
+        "contract_version": 1, "operation_id": challenge.operationID,
+        "api_installation_id": "model-install", "install_credential_id": "model-credential",
+        "pairing_generation": "model-pair", "core_key_thumbprint": String(repeating: "4", count: 64),
+        "registry_generation": "model-registry", "expires_at_ms": challenge.expiresAtMS,
+        "key_revision": 1, "state": "registered",
+        "transcript_sha256": challenge.clientDataHash.map { String(format: "%02x", $0) }.joined(),
+        "apple_evidence_expires_at_ms": 1_900_000_000_000 as Int64,
+        "apple_status_expires_at_ms": 1_850_000_000_000 as Int64,
+    ]
+    let role = [
+        "role": platform == "watchos" ? "watch_smart_stack" : "widgetkit",
+        "platform": platform, "project_release_build": "40625", "apns_environment": "sandbox",
+        "app_attest_environment": platform == "macos" ? "production" : "development",
+        "publication_operation_id": challenge.operationID,
+    ]
+    func wrapped(_ role: [String: String]) throws -> Data {
+        try WidgetReauthorizationOperation.canonical([
+            "contract_version": 1, "first_key_receipt": receipt, "project_widget_role": role,
+        ])
+    }
+    func ready(_ role: [String: String]) throws -> Data {
+        try WidgetReauthorizationOperation.canonical([
+            "contract_version": 1, "operation_id": challenge.operationID,
+            "state": "ready", "project_widget_role": role,
+        ])
+    }
+    let flat = try WidgetReauthorizationOperation.canonical(receipt)
+    #expect(try DJConnectClient.validateWidgetFirstKeyReceipt(
+        wrapped(role), challenge: challenge, projectRelease: release) == flat)
+    #expect(try DJConnectClient.validateWidgetFirstKeyReceipt(
+        flat, challenge: challenge, projectRelease: nil) == flat)
+    #expect(throws: DJConnectError.self) {
+        try DJConnectClient.validateWidgetFirstKeyReceipt(flat, challenge: challenge, projectRelease: release)
+    }
+    #expect(throws: DJConnectError.self) {
+        try DJConnectClient.validateWidgetFirstKeyReceipt(wrapped(role), challenge: challenge, projectRelease: nil)
+    }
+    try DJConnectClient.validateWidgetReauthorizationReceipt(
+        ready(role), operationID: challenge.operationID, projectRelease: release)
+    for (field, value) in [
+        ("platform", "wrong-platform"), ("apns_environment", "production"),
+        ("app_attest_environment", "wrong-realm"), ("project_release_build", "40626"),
+        ("publication_operation_id", "other-operation"), ("role", "moments"),
+        ("unexpected_authority", "extra"),
+    ] {
+        var changed = role
+        changed[field] = value
+        #expect(throws: DJConnectError.self) {
+            try DJConnectClient.validateWidgetFirstKeyReceipt(wrapped(changed), challenge: challenge, projectRelease: release)
+        }
+        #expect(throws: DJConnectError.self) {
+            try DJConnectClient.validateWidgetReauthorizationReceipt(
+                ready(changed), operationID: challenge.operationID, projectRelease: release)
+        }
+    }
+}
+
 @MainActor private func reauthorizationProducer() throws -> (data:Data,receipt:Data,operation:String,expiry:Int64) {
     let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Fixtures/native-widget-reauthorization-core.json")
@@ -203,6 +267,33 @@ import Testing
         try WidgetReauthorizationOperation.canonical(#require(response["first_key_receipt"] as? [String:Any])),
         try #require(response["operation_id"] as? String),try #require(challenge["expires_at_ms"] as? Int64))
 }
+@Test(.isolatedClientResources)
+@MainActor func widgetProjectReauthorizationChallengeBindsTheSelectedPlatformAndBuild() throws {
+    let fixture = try reauthorizationProducer()
+    var fields = try #require(JSONSerialization.jsonObject(with: fixture.data) as? [String: Any])
+    let challenge = try #require(fields["challenge"] as? [String: Any])
+    let receipt = try #require(fields["first_key_receipt"] as? [String: Any])
+    let delegation = try #require(fields["delegation"] as? [String: Any])
+    let release = try #require(DJConnectWidgetProjectReleaseLocator(
+        build: "40625", client: .ios, mobilePlatform: "ipados", environment: .sandbox, negotiated: true))
+    let transcript: [Any] = ["djc-installation-widget-reauthorization/1", "POST",
+        "/v1/push/native/installation/issuer/reauthorize/register", challenge, receipt, delegation,
+        "djc-project-widget-role/1", "ipados", "40625"]
+    fields["client_data_hash_b64"] = Data(SHA256.hash(data: try WidgetReauthorizationOperation.canonical(transcript)))
+        .base64EncodedString()
+    let bytes = try WidgetReauthorizationOperation.canonical(fields)
+    func parse(_ release: DJConnectWidgetProjectReleaseLocator?) throws -> WidgetReauthorizationOperation.Challenge {
+        try WidgetReauthorizationOperation.Challenge.parse(bytes, operationID: fixture.operation,
+            receipt: fixture.receipt, nowMS: fixture.expiry - 1_000, requestedUptime: 100, uptime: 100,
+            projectRelease: release)
+    }
+    #expect(try parse(release).operationID == fixture.operation)
+    #expect(throws: DJConnectError.self) { try parse(nil) }
+    let wrong = try #require(DJConnectWidgetProjectReleaseLocator(
+        build: "40626", client: .ios, mobilePlatform: "ipados", environment: .sandbox, negotiated: true))
+    #expect(throws: DJConnectError.self) { try parse(wrong) }
+}
+
 @Test(.isolatedClientResources, arguments:["producer","fraction","bool-version","hash","receipt","nonce","duplicate","unsafe","late","policy","extra"])
 @MainActor func widgetReauthorizationBindsActualCoreProducerAndOriginalDeadlines(_ mode:String) throws {
     let fixture = try reauthorizationProducer()

@@ -18,7 +18,8 @@ import CryptoKit
             nowMS >= admittedAtMS && nowMS < expiresAtMS && uptime >= requestedUptime && uptime < deadline
         }
         static func parse(_ data: Data, operationID: String, receipt: Data, nowMS: Int64,
-                          requestedUptime: TimeInterval, uptime: TimeInterval) throws -> Self {
+                          requestedUptime: TimeInterval, uptime: TimeInterval,
+                          projectRelease: DJConnectWidgetProjectReleaseLocator? = nil) throws -> Self {
             try DJConnectSurfacePushJSON.validate(data)
             guard let object = try JSONSerialization.jsonObject(with:data) as? [String:Any],
                   Set(object.keys) == ["contract_version","api_audience","operation_id","challenge","first_key_receipt","delegation","client_data_hash_b64"],
@@ -52,6 +53,7 @@ import CryptoKit
                   expiry <= min(evidence,status,policyEnd) else { throw DJConnectError.invalidResponse }
             let transcript: [Any] = ["djc-installation-widget-reauthorization/1","POST",
                 "/v1/push/native/installation/issuer/reauthorize/register",challenge,returnedReceipt,delegation]
+                + (projectRelease?.reauthorizationTranscriptSuffix ?? [])
             guard Data(SHA256.hash(data:try canonical(transcript))) == hash else { throw DJConnectError.invalidResponse }
             let deadline = min(requestedUptime+120,uptime+Double(expiry-nowMS)/1000)
             guard uptime < deadline else { throw DJConnectError.invalidResponse }
@@ -67,6 +69,7 @@ import CryptoKit
         var phase: Phase
         var challenge: Challenge?
         var proof: Data?
+        var priorProjectPublication: String? = nil
     }
     struct Ports {
         let load: () throws -> Record?
@@ -84,7 +87,7 @@ import CryptoKit
         try Task.checkCancellation()
         guard ports.ownerCurrent(), challenge.map(ports.current) ?? true else { throw Failure.closed }
     }
-    static func run(key: String, receipt: Data, ports: Ports) async throws {
+    static func run(key: String, receipt: Data, priorProjectPublication: String? = nil, ports: Ports) async throws {
         try check(ports)
         guard let bytes = Data(base64Encoded:key), bytes.count == 32,
               bytes.base64EncodedString() == key, (1...4096).contains(receipt.count) else { throw Failure.invalidRecord }
@@ -106,7 +109,8 @@ import CryptoKit
         }
         let operationID = ports.newOperationID()
         guard uuidV7(operationID), previous?.operationID != operationID else { throw Failure.invalidRecord }
-        var record = Record(operationID:operationID,keyIdentifier:key,receipt:receipt,phase:.challengeStarted)
+        var record = Record(operationID:operationID,keyIdentifier:key,receipt:receipt,phase:.challengeStarted,
+                            priorProjectPublication: priorProjectPublication)
         try ports.save(record) // Before a remote nonce/publication may commit.
         let challenge = try await ports.challenge(operationID)
         guard challenge.operationID == operationID else { throw Failure.invalidRecord }

@@ -13,7 +13,7 @@ public struct DJConnectWidgetProjectReleaseLocator: Sendable {
     init?(build: String?, client: DJConnectClientType, mobilePlatform: String?,
           environment: DJConnectPushEnvironment, negotiated: Bool) {
         guard negotiated, environment == .sandbox,
-              let build, build.range(of: #"\A[1-9][0-9]{0,19}\z"#, options: .regularExpression) != nil else { return nil }
+              let build, build.range(of: #"\A[1-9][0-9]{0,15}\z"#, options: .regularExpression) != nil else { return nil }
         switch client {
         case .ios:
             guard let mobilePlatform, ["ios", "ipados"].contains(mobilePlatform) else { return nil }
@@ -35,7 +35,24 @@ public struct DJConnectWidgetProjectReleaseLocator: Sendable {
         return payload
     }
 
-    var journalSuffix: String { "-project-" + (platform ?? "macos") + "-" + build }
+    var journalSuffix: String { "-project-" + releasePlatform + "-" + build }
+
+    var reauthorizationTranscriptSuffix: [String] {
+        ["djc-project-widget-role/1", releasePlatform, build]
+    }
+
+    private var releasePlatform: String { platform ?? "macos" }
+
+    func matchesRole(_ value: DirectRichWireJSON?, operationID: String) -> Bool {
+        value?.object == [
+            "role": .string(releasePlatform == "watchos" ? "watch_smart_stack" : "widgetkit"),
+            "platform": .string(releasePlatform),
+            "project_release_build": .string(build),
+            "apns_environment": .string(environment.rawValue),
+            "app_attest_environment": .string(releasePlatform == "macos" ? "production" : "development"),
+            "publication_operation_id": .string(operationID),
+        ]
+    }
 }
 #if canImport(DeviceCheck) && (os(macOS) || ((os(iOS) || os(watchOS)) && !targetEnvironment(simulator)))
 import DeviceCheck
@@ -928,7 +945,7 @@ public final class DJConnectClient: Sendable {
             // or status-aliased here. The server owns the new role challenge.
         } else { try await WidgetFirstKeyOperation.run(ports) }
         if hadOriginalJournal {
-            guard let original = try loadOriginal(), original.phase == .registered,
+            guard var original = try loadOriginal(), original.phase == .registered,
                   original.challenge.pairingBinding == binding, let receipt = original.receipt,
                   let key = original.keyIdentifier, let sourceReference,
                   sourceReference.range(of:#"\A[0-9a-f]{64}\z"#,options:.regularExpression) != nil else {
@@ -945,25 +962,44 @@ public final class DJConnectClient: Sendable {
                 guard bytes.count <= 65536 else { throw DJConnectError.invalidResponse }
                 return try JSONDecoder().decode(WidgetReauthorizationOperation.Record.self,from:bytes)
             }
+            // The first receipt's operation is only a lookup coordinate. Core
+            // independently verifies the exact previously published release role.
+            let previousPublication = original.projectPublicationOperationID ?? original.challenge.operationID
             let reauth = WidgetReauthorizationOperation.Ports(load:load,save:{ record in
                 let bytes = try JSONEncoder().encode(record)
                 guard bytes.count <= 65536 else { throw DJConnectError.invalidResponse }
+                if projectRelease != nil, record.phase == .ready,
+                   original.projectPublicationOperationID != record.operationID {
+                    // Carry forward only an acknowledged successor of the
+                    // stored publication. Historical status cannot move it back.
+                    guard record.priorProjectPublication == previousPublication else {
+                        throw DJConnectError.invalidResponse
+                    }
+                    original.projectPublicationOperationID = record.operationID
+                    let retained = try JSONEncoder().encode(original)
+                    guard retained.count <= 65536 else { throw DJConnectError.invalidResponse }
+                    try retained.write(to: journal, options: .pushEnrollmentJournal)
+                }
                 try bytes.write(to: destination, options: .pushEnrollmentJournal)
             },ownerCurrent:ownerCurrent,current:{ ownerCurrent() && $0.isCurrent() },newOperationID:{
                 DJConnectOperationIdentity.uuidV7(milliseconds:Int(Date().timeIntervalSince1970*1000))
             },challenge:{ operation in
                 try await self.requestWidgetReauthorizationChallenge(operationID:operation,receipt:receipt,
-                    apnsEnvironment:apnsEnvironment,projectRelease:projectRelease,isCurrent:isCurrent)
+                    apnsEnvironment:apnsEnvironment, projectRelease:projectRelease,
+                    currentPublicationOperationID:previousPublication, isCurrent:isCurrent)
             },assertion:{ key,hash in
                 // Existing real key only: no generateKey or attestKey path.
                 try await service.generateAssertion(key,clientDataHash:hash)
             },register:{ challenge,key,proof in
                 try await self.completeWidgetReauthorization("register",challenge:challenge,
-                    proof:["kind":"assertion","key_id_b64":key,"proof_b64":proof.base64EncodedString()],isCurrent:isCurrent)
+                    proof:["kind":"assertion","key_id_b64":key,"proof_b64":proof.base64EncodedString()],
+                    projectRelease:projectRelease,isCurrent:isCurrent)
             },status:{ challenge in
-                try await self.completeWidgetReauthorization("status",challenge:challenge,proof:nil,isCurrent:isCurrent)
+                try await self.completeWidgetReauthorization("status",challenge:challenge,proof:nil,
+                    projectRelease:projectRelease,isCurrent:isCurrent)
             })
-            try await WidgetReauthorizationOperation.run(key:key,receipt:receipt,ports:reauth)
+            try await WidgetReauthorizationOperation.run(key:key,receipt:receipt,
+                priorProjectPublication: projectRelease == nil ? nil : previousPublication, ports:reauth)
         }
         #else
         throw DJConnectError.invalidResponse
@@ -973,6 +1009,7 @@ public final class DJConnectClient: Sendable {
     @MainActor func requestWidgetReauthorizationChallenge(operationID: String, receipt: Data,
         apnsEnvironment: DJConnectPushEnvironment? = nil,
         projectRelease: DJConnectWidgetProjectReleaseLocator? = nil,
+        currentPublicationOperationID: String? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> WidgetReauthorizationOperation.Challenge {
         guard WidgetReauthorizationOperation.uuidV7(operationID), receipt.count <= 4096 else { throw DJConnectError.invalidResponse }
         try DJConnectSurfacePushJSON.validate(receipt)
@@ -980,7 +1017,13 @@ public final class DJConnectClient: Sendable {
         var payload: [String: Any] = ["contract_version":1,"device_id":identity.deviceID,
             "client_type":identity.clientType.rawValue,"operation_id":operationID,"first_key_receipt":object]
         if let projectRelease {
+            guard let currentPublicationOperationID,
+                  let id = UUID(uuidString: currentPublicationOperationID),
+                  id.uuidString.lowercased() == currentPublicationOperationID,
+                  currentPublicationOperationID.dropFirst(14).first.map({ "47".contains($0) }) == true
+            else { throw DJConnectError.invalidResponse }
             for (key, value) in projectRelease.fields { payload[key] = value }
+            payload["current_publication_operation_id"] = currentPublicationOperationID
         } else if apnsEnvironment == .production {
             payload["apns_environment"] = DJConnectPushEnvironment.production.rawValue
         }
@@ -988,10 +1031,12 @@ public final class DJConnectClient: Sendable {
         let started = ProcessInfo.processInfo.systemUptime
         let data = try await widgetPairExchange(route:"challenge",body:body,reauthorization:true,isCurrent:isCurrent)
         return try WidgetReauthorizationOperation.Challenge.parse(data,operationID:operationID,receipt:receipt,
-            nowMS:Int64(Date().timeIntervalSince1970*1000),requestedUptime:started,uptime:ProcessInfo.processInfo.systemUptime)
+            nowMS:Int64(Date().timeIntervalSince1970*1000),requestedUptime:started,
+            uptime:ProcessInfo.processInfo.systemUptime, projectRelease:projectRelease)
     }
     @MainActor private func completeWidgetReauthorization(_ action: String, challenge: WidgetReauthorizationOperation.Challenge,
-        proof: [String:String]?, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        proof: [String:String]?, projectRelease: DJConnectWidgetProjectReleaseLocator?,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard ["register","status"].contains(action) else { throw DJConnectError.invalidResponse }
         var object: [String:Any] = ["contract_version":1,"device_id":identity.deviceID,
             "client_type":identity.clientType.rawValue,"operation_id":challenge.operationID]
@@ -1003,8 +1048,22 @@ public final class DJConnectClient: Sendable {
         } else if action == "register" { throw DJConnectError.invalidResponse }
         let current: @MainActor @Sendable () -> Bool = { isCurrent() && challenge.isCurrent() }
         let data = try await widgetPairExchange(route:action,body:WidgetReauthorizationOperation.canonical(object),reauthorization:true,isCurrent:current)
-        let fields = try RendezvousFlatJSON.parse(data,maximumBytes:1024)
-        guard fields == ["contract_version":.integer(1),"operation_id":.string(challenge.operationID),"state":.string("ready")] else { throw DJConnectError.invalidResponse }
+        try Self.validateWidgetReauthorizationReceipt(data, operationID: challenge.operationID,
+                                                      projectRelease: projectRelease)
+    }
+
+    static func validateWidgetReauthorizationReceipt(
+        _ data: Data, operationID: String, projectRelease: DJConnectWidgetProjectReleaseLocator?
+    ) throws {
+        guard var fields = try DirectRichWireJSON.parse(data, maximumBytes: 1024).object else {
+            throw DJConnectError.invalidResponse
+        }
+        if let projectRelease {
+            guard projectRelease.matchesRole(fields.removeValue(forKey: "project_widget_role"), operationID: operationID)
+            else { throw DJConnectError.invalidResponse }
+        }
+        guard fields == ["contract_version": .integer(1), "operation_id": .string(operationID), "state": .string("ready")]
+        else { throw DJConnectError.invalidResponse }
     }
 
     private func widgetFirstKeyReceipt(
@@ -1029,8 +1088,27 @@ public final class DJConnectClient: Sendable {
         guard await current() else { throw DJConnectError.invalidResponse }
         let data = try await widgetPairExchange(route: "pair-witness/" + action, body: body,
                                                expectedPairing: challenge.pairingBinding, isCurrent: current)
-        try challenge.validateReceipt(data)
-        return data
+        return try Self.validateWidgetFirstKeyReceipt(data, challenge: challenge,
+                                                       projectRelease: action == "register" ? projectRelease : nil)
+    }
+
+    static func validateWidgetFirstKeyReceipt(
+        _ data: Data, challenge: WidgetFirstKeyChallenge, projectRelease: DJConnectWidgetProjectReleaseLocator?
+    ) throws -> Data {
+        let receipt: Data
+        if let projectRelease {
+            guard let fields = try DirectRichWireJSON.parse(data, maximumBytes: 8192).object,
+                  Set(fields.keys) == ["contract_version", "first_key_receipt", "project_widget_role"],
+                  fields["contract_version"] == .integer(1),
+                  let nested = fields["first_key_receipt"],
+                  projectRelease.matchesRole(fields["project_widget_role"], operationID: challenge.operationID)
+            else { throw DJConnectError.invalidResponse }
+            receipt = try nested.canonicalData()
+        } else {
+            receipt = data
+        }
+        try challenge.validateReceipt(receipt)
+        return receipt
     }
 
     private func widgetFirstKeyIdentity(installationProof: String? = nil) throws -> Data {
