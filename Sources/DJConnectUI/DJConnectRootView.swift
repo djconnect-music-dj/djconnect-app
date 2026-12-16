@@ -698,16 +698,16 @@ enum DJConnectSection: Hashable {
 }
 
 private extension EnvironmentValues {
-    @Entry var djConnectDetailOwnsBackground = false
+    @Entry var djConnectUsesConstrainedDetail = false
 }
 
 /// Screens can also appear outside the shared detail viewport, for example in a sheet.
 struct DJConnectMainScreenBackground: View {
     var mood: String? = nil
-    @Environment(\.djConnectDetailOwnsBackground) private var detailOwnsBackground
+    @Environment(\.djConnectUsesConstrainedDetail) private var usesConstrainedDetail
 
     var body: some View {
-        if !detailOwnsBackground {
+        if !usesConstrainedDetail {
             if let mood {
                 DJSessionPinnedMoodBackground(mood: mood).ignoresSafeArea(.container)
             } else {
@@ -725,14 +725,14 @@ struct DJConnectDetailViewport<Content: View>: View {
     var body: some View {
         GeometryReader { viewport in
             let maximum = djConnectListViewportLimit(for: viewport.size)
-            let ownsBackground = section.usesConstrainedDetail && maximum != nil
+            let usesConstrainedDetail = section.usesConstrainedDetail && maximum != nil
             content
-                .environment(\.djConnectDetailOwnsBackground, ownsBackground)
+                .environment(\.djConnectUsesConstrainedDetail, usesConstrainedDetail)
                 .frame(width: section.detailWidth(in: viewport.size.width, maximum: maximum),
                        height: viewport.size.height, alignment: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background {
-                    if ownsBackground {
+                    if usesConstrainedDetail {
                         DJConnectMainScreenBackground(mood: section == .djSession ? mood : nil)
                     }
                 }
@@ -11884,8 +11884,8 @@ private struct AskDJView: View {
         #else
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .pad {
-            // Match Queue: use the available pane with the shared 16-point
-            // horizontal content inset, including rotation and Split View.
+            // More supplies the same centered viewport as the other list screens
+            // in landscape. The chat uses its full width with the shared gutters.
             return size.width
         }
         #endif
@@ -17625,7 +17625,22 @@ private struct MoreView: View {
             .background(DJConnectMainScreenBackground())
             .navigationTitle(screenTitle(model.language, key: "More", isDemoMode: model.isDemoMode))
             .navigationDestination(item: $destinationSelection) { section in
+                #if os(iOS)
+                switch section {
+                case .askDJ, .settings, .about, .logs, .legal, .privacy:
+                    if UIDevice.current.userInterfaceIdiom == .pad {
+                        DJConnectDetailViewport(section: section, mood: nil) {
+                            destination(section)
+                        }
+                    } else {
+                        destination(section)
+                    }
+                default:
+                    destination(section)
+                }
+                #else
                 destination(section).djConnectMouseBackNavigation()
+                #endif
             }
         }
     }
@@ -19342,8 +19357,10 @@ private struct AboutView: View {
     private var horizontalSizeClass: UserInterfaceSizeClass? { contentSizeClass ?? nativeHorizontalSizeClass }
     private let websiteURL = URL(string: "https://djconnect.dev")!
 
+    @Environment(\.djConnectUsesConstrainedDetail) private var usesConstrainedDetail
+
     private var contentMaxWidth: CGFloat {
-        horizontalSizeClass == .regular ? .infinity : 760
+        usesConstrainedDetail || horizontalSizeClass == .regular ? .infinity : 760
     }
 
     var body: some View {
@@ -19621,8 +19638,10 @@ private struct LegalNoticesView: View {
     @Environment(\.djConnectContentSizeClass) private var contentSizeClass
     private var horizontalSizeClass: UserInterfaceSizeClass? { contentSizeClass ?? nativeHorizontalSizeClass }
 
+    @Environment(\.djConnectUsesConstrainedDetail) private var usesConstrainedDetail
+
     private var contentMaxWidth: CGFloat {
-        horizontalSizeClass == .regular ? .infinity : 760
+        usesConstrainedDetail || horizontalSizeClass == .regular ? .infinity : 760
     }
 
     var body: some View {
@@ -19673,8 +19692,10 @@ private struct PrivacyView: View {
     @Environment(\.djConnectContentSizeClass) private var contentSizeClass
     private var horizontalSizeClass: UserInterfaceSizeClass? { contentSizeClass ?? nativeHorizontalSizeClass }
 
+    @Environment(\.djConnectUsesConstrainedDetail) private var usesConstrainedDetail
+
     private var contentMaxWidth: CGFloat {
-        horizontalSizeClass == .regular ? .infinity : 760
+        usesConstrainedDetail || horizontalSizeClass == .regular ? .infinity : 760
     }
 
     var body: some View {
