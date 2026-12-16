@@ -905,21 +905,17 @@ public final class DJConnectClient: Sendable {
             build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
             client: identity.clientType, mobilePlatform: platform, environment: environment,
             negotiated: supportsProjectRelease)
-        let hadOriginalJournal = FileManager.default.fileExists(atPath:journal.path)
-        let loadOriginal: () throws -> WidgetFirstKeyOperation.Record? = {
+        let loadOriginal: @MainActor @Sendable () throws -> WidgetFirstKeyOperation.Record? = {
             let bytes: Data
             do { bytes = try Data(contentsOf:journal) }
             catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
             guard bytes.count <= 65536 else { throw DJConnectError.invalidResponse }
             return try JSONDecoder().decode(WidgetFirstKeyOperation.Record.self,from:bytes)
         }
-        let ports = WidgetFirstKeyOperation.Ports(load: {
-            let bytes: Data
-            do { bytes = try Data(contentsOf: journal) }
-            catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
-            guard bytes.count <= 65_536 else { throw DJConnectError.invalidResponse }
-            return try JSONDecoder().decode(WidgetFirstKeyOperation.Record.self, from: bytes)
-        }, save: { record in
+        let originalRecord = try loadOriginal()
+        let requiresReauthorization = originalRecord?.phase == .registered
+            || originalRecord?.phase == .registrationStarted
+        let ports = WidgetFirstKeyOperation.Ports(load: loadOriginal, save: { record in
             let bytes = try JSONEncoder().encode(record)
             guard bytes.count <= 65_536 else { throw DJConnectError.invalidResponse }
             try bytes.write(to: journal, options: .pushEnrollmentJournal)
@@ -927,6 +923,9 @@ public final class DJConnectClient: Sendable {
             try await self.requestWidgetFirstKeyChallenge(isCurrent: isCurrent)
         }, ownerCurrent: ownerCurrent, current: { challenge in
             ownerCurrent() && challenge.isCurrent() && challenge.pairingBinding == binding
+        }, canReplaceExpiredProof: { expired in
+            ownerCurrent() && expired.pairingBinding == binding
+                && Int64(Date().timeIntervalSince1970 * 1000) >= expired.expiresAtMS
         }, generateKey: {
             try await service.generateKey()
         }, attestKey: { key, hash in
@@ -937,14 +936,12 @@ public final class DJConnectClient: Sendable {
         }, status: { challenge in
             try await self.recoverWidgetFirstKey(challenge, isCurrent: isCurrent)
         })
-        // A previous genuine first-key receipt is only comparison DATA for a
-        // genuinely new assertion flow. Never replay first trust to re-enable.
-        if hadOriginalJournal, let original = try loadOriginal(), original.phase == .registered,
-           original.receipt != nil {
-            // The original 120s first-key challenge is deliberately NOT renewed
-            // or status-aliased here. The server owns the new role challenge.
-        } else { try await WidgetFirstKeyOperation.run(ports) }
-        if hadOriginalJournal {
+        if originalRecord?.phase != .registered || originalRecord?.receipt == nil {
+            try await WidgetFirstKeyOperation.run(ports)
+        }
+        // Only a previously submitted registration can enter reauthorization.
+        // A replacement for an unsubmitted proof completes fresh registration.
+        if requiresReauthorization {
             guard var original = try loadOriginal(), original.phase == .registered,
                   original.challenge.pairingBinding == binding, let receipt = original.receipt,
                   let key = original.keyIdentifier, let sourceReference,
