@@ -1938,7 +1938,7 @@ public final class DJConnectAppModel: ObservableObject {
         let deferral: LiveActivitySwitchUpdateIntent.Deferral
     }
 
-    var canChoosePrivateActivityPlaybackUpdates: Bool {
+    private var canChoosePrivateActivityPlaybackUpdates: Bool {
         #if os(iOS) && canImport(ActivityKit) && !targetEnvironment(simulator)
         DJConnectOrdinaryLiveActivityUpdateScope.privatePlaybackDeclaredByHost &&
             canChooseNativePushConsent && nativePushAllowed(.liveActivityUpdate) &&
@@ -1955,8 +1955,6 @@ public final class DJConnectAppModel: ObservableObject {
         return choice
     }
 
-    var privateActivityPlaybackUpdatesSelected: Bool { currentPrivateActivityPlaybackChoice != nil }
-
     private var desiredOrdinaryActivityUpdateScope: DJConnectOrdinaryLiveActivityUpdateScope? {
         if canChoosePrivateActivityPlaybackUpdates,
            let choice = currentPrivateActivityPlaybackChoice,
@@ -1966,51 +1964,31 @@ public final class DJConnectAppModel: ObservableObject {
         return neutralActivityUpdatesEnabled ? .neutralExistingActivity : nil
     }
 
-    func setPrivateActivityPlaybackUpdatesAllowed(_ allowed: Bool) {
-        if allowed {
-            guard isAppInForeground, canChoosePrivateActivityPlaybackUpdates, let pairing = nativePushConsentPairing,
-                  !privateActivityPlaybackUpdatesSelected else { return }
-            // Never replace a live neutral registration. Opt in for the
-            // next fresh session/Activity rather than racing the old signer.
-            let choice = PrivateActivityPlaybackChoice(pairing: pairing,
-                deferral: .init(sessionID: activeDJSession?.runtimeState == "active" ? activeDJSession?.id : nil,
-                                presentationID: sessionSurfaceIdentity))
-            guard let data = try? JSONEncoder().encode(choice) else { return }
-            defaults.set(data, forKey: Self.privateActivityPlaybackChoiceKey)
-        } else {
-            guard privateActivityPlaybackUpdatesSelected else { return }
-            let retainedPresentation = withdrawDirectActivityPlaybackRendering(clearChoice: true)
-            #if os(iOS) && canImport(ActivityKit)
-            if let registered = ordinaryActivityEnrollment,
-               registered.scope.updateScope == .privateExistingActivityPlayback {
-                let activityID = registered.scope.activityID
-                let presentation = registered.scope.presentationID
-                registered.retire(); ordinaryActivityEnrollment = nil
-                Task { await DJConnectSessionSurfaceActivityController.endForPrivatePlaybackWithdrawal(
-                    presentationID: presentation, activityID: activityID) }
-            } else if let retainedPresentation {
-                // Negative-only cold cleanup of the prior exact OS instance.
-                Task { await DJConnectSessionSurfaceActivityController.endForPrivatePlaybackWithdrawal(
-                    presentationID: retainedPresentation, activityID: nil) }
-            }
-            // Stop the previous signed transport independently of OS token
-            // retirement, preserving the already explicit general ON choice.
-            // A new epoch requires normal signed CAS/readback before it can
-            // authorize the retained neutral/terminal capability.
-            let role = DJConnectSurfacePushTaskOwner.Role.liveActivityUpdate
-            if let pairing = nativePushConsentPairing, nativePushConsent[role.rawValue]?.pairing == pairing {
-                let generation = UUID()
-                nativePushConsent[role.rawValue] = NativePushChoice(pairing: pairing, generation: generation)
-                if let data = try? JSONEncoder().encode(nativePushConsent) {
-                    defaults.set(data, forKey: Self.nativePushConsentKey)
-                }
-                bindNativePushOwners()
-                saveLiveActivityConsentIntent(.init(pairing: pairing, enabled: true, operationID: generation))
-                refreshLiveActivityConsent(force: true)
-            }
-            #endif
+    private func recordLiveActivityPlaybackChoice(pairing: String) {
+        guard isAppInForeground, currentPrivateActivityPlaybackChoice == nil else { return }
+        let choice = PrivateActivityPlaybackChoice(pairing: pairing,
+            deferral: .init(sessionID: activeDJSession?.runtimeState == "active" ? activeDJSession?.id : nil,
+                            presentationID: sessionSurfaceIdentity))
+        guard let data = try? JSONEncoder().encode(choice) else { return }
+        defaults.set(data, forKey: Self.privateActivityPlaybackChoiceKey)
+    }
+
+    private func withdrawLiveActivityPlaybackChoice() {
+        let retainedPresentation = withdrawDirectActivityPlaybackRendering(clearChoice: true)
+        #if os(iOS) && canImport(ActivityKit)
+        if let registered = ordinaryActivityEnrollment,
+           registered.scope.updateScope == .privateExistingActivityPlayback {
+            let activityID = registered.scope.activityID
+            let presentation = registered.scope.presentationID
+            registered.retire()
+            ordinaryActivityEnrollment = nil
+            Task { await DJConnectSessionSurfaceActivityController.endForPrivatePlaybackWithdrawal(
+                presentationID: presentation, activityID: activityID) }
+        } else if let retainedPresentation {
+            Task { await DJConnectSessionSurfaceActivityController.endForPrivatePlaybackWithdrawal(
+                presentationID: retainedPresentation, activityID: nil) }
         }
-        objectWillChange.send()
+        #endif
     }
 
     @discardableResult
@@ -14253,7 +14231,7 @@ public final class DJConnectAppModel: ObservableObject {
             return
         }
         if role == .liveActivityUpdate {
-            if !enabled { withdrawDirectActivityPlaybackRendering(clearChoice: true) }
+            if !enabled { withdrawLiveActivityPlaybackChoice() }
             let pairing = nativePushConsentPairing
             let action = LiveActivitySwitchUpdateIntent.changing(to: enabled, alreadyOn: nativePushAllowed(role),
                 supportsStatus: supportsLiveActivityStatusUpdates,
@@ -14265,6 +14243,7 @@ public final class DJConnectAppModel: ObservableObject {
             guard let pairing = nativePushConsentPairing,
                   nativePushConsent[role.rawValue]?.pairing != pairing else { return }
             nativePushConsent[role.rawValue] = NativePushChoice(pairing: pairing, generation: UUID())
+            if role == .liveActivityUpdate { recordLiveActivityPlaybackChoice(pairing: pairing) }
         } else {
             guard nativePushConsent.removeValue(forKey: role.rawValue) != nil else { return }
             let removed = retireRemovedDirectSessionSurfaces(
