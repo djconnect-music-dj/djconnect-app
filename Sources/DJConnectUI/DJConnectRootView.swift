@@ -2128,32 +2128,6 @@ private struct PairingSheetView: View {
             }
 
             VStack(spacing: 12) {
-                HStack(spacing: 12) {
-                    statusIcon
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(statusTitle)
-                            .font(.headline)
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let pairingMessage = pairingStatusMessage {
-                            Text(pairingMessage)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(nil)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .layoutPriority(1)
-                    Spacer(minLength: 0)
-                }
-                .padding(14)
-                .overlay {
-                    DJConnectCardAppearance.shape
-                        .stroke(.white.opacity(0.25), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-
-
                 #if os(iOS)
                 if model.shouldShowPairingWiFiSettingsLink {
                     Button {
@@ -2320,6 +2294,16 @@ private struct PairingSheetView: View {
             .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .tertiary, expands: true))
             .controlSize(.large)
             #endif
+
+            if let pairingMessage = pairingStatusMessage {
+                Text(pairingMessage)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("pairing-action-status")
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity)
@@ -2375,56 +2359,6 @@ private struct PairingSheetView: View {
         }
         .padding(24)
         .djSessionFrostedSurface()
-    }
-
-    private var statusTitle: String {
-        if model.isDemoMode {
-            return localizedKey(model.language, "ui.demo.mode")
-        }
-        return switch model.pairingStatus {
-        case .pairing:
-            model.pairingFlowTarget == .appleWatch
-                ? localizedKey(model.language, "ui.pairing.apple.watch.with.home.assistant")
-                : localizedKey(model.language, "ui.pairing.with.home.assistant")
-        case .waitingForHomeAssistantCompletion:
-            localizedKey(model.language, "ui.finish.setup.in.home.assistant")
-        case .stale:
-            localizedKey(model.language, "ui.not.connected.to.home.assistant")
-        default:
-            model.pairingFlowTarget == .appleWatch
-                ? localizedKey(model.language, "ui.ready.to.pair.apple.watch")
-                : localizedKey(model.language, "ui.ready.to.pair")
-        }
-    }
-
-    @ViewBuilder
-    private var statusIcon: some View {
-        if model.pairingStatus == .pairing || model.pairingStatus == .waitingForHomeAssistantCompletion {
-            ProgressView()
-                .controlSize(.regular)
-        } else {
-            Image(systemName: statusIconName)
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(statusIconColor)
-                .frame(width: 28, height: 28)
-        }
-    }
-
-    private var statusIconName: String {
-        if model.pairingStatus == .waitingForHomeAssistantCompletion {
-            return "hourglass.circle"
-        }
-        if model.pairingStatus == .stale {
-            return "wifi.exclamationmark"
-        }
-        return "checkmark.circle"
-    }
-
-    private var statusIconColor: Color {
-        if model.pairingStatus == .stale {
-            return .orange
-        }
-        return djConnectAccent
     }
 
     private var pairingStatusMessage: String? {
@@ -10806,7 +10740,7 @@ struct IOSConnectionCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else if !model.backendAvailable {
                 Label(
-                    model.backendUnavailableRecoveryText,
+                    localizedKey(model.language, "ui.connection.configure_music_provider"),
                     systemImage: "exclamationmark.triangle"
                 )
                     .font(.footnote)
@@ -10932,7 +10866,7 @@ struct SetupStatusView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } else if !model.backendAvailable {
                     Label(
-                        model.backendUnavailableRecoveryText,
+                        localizedKey(model.language, "ui.connection.configure_music_provider"),
                         systemImage: "exclamationmark.triangle"
                     )
                         .foregroundStyle(.orange)

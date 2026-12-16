@@ -1081,6 +1081,7 @@
 "ui.connection.offline" = "Pas de connexion à Home Assistant";
 "ui.connection.recovering" = "Reconnexion à la session DJ…";
 "ui.connection.backend_unavailable" = "La musique est temporairement indisponible";
+"ui.connection.configure_music_provider" = "Configurez un fournisseur de musique dans Home Assistant.";
 
 "ui.session.playback_paused_detail" = "Votre musique est en pause. Votre session DJ reste active.";
 
