@@ -12,6 +12,7 @@ import Foundation
         var keyIdentifier: String?
         var proof: Data?
         var receipt: Data? = nil // Comparison DATA only, never restored admission.
+        var projectPublicationOperationID: String? = nil // Prior Relay lookup only.
     }
     enum Failure: Error { case closed, sdkOutcomeUnknown, invalidRecord }
     struct Ports {
