@@ -666,6 +666,15 @@ struct SessionTimelineScreen: View {
                     let archiveGutter = alignsArchive ? djConnectScreenHorizontalPadding : 0
                     let chromeGutter = alignsArchive ? djConnectScreenHorizontalPadding : 20
                     let contentLimit = alignsArchive ? djConnectListViewportMaxWidth : djConnectListContentMaxWidth
+                    let columnWidth = min(contentLimit, viewport.size.width)
+                    // Center the iPad scroll viewport itself. Vertical scroll targets
+                    // then have no horizontal gutter inside the scrollable content.
+                    #if os(iOS)
+                    let scrollWidth = activeSession != nil && UIDevice.current.userInterfaceIdiom == .pad
+                        ? columnWidth : viewport.size.width
+                    #else
+                    let scrollWidth = viewport.size.width
+                    #endif
                     ScrollView {
                         DJSessionGlassGroup {
                         LazyVStack(alignment: .leading, spacing: djConnectSessionFlowSpacing) {
@@ -781,10 +790,8 @@ struct SessionTimelineScreen: View {
                         }
                         .modifier(ContentRemovalAnimation(history: history))
                         .padding(.horizontal, archiveGutter)
-                        .frame(width: min(contentLimit, viewport.size.width), alignment: .leading)
-                        // Keep the scroll content as wide as its viewport even
-                        // when its layout proposal changes during app resume.
-                        .frame(width: viewport.size.width, alignment: .center)
+                        .frame(width: columnWidth, alignment: .leading)
+                        .frame(width: scrollWidth, alignment: .center)
                         .padding(.top, activeSession == nil ? (alignsArchive ? djConnectScreenVerticalPadding : archivedTopPadding) : 0)
                         .padding(.bottom, alignsArchive ? djConnectScreenVerticalPadding : 20)
                         #if os(iOS)
@@ -860,6 +867,8 @@ struct SessionTimelineScreen: View {
                         usesFloatingComposer && !searching && !showsForecast
                             ? floatingComposerHeight + composerBottomPadding + 8 : 0,
                         for: .scrollContent)
+                    .frame(width: scrollWidth)
+                    .frame(width: viewport.size.width, alignment: .center)
                     .overlay(alignment: .bottomTrailing) {
                         if !displayingForecast && !currentHeaderVisible {
                             Button {
@@ -3541,7 +3550,9 @@ extension DJConnectAppModel {
 
     var connectionPopoverDetail: String? {
         guard let message = pairingMessage,
-              message != DJConnectLocalization.localized(key: "appModel.home.assistant.is.unreachable", language: language) else { return nil }
+              message != DJConnectLocalization.localized(key: "appModel.home.assistant.is.unreachable", language: language),
+              message != DJConnectLocalization.localized(key: "appModel.pairing.complete", language: language)
+        else { return nil }
         return message
     }
 

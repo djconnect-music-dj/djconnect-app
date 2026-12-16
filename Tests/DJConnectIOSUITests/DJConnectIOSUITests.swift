@@ -2628,6 +2628,13 @@ extension DJConnectIOSUITests {
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         XCTAssertEqual(picker.frame.midX, app.frame.midX, accuracy: 8,
                        "The Session should be centered as soon as it resumes, before any scroll")
+        for _ in 0..<8 {
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            XCTAssertEqual(picker.frame.midX, app.frame.midX, accuracy: 8,
+                           "Playback updates must keep the mode picker centered")
+            XCTAssertEqual(playback.frame.midX, app.frame.midX, accuracy: 8,
+                           "Playback updates must keep the track card centered")
+        }
     }
 
     func testIPadSessionToolbarSplitsActionsWithoutOverflow() throws {
