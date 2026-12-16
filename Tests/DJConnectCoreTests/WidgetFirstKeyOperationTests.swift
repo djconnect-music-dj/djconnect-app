@@ -155,7 +155,8 @@ import Testing
     await #expect(throws: WidgetFirstKeyFixture.Injected.self) {
         try await WidgetFirstKeyOperation.run(interrupted.ports())
     }
-    let previous = try #require(interrupted.record())
+    let initialRecord = try interrupted.record()
+    let previous = try #require(initialRecord)
     #expect(previous.phase == .proofReady && interrupted.calls[.register] == nil)
 
     let resumed = WidgetFirstKeyFixture()
@@ -173,7 +174,8 @@ import Testing
     await #expect(throws: WidgetFirstKeyFixture.Injected.self) {
         try await WidgetFirstKeyOperation.run(resumed.ports())
     }
-    let replacement = try #require(resumed.record())
+    let replacementRecord = try resumed.record()
+    let replacement = try #require(replacementRecord)
     #expect(replacement.phase == .proofReady)
     #expect(replacement.replacesUnsubmittedOperationID == previous.challenge.operationID)
     #expect(resumed.calls == [.challenge: 1, .generate: 1, .attest: 1])
