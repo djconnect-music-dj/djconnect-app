@@ -14449,23 +14449,36 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func reconcileLiveActivityConsent(_ intent: LiveActivityConsentIntent) async {
+        let verifiedOrigin = neutralHTTPSOrigin(pairing: intent.pairing)
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
             return !Task.isCancelled && self.isAppInForeground && self.nativePushConsentPairing == intent.pairing
                 && self.liveActivityConsentIntent?.operationID == intent.operationID
                 && self.nativePushAllowed(.liveActivityUpdate) == intent.enabled
+                && self.neutralHTTPSOrigin(pairing: intent.pairing) == verifiedOrigin
         }
+        var phase = "consent read"
         do {
-            let client = try await withHomeAssistantClient(allowsOperationReplay: false, notifiesTransportFailure: false) { $0 }
+            let client: DJConnectClient
+            let observed: DJConnectClient.LiveActivityPushConsent
+            if let verifiedOrigin {
+                client = DJConnectClient(baseURL: verifiedOrigin, identity: identity, tokenStore: tokenStore, session: urlSession)
+                observed = try await client.readLiveActivityPushConsent(isCurrent: current)
+            } else {
+                // A read can fall back to another paired route. Pin the write to the route that answered.
+                (client, observed) = try await withHomeAssistantClient(notifiesTransportFailure: false, resultIsCurrent: current) { client in
+                    let observed = try await client.readLiveActivityPushConsent(isCurrent: current)
+                    return (client, observed)
+                }
+            }
             guard current() else { return }
             var pending = intent
             if pending.expectedRevision == nil {
-                let currentChoice = try await client.readLiveActivityPushConsent(isCurrent: current)
-                guard current() else { return }
-                pending.expectedRevision = currentChoice.revision
+                pending.expectedRevision = observed.revision
                 saveLiveActivityConsentIntent(pending)
             }
             guard let revision = pending.expectedRevision, current() else { return }
+            phase = "consent confirmation"
             let confirmed = try await client.confirmLiveActivityPushConsent(
                 enabled: pending.enabled, operationID: pending.operationID, expectedRevision: revision, isCurrent: current)
             guard current() else { return }
@@ -14476,6 +14489,7 @@ public final class DJConnectAppModel: ObservableObject {
             #endif
         } catch {
             // Recover only the same durable operation. A conflict can't authorize a fresh opt-in.
+            if current() { logPushRegistrationFailure("Live Activity \(phase)", error) }
         }
     }
 
