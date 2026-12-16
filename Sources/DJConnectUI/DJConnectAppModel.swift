@@ -3050,6 +3050,21 @@ public final class DJConnectAppModel: ObservableObject {
         voiceEnabled && (isRecordingVoice || isDemoMode || deviceSTTEnabled ||
             currentDeviceSpeechAvailability?.allowsHAInput(locale: currentRequestLocale) == true)
     }
+    var composerHAVoiceAvailabilityID: String? {
+        guard voiceEnabled, !deviceSTTEnabled, !isDemoMode, pairingStatus == .paired,
+              isAppInForeground, isConnected, !isOfflineModeActive, canUseAskDJFeatures else { return nil }
+        // Refresh when the exact pairing, profile, route or locale becomes current.
+        let fields = currentDeviceSpeechContext + [actualConnectionMode.rawValue]
+        let bytes = fields.map { "\($0.utf8.count):\($0)" }.joined()
+        return SHA256.hash(data: Data(bytes.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func refreshComposerHAVoiceAvailability() async {
+        guard composerHAVoiceAvailabilityID != nil,
+              currentDeviceSpeechAvailability?.qualifies(locale: currentRequestLocale) != true else { return }
+        await refreshHASpeechAvailabilityIfNeeded()
+    }
+
     private var canUseNativeDJSpeechOutput: Bool {
         #if canImport(AVFoundation)
         deviceSpeechPreferences.enabled && DJConnectAppleSpeechRenderer.selectedVoice(

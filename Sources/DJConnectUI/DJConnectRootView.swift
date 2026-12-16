@@ -14611,6 +14611,9 @@ struct AskDJInputBar: View {
             .fixedSize(horizontal: !isExpanded, vertical: false)
         }
         }
+        .task(id: model.composerHAVoiceAvailabilityID) {
+            await model.refreshComposerHAVoiceAvailability()
+        }
         .background(AskDJHelpTapRegion(regions: helpTapRegions, isPanel: false,
             enabled: suggestionsOpen && model.askDJDraft.isEmpty && !model.isSendingAskDJText && !model.isRecordingVoice,
             close: { suggestionsOpen = false }))
@@ -19425,8 +19428,7 @@ private struct AboutView: View {
                         }
                         AboutStackedRow(label: localizedKey(model.language, "ui.music")) {
                             SelectableValue(
-                                localizedKey(model.language, musicAvailability.map { $0 ? "ui.available" : "ui.unavailable" }
-                                    ?? "ui.music.availability.unconfirmed"),
+                                localizedKey(model.language, musicAvailabilityLabel),
                                 foregroundStyle: musicAvailability.map { $0 ? Color.green : Color.red } ?? .secondary
                             )
                         }
@@ -19470,6 +19472,19 @@ private struct AboutView: View {
         .accessibilityIdentifier("screen-about")
         .djConnectPopup(isPresented: $model.isShowingUpdateNotes) {
             UpdateNotesView(model: model)
+        }
+    }
+
+    private var musicAvailabilityLabel: String {
+        switch musicAvailability {
+        case .some(true):
+            switch model.musicBackendSummary.musicBackend {
+            case "spotify_direct": "ui.music.spotify_active"
+            case "music_assistant": "ui.music.music_assistant_active"
+            default: "ui.available"
+            }
+        case .some(false): "ui.unavailable"
+        case .none: "ui.music.availability.unconfirmed"
         }
     }
 

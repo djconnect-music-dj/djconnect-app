@@ -1072,7 +1072,7 @@
 "ui.connection.status" = "Estado de conexión";
 "ui.connection.llm_backend.title" = "Servicio de IA";
 "ui.connection.llm_backend.active" = "Activo. Las últimas solicitudes de IA se completaron correctamente.";
-"ui.connection.llm_backend.configured" = "Configurado en Home Assistant. Aún falta confirmar el funcionamiento de todo el servicio de IA.";
+"ui.connection.llm_backend.configured" = "Configurado en Home Assistant.";
 "ui.connection.llm_backend.billing" = "Un proveedor de IA rechaza solicitudes. Comprueba la cuenta de API y la facturación con el proveedor y vuelve a intentarlo.";
 "ui.connection.llm_backend.unavailable" = "Un proveedor de IA no respondió correctamente. Comprueba la integración de IA en Home Assistant y vuelve a intentarlo.";
 "ui.connection.llm_backend.configuration_required" = "Comprueba el agente de conversación y las tareas de IA seleccionadas en Home Assistant.";
@@ -1377,6 +1377,8 @@
 "watch.session.enable_speech" = "Activa Apple TTS para escuchar las intervenciones del DJ en este Watch.";
 "watch.session.speech_unavailable" = "Esta intervención no se puede reproducir ahora. Inténtalo de nuevo.";
 
+"ui.music.spotify_active" = "Spotify activo";
+"ui.music.music_assistant_active" = "Music Assistant activo";
 "ui.music.availability.unconfirmed" = "No se puede comprobar";
 
 "ui.session.history.search_sessions" = "Buscar sesiones anteriores";

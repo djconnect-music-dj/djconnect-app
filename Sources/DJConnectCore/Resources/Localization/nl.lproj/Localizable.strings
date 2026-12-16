@@ -1072,7 +1072,7 @@
 "ui.connection.status" = "Verbindingsstatus";
 "ui.connection.llm_backend.title" = "AI-backend";
 "ui.connection.llm_backend.active" = "Actief. Recente AI-aanroepen zijn geslaagd.";
-"ui.connection.llm_backend.configured" = "Ingesteld in Home Assistant. De AI-backend is nog niet volledig bevestigd.";
+"ui.connection.llm_backend.configured" = "Ingesteld in Home Assistant.";
 "ui.connection.llm_backend.billing" = "Een AI-provider weigert verzoeken. Controleer het API-account en de facturering bij de provider en probeer het opnieuw.";
 "ui.connection.llm_backend.unavailable" = "Een AI-provider reageerde niet goed. Controleer de AI-integratie in Home Assistant en probeer het opnieuw.";
 "ui.connection.llm_backend.configuration_required" = "Controleer de geselecteerde gespreksagent en AI-taken in Home Assistant.";
@@ -1377,6 +1377,8 @@
 "watch.session.enable_speech" = "Schakel Apple TTS in om DJ-bijdragen op deze Watch te beluisteren.";
 "watch.session.speech_unavailable" = "Deze DJ-bijdrage kan nu niet worden afgespeeld. Probeer het opnieuw.";
 
+"ui.music.spotify_active" = "Spotify actief";
+"ui.music.music_assistant_active" = "Music Assistant actief";
 "ui.music.availability.unconfirmed" = "Niet te controleren";
 
 "ui.session.history.search_sessions" = "Zoek in eerdere sessies";
