@@ -975,13 +975,15 @@ private func passiveRetainedV4Fixture() throws -> [String: Any] {
     #expect(legacy.passive_session.currentWidgetContribution(at: Date()) == nil)
 }
 
-private func passiveCurrentWidgetV4() throws -> DJConnectPassiveSurfaceResponse {
+private func passiveCurrentWidgetV4(
+    mutation: (inout [String: Any]) -> Void = { _ in }
+) throws -> DJConnectPassiveSurfaceResponse {
     let fixture = try passiveRetainedV4Fixture()
     let examples = try #require(fixture["examples"] as? [[String: Any]])
     let projection = try #require(examples.first?["passive_session"])
     return try passiveCurrent(original: [
         "success": true, "contract_version": 1, "grant_id": "fixture-v4-grant", "passive_session": projection
-    ])
+    ], mutation: mutation)
 }
 
 @Test(.isolatedClientResources) func passiveV3ActivityTrackOutlivesOnlyTheShorterContributionWithinItsOwnLease() throws {
@@ -1361,4 +1363,84 @@ private func passiveProgressV3Response(at now: Date? = nil) throws -> DJConnectP
     #expect(model.enabled(.widget) && model.caches[.widget] == authorizedCache)
     #expect(authorizations == 1)
     #expect(events.contains("read_failed surface=widget withdraws=false reason=network_\(URLError.Code.resourceUnavailable.rawValue)"))
+}
+
+@Test(.isolatedClientResources) @MainActor
+func widgetTrackTransitionsPublishFreshContentAndClearOnForbiddenRead() async throws {
+    let first = try passiveCurrentWidgetV4()
+    func replacement(_ title: String, providerID: String, sequence: Int) throws -> DJConnectPassiveSurfaceResponse {
+        try passiveCurrentWidgetV4 { projection in
+            projection["delivery_sequence"] = sequence
+            projection["artwork"] = []
+            projection["artwork_status"] = ["state": "unavailable", "reason": "no_artwork"]
+            var playing = projection["now_playing"] as! [String: Any]
+            let source = "https://open.spotify.com/track/" + providerID
+            playing["item_id"] = providerID
+            playing["subject_uri"] = "spotify:track:" + providerID
+            playing["source_url"] = source
+            playing["attribution"] = ["provider": "Spotify", "mark": "spotify", "url": source]
+            playing["track"] = title
+            projection["now_playing"] = playing
+        }
+    }
+
+    let second = try replacement("Second fixture track", providerID: String(repeating: "B", count: 22),
+                                 sequence: first.passive_session.delivery_sequence + 1)
+    let third = try replacement("Third fixture track", providerID: String(repeating: "C", count: 22),
+                                sequence: first.passive_session.delivery_sequence + 2)
+    let suite = "widget-track-qualification-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = PassiveSessionSurfaceModel()
+    var next: Result<DJConnectPassiveSurfaceResponse, Error> = .success(first)
+    var grants = 0
+    var cacheError: Error?
+    var diagnostics: [String] = []
+    model.onDiagnostic = { diagnostics.append($0) }
+    model.onChange = { [weak model] in
+        do {
+            try DJConnectPassiveSurfaceCache.replace(model?.caches[.widget], surface: .widget, in: defaults)
+        } catch { cacheError = error }
+    }
+    let services = PassiveSessionSurfaceModel.Services(
+        available: { true }, authorize: { _, _, _ in nil },
+        read: { _, _, _ in try next.get() }, image: { _, _ in Data() },
+        negotiate: { (1, 4) },
+        authorizeVersioned: { _, _, enabled, version in
+            #expect(enabled && version == 4)
+            grants += 1
+            return first
+        },
+        readVersioned: { _, _, _, _ in try next.get() })
+    func displayedTrack() -> String? {
+        let now = Date()
+        return DJConnectPassiveSurfaceCache.load(surface: .widget, from: defaults, at: now)?
+            .projection.currentPlayback(at: now)?.track
+    }
+
+    model.bind(owner: "profile-A", sessionID: first.passive_session.session_id, foreground: true)
+    await model.reconcileAutomatic(surfaces: [.widget], services: services)
+    #expect(displayedTrack() == "Fixture track")
+    next = .success(second)
+    await model.refreshAndWait(services)
+    #expect(displayedTrack() == "Second fixture track")
+
+    next = .failure(URLError(.resourceUnavailable))
+    await model.refreshAndWait(services)
+    #expect(displayedTrack() == "Second fixture track" && model.enabled(.widget))
+    #expect(diagnostics.contains("read_failed surface=widget withdraws=false reason=network_\(URLError.Code.resourceUnavailable.rawValue)"))
+    next = .success(third)
+    await model.refreshAndWait(services)
+    #expect(displayedTrack() == "Third fixture track")
+
+    next = .success(second)
+    await model.refreshAndWait(services)
+    #expect(displayedTrack() == "Third fixture track")
+
+    next = .failure(DJConnectError.profile(code: .profileAccessDenied, statusCode: 403, message: nil))
+    await model.refreshAndWait(services)
+    #expect(displayedTrack() == nil && !model.enabled(.widget))
+    #expect(diagnostics.contains("read_failed surface=widget withdraws=true reason=authority_withdrawn"))
+    #expect(grants == 1)
+    #expect(cacheError == nil)
 }
