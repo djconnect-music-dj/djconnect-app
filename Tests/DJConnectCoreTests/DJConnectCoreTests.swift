@@ -15107,7 +15107,7 @@ private actor AbsentAskDJOperationContext: DJConnectHybridWire {
     let first = DJConnectTransportResources(), second = DJConnectTransportResources()
     #expect(DJConnectTransportResources.current === DJConnectTransportResources.shared)
     try await first.artwork.acquire(); try await first.artwork.acquire()
-    await #expect(throws: DJConnectError.invalidResponse) { try await first.artwork.acquire() }
+    await #expect(throws: URLError(.resourceUnavailable)) { try await first.artwork.acquire() }
     try await second.artwork.acquire(); await second.artwork.release()
     await first.artwork.release(); await first.artwork.release()
     try await first.speech.acquire(); try await first.speech.acquire()
@@ -15131,7 +15131,7 @@ func parallelClientCasesShareTheirOwnCapsAndKeyQueue(_ caseNumber: Int) async th
     #expect(own !== DJConnectTransportResources.shared)
     #expect(RendezvousAppKeyOperations.shared === own.appKeys)
     try await own.artwork.acquire(); try await own.artwork.acquire()
-    await #expect(throws: DJConnectError.invalidResponse) { try await own.artwork.acquire() }
+    await #expect(throws: URLError(.resourceUnavailable)) { try await own.artwork.acquire() }
     await Task {
         #expect(DJConnectTransportResources.current === own)
         #expect(RendezvousAppKeyOperations.shared === own.appKeys)
@@ -15165,7 +15165,7 @@ func parallelClientCasesShareTheirOwnCapsAndKeyQueue(_ caseNumber: Int) async th
     let two = Task { try await firstTransport.prepare(request(1)) }
     try await gates[1].waitForRequest()
     do {
-        await #expect(throws: DJConnectError.invalidResponse) { try await firstTransport.prepare(request(2)) }
+        await #expect(throws: URLError(.resourceUnavailable)) { try await firstTransport.prepare(request(2)) }
         #expect(!recorder.paths.contains("/2")) // The original per-runtime cap stays two.
         #expect(try await secondTransport.prepare(request(3)) == Data("{}".utf8))
         #expect(recorder.paths.contains("/3")) // Another fixture is not the same runtime.
