@@ -18215,6 +18215,7 @@ struct SettingsView: View {
     @ObservedObject var model: DJConnectAppModel
     var returnToDJSession: () -> Void = {}
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isShowingResetPairingConfirmation = false
     @State private var isShowingLoggingDisableConfirmation = false
     @State private var diagnosticLogClearFailed = false
@@ -18237,6 +18238,21 @@ struct SettingsView: View {
 
     @State private var musicDNAImportSelection: MusicDNAImportSelection?
     @State private var musicDNAImportRequest: MusicDNAImportRequest?
+
+    private struct MusicDNAStatusScope: Equatable {
+        let canRefresh: Bool
+        let epoch: UUID
+        let owner: String?
+    }
+
+    private var musicDNAStatusScope: MusicDNAStatusScope {
+        .init(
+            canRefresh: scenePhase == .active && !model.isDemoMode && model.pairingStatus == .paired
+                && model.isConnected && model.isRuntimeCompatible,
+            epoch: model.sessionHistory.responseEpoch,
+            owner: model.sessionHistory.authorizedProfileID
+        )
+    }
 
     private struct MusicDNAImportScope: Equatable {
         let epoch: UUID
@@ -18299,6 +18315,9 @@ struct SettingsView: View {
         }
         if model.musicDNAProfileResponse?.enabled == false {
             return localizedKey(model.language, "ui.music.dna.is.disabled.no.listening.profile.is.being.built")
+        }
+        if let message = model.musicDNAErrorMessage {
+            return message
         }
         return localizedKey(model.language, "ui.djconnect.is.still.checking.the.current.music.dna.status")
     }
@@ -18684,7 +18703,7 @@ struct SettingsView: View {
                                 Text(localizedKey(model.language, "ui.turn.off"))
                             }
                             .disabled(model.isUpdatingMusicDNA || (!model.isDemoMode && model.pairingStatus != .paired))
-                        } else {
+                        } else if model.musicDNAProfileResponse?.enabled == false {
                             Button {
                                 model.showMusicDNAOptInPrompt()
                             } label: {
@@ -18696,6 +18715,12 @@ struct SettingsView: View {
                             .foregroundColor(.white)
                             .tint(.white)
                             .disabled(model.isUpdatingMusicDNA || (!model.isDemoMode && model.pairingStatus != .paired))
+                        } else if model.isLoadingMusicDNA {
+                            ProgressView()
+                        } else if musicDNAStatusScope.canRefresh && model.musicDNAErrorMessage != nil {
+                            Button(localizedKey(model.language, "ui.retry")) {
+                                Task { await model.refreshMusicDNAProfile() }
+                            }
                         }
                     }
                     .djMusicDNASettingsListRow()
@@ -18935,6 +18960,13 @@ struct SettingsView: View {
                 allowsMultipleSelection: false
             ) { result in
                 handleMusicDNAImportSelection(result)
+            }
+            .task(id: musicDNAStatusScope) {
+                guard musicDNAStatusScope.canRefresh else { return }
+                #if DEBUG
+                guard !model.isMusicDNAPreviewMode else { return }
+                #endif
+                await model.refreshMusicDNAProfile()
             }
             .task(id: musicDNAImportRequest?.id, priority: .userInitiated) {
                 if let request = musicDNAImportRequest {
