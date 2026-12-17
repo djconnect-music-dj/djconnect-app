@@ -770,8 +770,16 @@ public final class DJConnectClient: Sendable {
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> Bool {
         do {
-            return try await readWidgetInstallationReadiness(negotiatingProjectRelease: negotiatingProjectRelease,
-                                                             isCurrent: isCurrent)
+            do {
+                return try await readWidgetInstallationReadiness(negotiatingProjectRelease: negotiatingProjectRelease,
+                    isCurrent: isCurrent)
+            } catch DJConnectError.server(statusCode: 503, message: _) {
+                // Retry the proof-free read. This cannot initiate key generation or submit a proof.
+                try await Task.sleep(for: .milliseconds(400))
+                guard isCurrent() else { throw CancellationError() }
+                return try await readWidgetInstallationReadiness(negotiatingProjectRelease: negotiatingProjectRelease,
+                    isCurrent: isCurrent)
+            }
         } catch DJConnectError.server(statusCode: 428, message: _) {
             guard let installationProof, isCurrent() else { throw DJConnectError.invalidResponse }
             let proof = try await installationProof()
