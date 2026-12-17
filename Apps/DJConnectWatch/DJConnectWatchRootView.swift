@@ -1797,8 +1797,8 @@ private struct DJConnectWatchAboutView: View {
                     DJConnectWatchSettingsSection(title: "App") {
                         aboutRow(watchLocalizedKey(model.language, "watch.version"), appVersion)
                         aboutRow(watchLocalizedKey(model.language, "watch.device.name"), model.identity.deviceName)
+                        aboutRow(watchLocalizedKey(model.language, "ui.device.id"), model.identity.deviceID)
                         aboutRow("Website", "https://djconnect.dev")
-                        aboutRow("Device ID", model.identity.deviceID)
                     }
 
                     DJConnectWatchSettingsSection(title: watchLocalizedKey(model.language, "watch.connection")) {
@@ -1843,8 +1843,6 @@ private struct DJConnectWatchAboutView: View {
                                          watchLocalizedKey(model.language, row.state.labelKey))
                                     .accessibilityIdentifier("push-readiness-" + row.channel.rawValue)
                             }
-                            Text(watchLocalizedKey(model.language, "ui.push.readiness.not_delivery_proof"))
-                                .font(.caption2).foregroundStyle(.secondary)
                         }
                     }
 

@@ -629,6 +629,7 @@ public extension DJConnectClient {
     @MainActor func enrollNeutralPairedTransport(
         expectedInstallation: String,
         installationProof: @escaping @MainActor @Sendable (DJConnectPushEnvironment) async throws -> String,
+        reportPhase: @MainActor (String) -> Void = { _ in },
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws {
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
@@ -653,6 +654,7 @@ public extension DJConnectClient {
         }
         let scopeDigest = neutralPairedKeyScope(installation: expectedInstallation, environment: environment,
                                                token: token, profile: profile)
+        reportPhase("key custody")
         let journal = try NeutralPairedTransportJournal(name: scopeDigest)
         let lock = try journal.lock()
         defer { close(lock) }
@@ -704,6 +706,7 @@ public extension DJConnectClient {
             if action == "status" {
                 request.setValue("2", forHTTPHeaderField: "X-DJConnect-Paired-Transport-Status")
             }
+            reportPhase(action)
             let reply = try await DJConnectBoundedHTTPTransport.send(
                 request, using: transport, maximumBytes: 4_096, beforeDispatch: {
                     guard current() else { throw CancellationError() }
@@ -739,6 +742,7 @@ public extension DJConnectClient {
                     to journal: NeutralPairedTransportJournal) async throws {
             guard challenge.isCurrent, current() else { throw CancellationError() }
             let receipt = try await exchange("register", payload: challenge.registration(key: key, proof: proof))
+            reportPhase("registration receipt")
             try challenge.validateReceipt(receipt.data)
             guard current() else { throw CancellationError() }
             try custody.retain(operation: challenge.operationID, key: key, attestation: proof)
@@ -806,6 +810,7 @@ public extension DJConnectClient {
                 guard let signedEnvironment = DJConnectPushEnvironment(rawValue: environment), current() else {
                     throw CancellationError()
                 }
+                reportPhase("installation proof")
                 let proof = try await installationProof(signedEnvironment)
                 guard current() else { throw CancellationError() }
                 installation = try await bootstrap(proof)
@@ -835,9 +840,11 @@ public extension DJConnectClient {
                 try selected.claim(original: challenge.reply)
             }
         }, generate: {
-            try await DCAppAttestService.shared.generateKey()
+            reportPhase("generate key")
+            return try await DCAppAttestService.shared.generateKey()
         }, attest: { key, hash in
-            try await DCAppAttestService.shared.attestKey(key, clientDataHash: hash)
+            reportPhase("attest key")
+            return try await DCAppAttestService.shared.attestKey(key, clientDataHash: hash)
         }, register: { challenge, key, proof in
             _ = try challenge.registration(key: key, proof: proof)
             #if os(macOS)
@@ -1545,9 +1552,13 @@ extension DJConnectClient {
             request, using: transport, maximumBytes: 4096,
             beforeDispatch: { guard current() else { throw CancellationError() } },
             validateResponse: { response in
+                guard response.statusCode == 200 else {
+                    throw DJConnectError.server(statusCode: response.statusCode, message: nil)
+                }
                 guard response.mimeType?.lowercased() == "application/json",
-                      response.value(forHTTPHeaderField: "Cache-Control") == "no-store",
-                      response.statusCode == 200 else { throw DJConnectError.invalidResponse }
+                      response.value(forHTTPHeaderField: "Cache-Control") == "no-store" else {
+                    throw DJConnectError.invalidResponse
+                }
                 return "application/json"
             })
         guard current() else { throw CancellationError() }

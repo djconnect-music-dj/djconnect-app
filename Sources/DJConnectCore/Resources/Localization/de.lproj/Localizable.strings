@@ -424,7 +424,7 @@
 "ui.clear.logs.1489bd" = "Clear Logs?";
 "ui.device.name" = "Device Name";
 "ui.website" = "Website";
-"ui.device.id" = "Device ID";
+"ui.device.id" = "Geräte-ID";
 "ui.connection" = "Verbindung";
 "ui.connection.type" = "Connection Type";
 "ui.connection.speed" = "Connection Speed";
@@ -1998,23 +1998,22 @@
 "ui.ai_costs.channel.other" = "Weitere KI-Funktionen";
 
 "ui.push.channel.ask_dj" = "Ask-DJ-Antworten";
-"ui.push.channel.moments" = "Moments";
-"ui.push.channel.widgetkit" = "WidgetKit";
+"ui.push.channel.moments" = "DJ-Momente";
+"ui.push.channel.widgetkit" = "Widgets";
 "ui.push.channel.live_activity" = "Live-Aktivitäten";
-"ui.push.channel.watch_smart_stack" = "Watch Smart Stack";
+"ui.push.channel.watch_smart_stack" = "Apple-Watch-Widgets";
 "ui.push.readiness.unsupported" = "Auf diesem Gerät nicht unterstützt";
 "ui.push.readiness.pair_not_current" = "Dieses Gerät mit Home Assistant koppeln";
 "ui.push.readiness.consent_off" = "Nicht aktiviert";
-"ui.push.readiness.permission" = "Apple-Berechtigung prüfen";
-"ui.push.readiness.signing" = "App-Signatur prüfen";
-"ui.push.readiness.route" = "Verbindung zum gekoppelten Home Assistant prüfen";
+"ui.push.readiness.permission" = "Mitteilungsberechtigung prüfen";
+"ui.push.readiness.signing" = "App aktualisieren";
+"ui.push.readiness.route" = "Verbindung zu Home Assistant prüfen";
 "ui.push.readiness.placement" = "DJConnect-Widget hinzufügen";
 "ui.push.readiness.session" = "DJ-Sitzung starten";
 "ui.push.readiness.activity" = "Live-Aktivität starten";
-"ui.push.readiness.token" = "Warte auf ein Apple-Token";
-"ui.push.readiness.awaiting_confirmation" = "Warte auf Registrierungsbestätigung";
-"ui.push.readiness.ready_to_verify" = "Bereit für einen Gerätetest";
-"ui.push.readiness.not_delivery_proof" = "Dieser Status zeigt nicht, ob etwas zugestellt oder angezeigt wurde.";
+"ui.push.readiness.token" = "Updates werden eingerichtet";
+"ui.push.readiness.awaiting_confirmation" = "Einrichtung wird abgeschlossen";
+"ui.push.readiness.ready_to_verify" = "Bereit zum Testen";
 
 
 

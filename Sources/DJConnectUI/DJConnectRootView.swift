@@ -19388,6 +19388,9 @@ private struct AboutView: View {
                         AboutStackedRow(label: localizedKey(model.language, "ui.device.name")) {
                             SelectableValue(model.identity.deviceName)
                         }
+                        AboutStackedRow(label: localizedKey(model.language, "ui.device.id")) {
+                            SelectableValue(model.identity.deviceID)
+                        }
                         AboutStackedRow(label: localizedKey(model.language, "ui.website")) {
                             Link(destination: websiteURL) {
                                 Label("https://djconnect.dev", systemImage: "arrow.up.right.square")
@@ -19440,9 +19443,6 @@ private struct AboutView: View {
                                 }
                                 #endif
                             }
-                        }
-                        AboutStackedRow(label: localizedKey(model.language, "ui.device.id")) {
-                            SelectableValue(model.identity.deviceID)
                         }
                     }
                     .padding(24)
@@ -20403,7 +20403,6 @@ private struct PushRegistrationDetailsView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(text("ui.push.notifications")).font(.headline)
             Text(text(model.pushNotificationStatus.titleKey)).font(.subheadline.bold())
-            Text(text(model.pushNotificationStatus.explanationKey)).fixedSize(horizontal: false, vertical: true)
             if !model.isDemoMode {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(DJConnectPushChannel.allCases) { channel in
@@ -20412,23 +20411,11 @@ private struct PushRegistrationDetailsView: View {
                             Text(text(channel.labelKey)).font(.caption.bold())
                             Text(text(readiness.state.labelKey))
                                 .font(.caption).foregroundStyle(.secondary)
-                            if let evidence = readiness.liveActivity {
-                                ForEach(evidence.diagnosticCodes, id: \.self) { code in
-                                    Text(verbatim: code).font(.caption2.monospaced()).foregroundStyle(.secondary)
-                                }
-                            }
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("push-readiness-" + channel.rawValue)
                     }
-                    Text(text("ui.push.readiness.not_delivery_proof"))
-                        .font(.caption).foregroundStyle(.secondary)
                 }
-            }
-            if let error = model.pushNotificationStatus.lastError,
-               !error.isEmpty, error.count < 96,
-               error.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) {
-                Text(error).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             }
             if [.denied, .restricted].contains(model.notificationPermissionStatus) {
                 Text(text("ui.push.permission_detail"))
@@ -20444,7 +20431,11 @@ private struct PushRegistrationDetailsView: View {
         }
         .padding(20).frame(idealWidth: 360, maxWidth: 420)
         .accessibilityIdentifier("push-registration-details")
-        .task { await model.refreshPushChannelReadback() }
+        .task {
+            await model.refreshPushChannelReadback()
+            guard !Task.isCancelled else { return }
+            model.logLiveActivityReadinessDetails()
+        }
     }
 }
 
