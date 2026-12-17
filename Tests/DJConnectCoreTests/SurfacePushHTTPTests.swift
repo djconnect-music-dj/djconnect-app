@@ -1039,6 +1039,24 @@ extension SurfacePushHTTPTests {
 }
 
 @Test(.isolatedClientResources)
+@MainActor func widgetBootstrapReportsLocalBudgetPressureWithoutSendingARequest() async throws {
+    let fixture = OrdinaryWidgetConsentFixture("widgetReleaseOfferRecovering")
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let budget = DJConnectTransportResources.current.artwork
+    try await budget.acquire()
+    try await budget.acquire()
+
+    await #expect(throws: URLError(.resourceUnavailable)) {
+        try await fixture.client(clientType: .macos).prepareWidgetFirstKey(
+            installationProof: { throw DJConnectError.invalidResponse }, isCurrent: { true })
+    }
+    #expect(fixture.requests.isEmpty)
+    await budget.release()
+    await budget.release()
+}
+
+@Test(.isolatedClientResources)
 @MainActor func widgetBootstrapDoesNotRetryForbiddenRequests() async {
     let fixture = OrdinaryWidgetConsentFixture("widgetReleaseOfferForbidden")
     OrdinaryWidgetConsentWire.install(fixture)
