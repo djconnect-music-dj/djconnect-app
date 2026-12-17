@@ -106,6 +106,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")" = dev.djconnect.mac
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = "$RELEASE_VERSION"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" = "$RELEASE_BUILD_NUMBER"
+          python3 "$GITHUB_WORKSPACE/Tools/release/apple_build_capabilities.py" product "$app" --platform macos --signed --public-mac
           codesign --verify --deep --strict "$app"
           codesign -dv --verbose=4 "$app" > "$SIGNED_RELEASE_DIR/signature.txt" 2>&1
           grep -Eq '^Authority=Developer ID Application: .*\(ZEML4LPXH4\)$' "$SIGNED_RELEASE_DIR/signature.txt"

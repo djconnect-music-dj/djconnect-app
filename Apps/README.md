@@ -14,6 +14,29 @@ Ask DJ is the rich Apple-side chat/PTT experience across iOS, macOS, and
 watchOS. Do not add a separate Now Playing DJ request surface; voice and text DJ
 requests belong in Ask DJ.
 
+## Apple build capability checks
+
+`Tools/release/apple_build_capabilities.py source` verifies the generated
+Xcode project's Debug and Release settings and their capability plists for
+iPhone/iPad, macOS, Watch and the three widget extensions. CI and unsigned
+packaging verify the processed bundle metadata again, including the privacy
+usage descriptions, local network and Cast declarations, Live Activities,
+Watch companion identity and embedded WidgetKit targets.
+
+Internal signing, TestFlight and public Mac packaging check the entitlements
+on each signed executable before accepting the product. Development and
+TestFlight require their selected APNs environment and matching App Group.
+The Mac widget requires its own outgoing network entitlement. The Mac host
+carries the microphone, file access and local listener rights. Watch App
+Attest is required for the separately qualified Watch signing route.
+Provisioning preflight rejects profiles missing permissions used by the
+selected distribution route. Public Developer ID Mac verifies matching APNs
+grants if the export carries them.
+
+A passing build verifies the configuration and signature. Users grant
+notification, microphone, speech, camera and local network access at runtime.
+Provider registration and delivery have their own acceptance tests.
+
 ## Native App Integration Notes
 
 - iOS home-screen quick actions and widgets route through the shared

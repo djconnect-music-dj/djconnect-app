@@ -7,6 +7,15 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from apple_build_capabilities import APP_GROUP, ATTEST, IOS
+
+
+def allows_development_attest(entitlements):
+    environment = entitlements.get(ATTEST)
+    return environment == "development" or (
+        isinstance(environment, list) and "development" in environment
+    )
+
 
 def select_profile(profiles, bundle_id, device, signing_identity, now):
     exact, wildcard = [], []
@@ -22,14 +31,15 @@ def select_profile(profiles, bundle_id, device, signing_identity, now):
             or not isinstance(expiry, datetime)
             or expiry <= now
             or entitlements.get("get-task-allow") is not True
+            or entitlements.get("aps-environment") != "development"
+            or APP_GROUP not in entitlements.get("com.apple.security.application-groups", [])
+            or (bundle_id == IOS and not allows_development_attest(entitlements))
             or device not in profile.get("ProvisionedDevices", [])
             or not any(hashlib.sha1(cert).hexdigest().upper() == signing_identity
                        for cert in profile.get("DeveloperCertificates", []) if isinstance(cert, bytes))
         ):
             continue
-        if bundle_id == "dev.djconnect.ios.watch.complications" and (
-            allowed_bundle != bundle_id or entitlements.get("aps-environment") != "development"
-        ):
+        if bundle_id == "dev.djconnect.ios.watch.complications" and allowed_bundle != bundle_id:
             continue
         if allowed_bundle == bundle_id:
             exact.append((expiry, path, entitlements))
@@ -40,7 +50,7 @@ def select_profile(profiles, bundle_id, device, signing_identity, now):
         raise ValueError(f"Multiple wildcard development profiles for {bundle_id}")
     candidates = exact or wildcard
     if not candidates:
-        raise ValueError(f"No current development profile for {bundle_id} covering the approved device and signing identity")
+        raise ValueError(f"No current development profile for {bundle_id} covering the approved device, signing identity and required capabilities")
     if any(entitlements != candidates[0][2] for _, _, entitlements in candidates):
         raise ValueError(f"Conflicting development profile entitlements for {bundle_id}")
     return max(candidates, key=lambda candidate: (candidate[0], str(candidate[1])))[1]

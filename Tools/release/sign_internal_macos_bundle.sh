@@ -75,3 +75,4 @@ sign_bundle "$widget_bundle" "$MAC_WIDGET_PROFILE" \
   Apps/DJConnectTrackInsightWidgets/DJConnectTrackInsightWidgetsMac.entitlements "$widget_identifier"
 sign_bundle "$app_bundle" "$MAC_APP_PROFILE" Apps/DJConnectMac/DJConnectMac.entitlements dev.djconnect.mac
 /usr/bin/codesign --verify --deep --strict "$app_bundle"
+/usr/bin/python3 Tools/release/apple_build_capabilities.py product "$app_bundle" --platform macos --signed --environment development

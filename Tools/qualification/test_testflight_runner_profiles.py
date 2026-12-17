@@ -27,6 +27,7 @@ def profile(bundle, name):
             "application-identifier": f"{TEAM}.{bundle}",
             "com.apple.developer.team-identifier": TEAM,
             "aps-environment": "production",
+            "com.apple.security.application-groups": ["group.dev.djconnect"],
             "get-task-allow": False,
             APP_ATTEST: ["development", "production"] if bundle == TARGETS["IOS"] else None,
         },
@@ -65,6 +66,18 @@ class TestFlightRunnerProfilesTests(unittest.TestCase):
         invalid_host_profile["Entitlements"][APP_ATTEST] = ["development"]
         with self.assertRaises(ValueError):
             select_profiles(self.profiles, TEAM, IDENTITY, NOW)
+
+    def test_every_extension_profile_requires_the_shared_app_group(self):
+        for candidate in self.profiles:
+            entitlements = candidate["Entitlements"]
+            key = "com.apple.security.application-groups"
+            with self.subTest(bundle=entitlements["application-identifier"]):
+                groups = entitlements.pop(key)
+                try:
+                    with self.assertRaisesRegex(ValueError, "No active runner-local App Store profile"):
+                        select_profiles(self.profiles, TEAM, IDENTITY, NOW)
+                finally:
+                    entitlements[key] = groups
 
     def test_does_not_substitute_other_team_or_development_identity(self):
         line = f'  1) {IDENTITY} "Apple Distribution: Organization ({TEAM})"'
