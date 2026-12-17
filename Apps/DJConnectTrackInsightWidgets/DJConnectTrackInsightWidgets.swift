@@ -642,6 +642,13 @@ private struct PassiveSessionContentView: View {
             if let cover = decodedCover(slot: "now_playing", side: side - 8) {
                 widgetCover(side: side, cover: cover)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let playback {
+                // Online WidgetKit reads can authorize track details without artwork pixels.
+                VStack(alignment: .leading, spacing: 6) {
+                    playbackDetails(playback)
+                    credit(playback.attribution)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             } else if showsWidgetBrandFallback {
                 SessionWidgetBrandFallback(theme: theme, compact: true)
             } else {
