@@ -1544,6 +1544,7 @@ private func makePairedMusicDNAModel(
     #expect(json?["device_id"] as? String == identity.deviceID)
     #expect(json?["client_type"] as? String == "ios")
     #expect(json?["profile_id"] as? String == "owner")
+    #expect(json?["archive_version"] as? Int == 1)
     #expect(json?["identity"] == nil)
     #expect(request.value(forHTTPHeaderField: "Accept") == "application/zip")
 }

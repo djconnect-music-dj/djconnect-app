@@ -156,7 +156,7 @@ async function run() {
 
     const archive = await fetch(baseURL + "/api/djconnect/v1/profile/export", {
       method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" },
-      body: JSON.stringify({ device_id: contractFixture.deviceID, client_type: contractFixture.clientType })
+      body: JSON.stringify({ device_id: contractFixture.deviceID, client_type: contractFixture.clientType, archive_version: 1 })
     });
     assert(archive.status === 200 && archive.headers.get("content-type") === "application/zip", "Profile ZIP failed");
     assert(Buffer.from(await archive.arrayBuffer()).readUInt32LE(0) === 0x04034b50, "Expected ZIP header");

@@ -275,6 +275,7 @@ async function handleHTTPContractRoute(request, response, observed) {
   if (request.method === "POST" && path === "/api/djconnect/v1/profile/export") {
     const body = JSON.parse((await readRequestBody(request)).toString("utf8"));
     assertHTTPIdentity(body, path);
+    assert(body.archive_version === 1, "Unsupported archive version");
     response.writeHead(200, {"Content-Type": "application/zip"});
     response.end(Buffer.from([0x50, 0x4b, 3, 4]));
     return true;

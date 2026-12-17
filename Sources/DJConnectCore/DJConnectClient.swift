@@ -1476,7 +1476,10 @@ public final class DJConnectClient: Sendable {
     }
 
     func profileArchiveRequest(profileID: String?) throws -> URLRequest {
-        var payload = ["device_id": identity.deviceID, "client_type": identity.clientType.rawValue]
+        var payload: [String: Any] = [
+            "device_id": identity.deviceID, "client_type": identity.clientType.rawValue,
+            "archive_version": 1
+        ]
         payload["profile_id"] = profileID
         var request = makeAuthenticatedRequest(url: endpoint(path: Self.apiV1Path("profile/export")), token: try loadedToken())
         request.httpMethod = "POST"
