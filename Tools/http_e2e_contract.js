@@ -154,8 +154,12 @@ async function run() {
     const history = await get(baseURL, "/api/djconnect/v1/ask_dj/history?since_revision=1");
     assert(history.history_revision === 1, "Ask DJ history HTTP contract failed");
 
-    const exportHistory = await post(baseURL, "/api/djconnect/v1/ask_dj/history/export", payload({ app_version: "ci" }));
-    assert(exportHistory.format === "djconnect.ask_dj.history.export", "Ask DJ history export HTTP contract failed");
+    const archive = await fetch(baseURL + "/api/djconnect/v1/profile/export", {
+      method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ device_id: contractFixture.deviceID, client_type: contractFixture.clientType })
+    });
+    assert(archive.status === 200 && archive.headers.get("content-type") === "application/zip", "Profile ZIP failed");
+    assert(Buffer.from(await archive.arrayBuffer()).readUInt32LE(0) === 0x04034b50, "Expected ZIP header");
 
     const clearHistory = await post(baseURL, "/api/djconnect/v1/ask_dj/history/clear", payload({ music_dna_key: "contract-key" }));
     assert(clearHistory.clear_revision === 1, "Ask DJ clear history HTTP contract failed");
@@ -171,12 +175,6 @@ async function run() {
 
     const clear = await post(baseURL, "/api/djconnect/v1/music_dna/clear", payload({ music_dna_key: "contract-key" }));
     assert(clear.success === true, "Music DNA clear HTTP contract failed");
-
-    const exportedMusicDNA = await post(baseURL, "/api/djconnect/v1/music_dna/export", payload({ music_dna_key: "contract-key", app_version: "ci" }));
-    assert(exportedMusicDNA.format === "djconnect.music_dna.export", "Music DNA export HTTP contract failed");
-
-    const importedMusicDNA = await post(baseURL, "/api/djconnect/v1/music_dna/import", payload({ music_dna_key: "contract-key", profile: exportedMusicDNA }));
-    assert(importedMusicDNA.generation === 10, "Music DNA import HTTP contract failed");
 
     const feed = await get(baseURL, "/api/djconnect/v1/music_discovery");
     assert(feed.sections?.[0]?.items?.[0]?.id === "disco-1", "Music Discovery feed HTTP contract failed");
@@ -238,14 +236,12 @@ async function run() {
       "/api/djconnect/v1/ask_dj/message",
       "/api/djconnect/v1/ask_dj/idle_suggestion",
       "/api/djconnect/v1/ask_dj/history",
-      "/api/djconnect/v1/ask_dj/history/export",
+      "/api/djconnect/v1/profile/export",
       "/api/djconnect/v1/ask_dj/history/clear",
       "/api/djconnect/v1/ask_dj/history_state",
       "/api/djconnect/v1/music_dna/profile",
       "/api/djconnect/v1/music_dna/settings",
       "/api/djconnect/v1/music_dna/clear",
-      "/api/djconnect/v1/music_dna/export",
-      "/api/djconnect/v1/music_dna/import",
       "/api/djconnect/v1/music_discovery",
       "/api/djconnect/v1/music_discovery/refresh",
       "/api/djconnect/v1/music_discovery/play",

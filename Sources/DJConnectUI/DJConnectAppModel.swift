@@ -204,45 +204,6 @@ private struct DJConnectAvailableUpdate: Identifiable, Equatable {
     let body: String
 }
 
-public enum DJConnectMusicDNATransferError: Error, Equatable, Sendable {
-    case noProfileAvailable
-    case invalidDocument
-    case homeAssistantUnavailable
-}
-
-private final class MusicDNATransferDateFormatters: @unchecked Sendable {
-    private let lock = NSLock()
-    private let fractional = ISO8601DateFormatter()
-    private let whole = ISO8601DateFormatter()
-
-    init() {
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        whole.formatOptions = [.withInternetDateTime]
-    }
-
-    func date(_ value: String) -> Date? {
-        lock.lock(); defer { lock.unlock() }
-        return fractional.date(from: value) ?? whole.date(from: value)
-    }
-}
-
-/// At most one preview keeps local document bytes in memory during decoding.
-actor DJConnectMusicDNAImportPreviewWorker {
-    static let shared = DJConnectMusicDNAImportPreviewWorker()
-
-    func read(_ url: URL) throws -> DJConnectMusicDNAImportPreview {
-        try DJConnectAppModel.readMusicDNAImportPreview(from: url)
-    }
-}
-
-public struct DJConnectMusicDNAImportPreview: Identifiable, Equatable, Sendable {
-    public var id = UUID()
-    public var profile: DJConnectMusicDNAProfileResponse
-    public var exportedAt: Date?
-    public var exportedByClientType: String?
-    public var appVersion: String?
-}
-
 #if os(iOS) && canImport(WatchConnectivity)
 private struct DJConnectWatchProxyRegistration: Sendable {
     var identity: DJConnectIdentity
@@ -5369,26 +5330,6 @@ public final class DJConnectAppModel: ObservableObject {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter
     }()
-
-    private static let musicDNAFilenameDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return formatter
-    }()
-
-    nonisolated private static func musicDNATransferDecoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        let formatters = MusicDNATransferDateFormatters()
-        decoder.dateDecodingStrategy = .custom { decoder in
-            let container = try decoder.singleValueContainer()
-            let value = try container.decode(String.self)
-            if let date = formatters.date(value) { return date }
-            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date")
-        }
-        return decoder
-    }
 
     deinit {
         for runtime in directSessionRuntimes.values { runtime.cancelOwnedResources() }
@@ -12282,92 +12223,26 @@ public final class DJConnectAppModel: ObservableObject {
         isUpdatingMusicDNA = false
     }
 
-    public func musicDNAExportFilename(now: Date = Date()) -> String {
-        let timestamp = Self.musicDNAFilenameDateFormatter.string(from: now)
-        return "djconnect-music-dna-\(identity.clientType.rawValue)-\(timestamp).json"
-    }
-
-    public func askDJHistoryExportFilename(now: Date = Date()) -> String {
-        let timestamp = Self.musicDNAFilenameDateFormatter.string(from: now)
-        return "djconnect-ask-dj-history-\(identity.clientType.rawValue)-\(timestamp).json"
-    }
-
-    public func exportAskDJHistoryData() async throws -> Data {
+    public func exportProfileArchive() async throws -> Data {
         guard pairingStatus == .paired, isConnected, !isDemoMode else {
-            throw DJConnectMusicDNATransferError.homeAssistantUnavailable
+            throw DJConnectError.invalidResponse
         }
+        let owner = sessionHistory.authorizedProfileID
+        let data: Data
         do {
-            return try await withHomeAssistantClient { client in
-                try await client.exportAskDJHistoryData()
+            data = try await withHomeAssistantClient { client in
+                try await client.exportProfileArchive(profileID: owner)
             }
         } catch let error as DJConnectError {
-            handleAskDJHistoryExportError(error)
-            throw error
-        }
-    }
-
-    public func exportMusicDNAProfileData() async throws -> Data {
-        guard pairingStatus == .paired, isConnected, !isDemoMode else {
-            throw DJConnectMusicDNATransferError.homeAssistantUnavailable
-        }
-        do {
-            return try await withHomeAssistantClient { client in
-                try await client.exportMusicDNAData(musicDNAKey: askDJMusicDNAKey, language: language)
+            if sessionHistory.authorizedProfileID == owner {
+                handleMusicDNAError(error)
             }
-        } catch let error as DJConnectError {
-            handleMusicDNAError(error)
             throw error
         }
-    }
-
-    public func previewMusicDNAImport(data: Data) throws -> DJConnectMusicDNAImportPreview {
-        try Self.decodeMusicDNAImport(data)
-    }
-
-    nonisolated static func readMusicDNAImportPreview(from url: URL) throws -> DJConnectMusicDNAImportPreview {
-        try Task.checkCancellation()
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let data = try Data(contentsOf: url)
-        try Task.checkCancellation()
-        let preview = try decodeMusicDNAImport(data)
-        try Task.checkCancellation()
-        return preview
-    }
-
-    nonisolated private static func decodeMusicDNAImport(_ data: Data) throws -> DJConnectMusicDNAImportPreview {
-        let decoder = Self.musicDNATransferDecoder()
-        if let envelope = try? decoder.decode(DJConnectMusicDNAExportResponse.self, from: data),
-           envelope.format == "djconnect.music_dna.export" {
-            return DJConnectMusicDNAImportPreview(
-                profile: envelope.profile,
-                exportedAt: envelope.exportedAt,
-                exportedByClientType: envelope.exportedByClientType,
-                appVersion: envelope.appVersion
-            )
+        guard pairingStatus == .paired, !isDemoMode, sessionHistory.authorizedProfileID == owner else {
+            throw CancellationError()
         }
-        if let response = try? decoder.decode(DJConnectMusicDNAProfileResponse.self, from: data) {
-            return DJConnectMusicDNAImportPreview(
-                profile: response,
-                exportedAt: response.updatedAt,
-                exportedByClientType: nil,
-                appVersion: nil
-            )
-        }
-        throw DJConnectMusicDNATransferError.invalidDocument
-    }
-
-    public func uploadMusicDNAImport(_ preview: DJConnectMusicDNAImportPreview) async throws {
-        guard pairingStatus == .paired, isConnected, !isDemoMode else {
-            throw DJConnectMusicDNATransferError.homeAssistantUnavailable
-        }
-        isUpdatingMusicDNA = true
-        musicDNAErrorMessage = nil
-        defer { isUpdatingMusicDNA = false }
-        let response = try await withHomeAssistantClient { client in
-            try await client.importMusicDNA(preview.profile, mood: confirmedSessionMoodInt, musicDNAKey: askDJMusicDNAKey, language: language)
-        }
-        apply(musicDNAProfile: response)
+        return data
     }
 
     public func loadMusicDiscovery(force: Bool = false, showToast: Bool = false) async {
@@ -12961,16 +12836,6 @@ public final class DJConnectAppModel: ObservableObject {
             apply(error: error)
         default:
             musicDNAErrorMessage = localized(key: "ui.music.dna.temporarily_unavailable")
-        }
-    }
-
-    private func handleAskDJHistoryExportError(_ error: DJConnectError) {
-        log(.warning, "Ask DJ history export failed: \(Self.describe(error))")
-        switch error {
-        case .authStale, .notConfigured, .missingToken, .versionMismatch:
-            apply(error: error)
-        default:
-            break
         }
     }
 
