@@ -757,9 +757,20 @@ func sessionHistoryAcceptsCorePublishedNarrationWithoutLosingOtherEntries(basis:
     let (model, defaults, name) = fixture.model(); defer { defaults.removePersistentDomain(forName: name) }
     await model.sessionHistory.prepare()
     model.sessionHistory.search(sessionID: sessionID, query: "old")
-    try await Task.sleep(for: .milliseconds(400))
+    // Exercise a real in-flight search even when the parallel suite delays the debounce.
+    let startDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+    while !fixture.requests.contains(where: { $0.url?.path.hasSuffix("/search") == true }),
+          ContinuousClock.now < startDeadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(fixture.requests.contains { $0.url?.path.hasSuffix("/search") == true })
     model.sessionHistory.search(sessionID: sessionID, query: "new")
+    // Allow the delayed old response to arrive before checking the final state.
     try await Task.sleep(for: .seconds(1))
+    let finishDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+    while !model.sessionHistory.searchComplete, ContinuousClock.now < finishDeadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
     #expect(model.sessionHistory.acceptedSearchQuery == "new")
     #expect(model.sessionHistory.searchMatches.isEmpty && model.sessionHistory.searchComplete)
     let action = DJConnectSessionOpenAction(reference: .init(sessionID: sessionID, entryID: "withdrawn"))
