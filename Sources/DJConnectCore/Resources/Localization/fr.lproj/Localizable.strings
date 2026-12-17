@@ -843,8 +843,8 @@
 "ui.mood.guides.ask.dj.s.recommendations.from.calmer.tracks.to" = "Mood stylise l'app et personnalise les recommandations musicales et annonces DJ.";
 "ui.mood.colors.track.insight.from.calm.listening.cues.to.energetic" = "Mood stylise l'app et personnalise les recommandations musicales et annonces DJ.";
 "ui.hold.to.record.a.voice.request.for.ask.dj" = "Hold to record a voice request for Ask DJ.";
-"ui.music.dna.is.enabled.home.assistant.can.use.future.listening" = "Music DNA est active. Home Assistant peut utiliser les futurs signaux d'ecoute pour creer cote serveur un profil de gout prive et ameliorer le contexte Ask DJ.";
-"ui.music.dna.is.disabled.no.listening.profile.is.being.built" = "Music DNA est desactive. Aucun profil d'ecoute n'est construit, et la desactivation a deja efface le profil appris.";
+"ui.music.dna.is.enabled.home.assistant.can.use.future.listening" = "Personnalise les recommandations selon vos habitudes d’écoute.";
+"ui.music.dna.is.disabled.no.listening.profile.is.being.built" = "Votre profil d’écoute n’est pas créé.";
 "ui.djconnect.is.still.checking.the.current.music.dna.status" = "DJConnect is still checking the current Music DNA status.";
 "ui.needed.for.push.to.talk.voice.requests" = "Nécessaire pour les requêtes vocales en maintenant le bouton enfoncé.";
 "ui.needed.for.the.foreground.wake.phrase" = "Nécessaire pour la phrase d’activation lorsque l’app est au premier plan.";
@@ -2021,3 +2021,5 @@
 
 "ui.profile.archive" = "Profil complet (ZIP)";
 "ui.profile.archive.failed" = "Échec de l’exportation. Vérifiez la connexion et la version de DJConnect dans Home Assistant.";
+"ui.profile.clear.listening" = "Effacer le profil d’écoute";
+"ui.profile.export" = "Exporter le profil";

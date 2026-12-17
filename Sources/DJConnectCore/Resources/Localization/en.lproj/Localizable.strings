@@ -843,8 +843,8 @@
 "ui.mood.guides.ask.dj.s.recommendations.from.calmer.tracks.to" = "Mood styles the app and personalizes music recommendations and DJ announcements.";
 "ui.mood.colors.track.insight.from.calm.listening.cues.to.energetic" = "Mood styles the app and personalizes music recommendations and DJ announcements.";
 "ui.hold.to.record.a.voice.request.for.ask.dj" = "Hold to record a voice request for Ask DJ.";
-"ui.music.dna.is.enabled.home.assistant.can.use.future.listening" = "Music DNA is enabled. Home Assistant can use future listening signals to build a private server-side taste profile for better Ask DJ context.";
-"ui.music.dna.is.disabled.no.listening.profile.is.being.built" = "Music DNA is disabled. No listening profile is being built, and turning it off has already cleared the learned profile.";
+"ui.music.dna.is.enabled.home.assistant.can.use.future.listening" = "Learns from your listening to personalize recommendations.";
+"ui.music.dna.is.disabled.no.listening.profile.is.being.built" = "Your listening profile is not being built.";
 "ui.djconnect.is.still.checking.the.current.music.dna.status" = "DJConnect is still checking the current Music DNA status.";
 "ui.needed.for.push.to.talk.voice.requests" = "Needed for push-to-talk voice requests.";
 "ui.needed.for.the.foreground.wake.phrase" = "Needed for the foreground wake phrase.";
@@ -2021,3 +2021,5 @@
 
 "ui.profile.archive" = "Full profile (ZIP)";
 "ui.profile.archive.failed" = "Profile export failed. Check your connection and DJConnect version in Home Assistant.";
+"ui.profile.clear.listening" = "Clear listening profile";
+"ui.profile.export" = "Export profile";
