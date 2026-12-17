@@ -843,8 +843,8 @@
 "ui.mood.guides.ask.dj.s.recommendations.from.calmer.tracks.to" = "Mood stylet de app en personaliseert muziekaanbevelingen en DJ-aankondigingen.";
 "ui.mood.colors.track.insight.from.calm.listening.cues.to.energetic" = "Mood stylet de app en personaliseert muziekaanbevelingen en DJ-aankondigingen.";
 "ui.hold.to.record.a.voice.request.for.ask.dj" = "Houd ingedrukt om een stemverzoek voor Ask DJ op te nemen.";
-"ui.music.dna.is.enabled.home.assistant.can.use.future.listening" = "Music DNA staat aan. Met Music DNA kan DJConnect leren van je smaak en luistergedrag om aanbevelingen te kunnen geven afgestemd op jouw luisterprofiel.";
-"ui.music.dna.is.disabled.no.listening.profile.is.being.built" = "Music DNA staat uit. Er wordt geen luisterprofiel opgebouwd en uitschakelen heeft het geleerde profiel al gewist.";
+"ui.music.dna.is.enabled.home.assistant.can.use.future.listening" = "Leert van je luistergedrag voor persoonlijke aanbevelingen.";
+"ui.music.dna.is.disabled.no.listening.profile.is.being.built" = "Je luisterprofiel wordt niet opgebouwd.";
 "ui.djconnect.is.still.checking.the.current.music.dna.status" = "DJConnect haalt de huidige Music DNA-status nog op.";
 "ui.needed.for.push.to.talk.voice.requests" = "Nodig voor push-to-talk muziekverzoeken.";
 "ui.needed.for.the.foreground.wake.phrase" = "Nodig voor stemactivatie.";
@@ -2021,3 +2021,5 @@
 
 "ui.profile.archive" = "Volledig profiel (ZIP)";
 "ui.profile.archive.failed" = "Profiel exporteren mislukt. Controleer de verbinding en versie van DJConnect in Home Assistant.";
+"ui.profile.clear.listening" = "Luisterprofiel wissen";
+"ui.profile.export" = "Profiel exporteren";
