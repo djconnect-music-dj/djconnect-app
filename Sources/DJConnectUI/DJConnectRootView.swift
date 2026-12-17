@@ -4498,7 +4498,6 @@ struct TrackInsightView: View {
                                     }.padding(24).frame(maxWidth: .infinity, alignment: .leading).djSessionFrostedSurface()
                                 } else if playbackVisual == nil {
                                     TrackInsightEmptyState(model: model)
-                                        .djConnectStandardHeroWidth()
                                 }
                             }
                             .accessibilityElement(children: .contain)
@@ -9160,9 +9159,9 @@ private struct TrackInsightEmptyState: View {
                     }
                     Text(localizedKey(model.language, "ui.analyze.track"))
                 }
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
+            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary))
             .disabled(model.isLoadingTrackInsight || !model.isPlaying)
             .accessibilityIdentifier("track-insight-analyze")
             if !model.isPlaying {
