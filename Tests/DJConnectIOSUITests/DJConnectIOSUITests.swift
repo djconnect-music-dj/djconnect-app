@@ -52,6 +52,117 @@ final class DJConnectIOSUITests: XCTestCase {
         #endif
     }
 
+    /// Uses an isolated simulator with a real App Group and WidgetKit extension.
+    /// The caller sets up the local transport independently. This test never pairs,
+    /// reads HA credentials, starts playback, or registers an Apple route.
+    func testIsolatedWidgetSimulatorHomeScreenPlacement() throws {
+        #if targetEnvironment(simulator)
+        guard ProcessInfo.processInfo.environment["DJCONNECT_WIDGET_SIMULATOR_VISUAL"] == "1" else {
+            throw XCTSkip("The disposable widget simulator visual test is not armed")
+        }
+        continueAfterFailure = false
+        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
+        XCUIDevice.shared.orientation = .portrait
+
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let galleryIsOpen = ProcessInfo.processInfo.environment["DJCONNECT_WIDGET_FIXTURE_GALLERY_ALREADY_OPEN"] == "1"
+        if !galleryIsOpen { XCUIDevice.shared.press(.home) }
+        XCTAssertTrue(home.wait(for: .runningForeground, timeout: 10))
+        defer { attachWidgetScreen(home, named: "widget-simulator-home-screen") }
+
+        let dash = home.coordinate(withNormalizedOffset: CGVector(dx: 0.63, dy: 0.68))
+        if !galleryIsOpen { dash.press(forDuration: 1.6) }
+        func button(_ labels: [String]) -> XCUIElement {
+            home.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+        }
+
+        let addWidget = button(["Add Widget", "Voeg widget toe", "Widget toevoegen"])
+        if !galleryIsOpen {
+            if !addWidget.waitForExistence(timeout: 3) {
+                let edit = button(["Edit", "Wijzig", "Bewerk", "Bewerken"])
+                XCTAssertTrue(edit.waitForExistence(timeout: 5), "Home Screen editor is not visible")
+                edit.tap()
+            }
+            XCTAssertTrue(addWidget.waitForExistence(timeout: 7), "The widget-gallery action is missing")
+            addWidget.tap()
+
+            let search = home.searchFields.firstMatch
+            if search.waitForExistence(timeout: 5) {
+                search.tap()
+                search.typeText("DJConnect")
+            }
+            let nameMatch = NSPredicate(format: "label == %@", "DJConnect")
+            let appRow = home.buttons.matching(nameMatch).firstMatch
+            if appRow.waitForExistence(timeout: 4) {
+                appRow.tap()
+            } else {
+                let label = home.staticTexts.matching(nameMatch).firstMatch
+                XCTAssertTrue(label.waitForExistence(timeout: 7), "DJConnect is missing in the actual widget gallery")
+                label.tap()
+            }
+        }
+        if addWidget.waitForExistence(timeout: 4) && addWidget.isHittable {
+            addWidget.tap()
+        } else {
+            // iPadOS sometimes gives the gallery preview's bottom action no
+            // hittable SpringBoard accessibility element. Capture the selected
+            // preview before using the observed portrait fixture geometry.
+            attachWidgetScreen(home, named: "widget-simulator-gallery-before-placement")
+            home.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.91)).tap()
+        }
+        let done = button(["Done", "Gereed", "Klaar"])
+        if done.waitForExistence(timeout: 3) { done.tap() }
+        XCTAssertTrue(home.wait(for: .runningForeground, timeout: 10))
+        #else
+        throw XCTSkip("Use only the disposable iPad simulator")
+        #endif
+    }
+
+    func testIsolatedWidgetSimulatorFollowsRelayInvalidation() throws {
+        #if targetEnvironment(simulator)
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["DJCONNECT_WIDGET_SIMULATOR_VISUAL"] == "1" else {
+            throw XCTSkip("The disposable widget simulator visual test is not armed")
+        }
+        continueAfterFailure = false
+        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
+        let first = try XCTUnwrap(environment["DJCONNECT_WIDGET_TRACK_BEFORE"])
+        let second = try XCTUnwrap(environment["DJCONNECT_WIDGET_TRACK_AFTER"])
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertFalse(second.isEmpty)
+        XCTAssertNotEqual(first, second)
+
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let app = XCUIApplication()
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(home.wait(for: .runningForeground, timeout: 10))
+        let firstTrack = home.staticTexts.matching(NSPredicate(format: "label == %@", first))
+        let secondTrack = home.staticTexts.matching(NSPredicate(format: "label == %@", second))
+        XCTAssertTrue(firstTrack.firstMatch.waitForExistence(timeout: 20), "The original Core track is missing in the widget")
+        XCTAssertEqual(firstTrack.count, 1)
+        XCTAssertFalse(secondTrack.firstMatch.exists)
+        attachWidgetScreen(home, named: "widget-simulator-track-before")
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(90))
+        while ContinuousClock.now < deadline {
+            // The test transport opens its no-backend host only to request a
+            // WidgetCenter reload. Resume observing the real Home Screen.
+            if app.state == .runningForeground { XCUIDevice.shared.press(.home) }
+            if home.state == .runningForeground && secondTrack.count == 1
+                && !firstTrack.firstMatch.exists {
+                XCTAssertNotEqual(app.state, .runningForeground)
+                attachWidgetScreen(home, named: "widget-simulator-track-after")
+                return
+            }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        attachWidgetScreen(home, named: "widget-simulator-track-timeout")
+        XCTFail("No new Core track appeared in the actual WidgetKit view")
+        #else
+        throw XCTSkip("Use only the disposable iPad simulator")
+        #endif
+    }
+
     private func attachWidgetScreen(_ home: XCUIApplication, named name: String) {
         let attachment = XCTAttachment(screenshot: home.screenshot())
         attachment.name = name
