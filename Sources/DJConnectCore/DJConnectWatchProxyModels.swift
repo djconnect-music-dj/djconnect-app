@@ -177,8 +177,13 @@ public struct DJConnectWatchWidgetProjection: Codable, Equatable, Sendable {
         public let usage_basis: String
         enum CodingKeys: String, CodingKey { case item_id, subject_uri, track, observed_at, expires_at, source_url, attribution, usage_basis }
         public init(from decoder: Decoder) throws {
+            try self.init(from: decoder, includesDetails: false)
+        }
+
+        fileprivate init(from decoder: Decoder, includesDetails: Bool) throws {
             let keys = try decoder.container(keyedBy: WatchWidgetKey.self)
-            guard Set(keys.allKeys.map(\.stringValue)).isSubset(of: Set(CodingKeys.all)) else { throw DJConnectError.invalidResponse }
+            let allowed = Set(CodingKeys.all).union(includesDetails ? ["artist", "album", "progress"] : [])
+            guard Set(keys.allKeys.map(\.stringValue)).isSubset(of: allowed) else { throw DJConnectError.invalidResponse }
             let c = try decoder.container(keyedBy: CodingKeys.self)
             item_id = try c.decode(String.self, forKey: .item_id); subject_uri = try c.decode(String.self, forKey: .subject_uri)
             track = try c.decode(String.self, forKey: .track); observed_at = try c.decode(String.self, forKey: .observed_at)
@@ -208,23 +213,33 @@ public struct DJConnectWatchWidgetProjection: Codable, Equatable, Sendable {
         case schema_version, scope, surface, binding_id, generation, session_id, delivery_sequence, as_of, observed_at, expires_at, state, cache_policy, mood, now_playing, artwork, now_playing_status, artwork_status, revision
     }
     public init(from decoder: Decoder) throws {
-        let keys = try decoder.container(keyedBy: WatchWidgetKey.self)
-        guard Set(keys.allKeys.map(\.stringValue)).isSubset(of: Set(CodingKeys.allCases.map(\.rawValue))) else { throw DJConnectError.invalidResponse }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schema_version = try c.decode(Int.self, forKey: .schema_version); scope = try c.decode(String.self, forKey: .scope)
+        let includesDetails = schema_version == 2 && scope == "paired_watch_widget_v2"
+        let keys = try decoder.container(keyedBy: WatchWidgetKey.self)
+        let allowed = Set(CodingKeys.allCases.map(\.rawValue)).union(includesDetails ? ["contribution"] : [])
+        guard Set(keys.allKeys.map(\.stringValue)).isSubset(of: allowed) else { throw DJConnectError.invalidResponse }
         surface = try c.decode(String.self, forKey: .surface); binding_id = try c.decode(String.self, forKey: .binding_id)
         generation = try c.decode(String.self, forKey: .generation); session_id = try c.decode(String.self, forKey: .session_id)
         delivery_sequence = try c.decode(Int.self, forKey: .delivery_sequence); as_of = try c.decode(String.self, forKey: .as_of)
         observed_at = try c.decode(String.self, forKey: .observed_at); expires_at = try c.decode(String.self, forKey: .expires_at)
         state = try c.decode(String.self, forKey: .state); cache_policy = try c.decode(DJConnectPassiveSession.CachePolicy.self, forKey: .cache_policy)
-        mood = try c.decode(DJConnectPassiveSession.Mood.self, forKey: .mood); now_playing = try c.decodeIfPresent(Track.self, forKey: .now_playing)
+        mood = try c.decode(DJConnectPassiveSession.Mood.self, forKey: .mood)
+        // Core can send a detailed Watch projection. The current Smart Stack card
+        // keeps only the shared track fields and never persists its extra copy.
+        if c.contains(.now_playing), try !c.decodeNil(forKey: .now_playing) {
+            now_playing = try Track(from: c.superDecoder(forKey: .now_playing), includesDetails: includesDetails)
+        } else {
+            now_playing = nil
+        }
         artwork = try c.decode([DJConnectPassiveSession.Artwork].self, forKey: .artwork)
         now_playing_status = try c.decode(DJConnectBackgroundSession.Status.self, forKey: .now_playing_status)
         artwork_status = try c.decode(DJConnectBackgroundSession.Status.self, forKey: .artwork_status)
         revision = try c.decode(String.self, forKey: .revision)
     }
     public var isValid: Bool {
-        guard schema_version == 1, scope == "paired_watch_widget_v1", surface == "watch_widget",
+        guard (schema_version == 1 && scope == "paired_watch_widget_v1") ||
+                (schema_version == 2 && scope == "paired_watch_widget_v2"), surface == "watch_widget",
               [binding_id, generation, session_id, revision].allSatisfy(DJConnectPassiveSession.identifier),
               delivery_sequence >= 0, Int64(delivery_sequence) <= 9_007_199_254_740_991,
               ["active", "stale", "withdrawn"].contains(state),
