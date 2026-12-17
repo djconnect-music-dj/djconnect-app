@@ -11,6 +11,40 @@ import validate_native_mac_widget as validator
 
 
 class NativeWidgetPushEvidenceTests(unittest.TestCase):
+    def test_native_mac_widget_requires_outgoing_right_on_the_extension_itself(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "DJConnect.app"
+            widget = app / "Contents/PlugIns/DJConnectWidget.appex/Contents"
+            widget.mkdir(parents=True)
+            info = {"CFBundleIdentifier": "dev.djconnect.mac", "CFBundleVersion": "40614"}
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info | {
+                "CFBundleURLTypes": [{"CFBundleURLSchemes": ["djconnect"]}],
+            }))
+            (widget / "Info.plist").write_bytes(plistlib.dumps(info | {
+                "CFBundleIdentifier": "dev.djconnect.mac.track-insight-widget",
+                "CFBundleSupportedPlatforms": ["MacOSX"],
+                "NSExtension": {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"},
+            }))
+            sandbox = {
+                "com.apple.developer.team-identifier": "ABCDE12345",
+                "com.apple.security.application-groups": ["group.dev.djconnect"],
+                "com.apple.security.app-sandbox": True,
+                "com.apple.developer.aps-environment": "development",
+            }
+            outgoing = sandbox | {"com.apple.security.network.client": True}
+            for rights, accepted in (
+                (sandbox, False),
+                (outgoing, True),
+                (outgoing | {"com.apple.security.network.server": True}, False),
+            ):
+                with (
+                    self.subTest(rights=rights),
+                    patch.object(validator, "entitlements", side_effect=[rights, outgoing]),
+                    patch.object(validator.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(validator.validate(app, require_widget_push=True), accepted)
+
     def test_mobile_evidence_is_absent_when_signed_environment_is_missing_or_differs(self):
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory) / "DJConnect.app"
