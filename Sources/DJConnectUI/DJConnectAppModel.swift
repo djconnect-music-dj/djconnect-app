@@ -13641,6 +13641,7 @@ public final class DJConnectAppModel: ObservableObject {
         neutralPairedTransportRetryAfter = ContinuousClock.now.advanced(by: .seconds(120))
         neutralPairedTransportTask = Task { [weak self] in
             defer { self?.neutralPairedTransportTask = nil }
+            var stage = "Paired HTTPS verification"
             do {
                 try await client.validateNeutralTransportOrigin(expectedInstallationID: installation, isCurrent: current)
                 guard let self, current() else { return }
@@ -13649,6 +13650,7 @@ public final class DJConnectAppModel: ObservableObject {
                 if previousOrigin != self.neutralHTTPSOrigin(pairing: pairing) {
                     self.refreshWidgetConsent(force: true)
                 }
+                stage = "Paired push key"
                 try await client.enrollNeutralPairedTransport(expectedInstallation: installation, installationProof: { [weak self] environment in
                     guard let self, current(), let issuer = self.trustedPairingIssuerBaseURL,
                           let pairedSession = self.defaults.string(forKey: self.pairingSessionIDKey),
@@ -13662,14 +13664,14 @@ public final class DJConnectAppModel: ObservableObject {
                     guard current(), response.success,
                           self.defaults.string(forKey: self.pairingSessionIDKey) == pairedSession else { throw CancellationError() }
                     return try Self.validatedIssuerBootstrapProof(response)
-                }, isCurrent: current)
+                }, reportPhase: { stage = "Paired push key \($0)" }, isCurrent: current)
                 guard current() else { return }
                 self.reconcileOrdinaryAlertChoices()
                 #if os(iOS) && canImport(ActivityKit)
                 self.reconcileCurrentOrdinaryActivityTerminalTarget()
                 #endif
             } catch {
-                if current() { self?.logPushRegistrationFailure("Paired transport", error) }
+                if current() { self?.logPushRegistrationFailure(stage, error) }
                 // Incomplete or stale server/service state never opens a role.
                 // The original journal prevents a later poll creating a new SDK key.
             }
@@ -13679,10 +13681,16 @@ public final class DJConnectAppModel: ObservableObject {
 
     private func logPushRegistrationFailure(_ stage: String, _ error: Error) {
         guard !(error is CancellationError) else { return }
-        if case let .server(statusCode, _)? = error as? DJConnectError {
+        switch error as? DJConnectError {
+        case let .server(statusCode, _), let .authStale(statusCode, _), let .profile(_, statusCode, _):
             log(.debug, "\(stage) registration incomplete (HTTP \(statusCode))")
-        } else {
-            log(.debug, "\(stage) registration incomplete")
+        default:
+            let deviceCheck = error as NSError
+            if deviceCheck.domain == "com.apple.devicecheck.error" {
+                log(.debug, "\(stage) registration incomplete (DeviceCheck \(deviceCheck.code))")
+            } else {
+                log(.debug, "\(stage) registration incomplete")
+            }
         }
     }
 
@@ -13782,6 +13790,11 @@ public final class DJConnectAppModel: ObservableObject {
         let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
         guard let status = await client.readPushChannelStatus(isCurrent: current), current() else { return }
         pushChannelReadbackFence.accept(status, attempt: attempt, origin: origin, pairing: pairing)
+    }
+
+    func logLiveActivityReadinessDetails() {
+        guard !isDemoMode, let evidence = pushChannelReadiness(.liveActivity).liveActivity else { return }
+        log(.debug, "Live Activity readiness diagnostics: \(evidence.diagnosticCodes.joined(separator: ", "))")
     }
 
     func pushChannelReadiness(_ channel: DJConnectPushChannel) -> (
@@ -14521,9 +14534,11 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func reconcileWidgetConsent(_ intent: WidgetConsentIntent, ownerEpoch: UUID, profileID: String?) async {
+        let verifiedOrigin = neutralHTTPSOrigin(pairing: intent.pairing)
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
             return !Task.isCancelled && self.isAppInForeground && self.nativePushConsentPairing == intent.pairing
+                && self.neutralHTTPSOrigin(pairing: intent.pairing) == verifiedOrigin
                 && self.sessionHistory.responseEpoch == ownerEpoch && self.sessionHistory.authorizedProfileID == profileID
                 && self.widgetConsentIntent?.operationID == intent.operationID
                 && (!intent.enabled || self.updatesPlacedWidgets)
@@ -14532,7 +14547,26 @@ public final class DJConnectAppModel: ObservableObject {
             current() && self?.widgetConsentIntent?.consentEpochSuperseded != true
         }
         do {
-            let client = try await withHomeAssistantClient(allowsOperationReplay: false, notifiesTransportFailure: false) { $0 }
+            func readConsent(_ client: DJConnectClient) async throws
+                -> Result<DJConnectClient.WidgetPushConsent, DJConnectClient.WidgetPushRegistrationRevoked> {
+                do {
+                    return .success(try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current))
+                } catch let revoked as DJConnectClient.WidgetPushRegistrationRevoked {
+                    return .failure(revoked)
+                }
+            }
+
+            let client: DJConnectClient
+            let readback: Result<DJConnectClient.WidgetPushConsent, DJConnectClient.WidgetPushRegistrationRevoked>
+            if let verifiedOrigin {
+                client = DJConnectClient(baseURL: verifiedOrigin, identity: identity, tokenStore: tokenStore, session: urlSession)
+                readback = try await readConsent(client)
+            } else {
+                // Only the consent read can fall back. The responding route owns the subsequent operation.
+                (client, readback) = try await withHomeAssistantClient(notifiesTransportFailure: false, resultIsCurrent: current) { client in
+                    (client, try await readConsent(client))
+                }
+            }
             guard current() else { return }
             var pending = intent
             let renewing = pending.renewsRevokedRegistration == true && !pending.confirmed
@@ -14540,7 +14574,7 @@ public final class DJConnectAppModel: ObservableObject {
                 && defaults.string(forKey: Self.widgetRevokedPairingKey) == pending.pairing
             let initial: DJConnectClient.WidgetPushConsent?
             do {
-                initial = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
+                initial = try readback.get()
             } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
                 guard current() else { return }
                 if renewing, pending.canBindConsentEpoch == true {
@@ -14763,7 +14797,7 @@ public final class DJConnectAppModel: ObservableObject {
                     guard isCurrent() else { throw CancellationError() }
                     guard response.success else { throw DJConnectError.invalidResponse }
                     return try Self.validatedIssuerBootstrapProof(response)
-                }, isCurrent: isCurrent)
+                }, reportPhase: { phase = $0 }, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 phase = "consent readback"
                 let observed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: isCurrent)
@@ -14811,11 +14845,7 @@ public final class DJConnectAppModel: ObservableObject {
                 // SDK completion must never hold the pure opt-out writer. Its
                 // original durable phase owns any late key/proof callback.
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
-                if case let .server(statusCode, _)? = error as? DJConnectError {
-                    log(.debug, "WidgetKit enrollment failed during \(phase) (HTTP \(statusCode))")
-                } else {
-                    log(.debug, "WidgetKit enrollment failed during \(phase)")
-                }
+                logPushRegistrationFailure("WidgetKit \(phase)", error)
                 switch error as? DJConnectError {
                 case .authStale?, .missingToken?, .profile?, .clientTypeMismatch?:
                     self.invalidateWidgetConsentEffect()
@@ -15789,10 +15819,12 @@ public final class DJConnectAppModel: ObservableObject {
         enrollment.task = Task { [weak self, weak enrollment] in
             guard let self, let enrollment else { return }
             defer { enrollment.task = nil }
+            var stage = "Live Activity readiness"
             do {
                 let readiness = try await client.readOrdinaryLiveActivityTerminalReadiness(installation: scope.installation,
                     session: scope.session, consentRevision: scope.revision, isCurrent: current)
                 guard current() else { return }
+                stage = "Live Activity session authorization"
                 let runtime: DJConnectDirectSessionRuntime
                 if let retained = enrollment.runtime {
                     runtime = retained
@@ -15805,6 +15837,7 @@ public final class DJConnectAppModel: ObservableObject {
                 if runtime.phase == .idle {
                     try await runtime.begin()
                 }
+                stage = "Live Activity target"
                 let registration = try await runtime.registerOrdinaryLiveActivity(target: target,
                     installation: scope.installation, readiness: readiness, consentRevision: scope.revision,
                     consentGeneration: scope.consent, previousOperation: enrollment.registration?.receipt.operationID,
@@ -15818,7 +15851,7 @@ public final class DJConnectAppModel: ObservableObject {
                     DJConnectDirectActivityPlaybackPermission.replace(permission, in: shared)
                 }
             } catch {
-                if current() { self.logPushRegistrationFailure("Live Activity target", error) }
+                if current() { self.logPushRegistrationFailure(stage, error) }
                 // A failed availability check can recover without a new SDK claim.
                 // The original runtime never repeats an assertion or confirmation.
             }

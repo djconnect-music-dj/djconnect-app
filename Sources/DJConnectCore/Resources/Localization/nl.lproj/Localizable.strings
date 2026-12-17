@@ -424,7 +424,7 @@
 "ui.clear.logs.1489bd" = "Logs wissen?";
 "ui.device.name" = "Apparaatnaam";
 "ui.website" = "Website";
-"ui.device.id" = "Device ID";
+"ui.device.id" = "Apparaat-ID";
 "ui.connection" = "Verbinding";
 "ui.connection.type" = "Connectietype";
 "ui.connection.speed" = "Verbindingssnelheid";
@@ -1998,23 +1998,22 @@
 "ui.ai_costs.channel.other" = "Overige AI-functies";
 
 "ui.push.channel.ask_dj" = "Ask DJ-antwoorden";
-"ui.push.channel.moments" = "Moments";
-"ui.push.channel.widgetkit" = "WidgetKit";
+"ui.push.channel.moments" = "DJ-momenten";
+"ui.push.channel.widgetkit" = "Widgets";
 "ui.push.channel.live_activity" = "Live activiteiten";
-"ui.push.channel.watch_smart_stack" = "Watch Smart Stack";
+"ui.push.channel.watch_smart_stack" = "Apple Watch-widgets";
 "ui.push.readiness.unsupported" = "Niet ondersteund op dit apparaat";
 "ui.push.readiness.pair_not_current" = "Koppel dit apparaat met Home Assistant";
 "ui.push.readiness.consent_off" = "Niet ingeschakeld";
-"ui.push.readiness.permission" = "Controleer de Apple-toestemming";
-"ui.push.readiness.signing" = "Controleer de app-ondertekening";
-"ui.push.readiness.route" = "Controleer de gekoppelde Home Assistant-verbinding";
+"ui.push.readiness.permission" = "Controleer de meldingstoestemming";
+"ui.push.readiness.signing" = "Werk de app bij";
+"ui.push.readiness.route" = "Controleer je verbinding met Home Assistant";
 "ui.push.readiness.placement" = "Voeg de DJConnect-widget toe";
 "ui.push.readiness.session" = "Start een DJ-sessie";
 "ui.push.readiness.activity" = "Start de live activiteit";
-"ui.push.readiness.token" = "Wacht op een Apple-token";
-"ui.push.readiness.awaiting_confirmation" = "Wacht op registratiebevestiging";
-"ui.push.readiness.ready_to_verify" = "Klaar voor een apparaattest";
-"ui.push.readiness.not_delivery_proof" = "Deze status laat niet zien of iets is bezorgd of weergegeven.";
+"ui.push.readiness.token" = "Updates worden ingesteld";
+"ui.push.readiness.awaiting_confirmation" = "Bijna klaar met instellen";
+"ui.push.readiness.ready_to_verify" = "Klaar om te testen";
 
 
 

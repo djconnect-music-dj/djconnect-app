@@ -856,6 +856,7 @@ public final class DJConnectClient: Sendable {
         renewedRegistration: UUID? = nil,
         apnsEnvironment: DJConnectPushEnvironment? = nil,
         installationProof: (@MainActor @Sendable () async throws -> String)? = nil,
+        reportPhase: @escaping @MainActor @Sendable (String) -> Void = { _ in },
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws {
         #if canImport(DeviceCheck) && (os(macOS) || ((os(iOS) || os(watchOS)) && !targetEnvironment(simulator)))
@@ -890,6 +891,7 @@ public final class DJConnectClient: Sendable {
             isCurrent() && (try? self.widgetPairingBinding(token: self.loadedToken())) == binding
         }
         let environment = apnsEnvironment ?? .sandbox
+        reportPhase("first key bootstrap")
         let supportsProjectRelease = try await prepareWidgetFirstKey(installationProof: installationProof,
             negotiatingProjectRelease: environment == .sandbox, isCurrent: ownerCurrent)
         guard ownerCurrent() else { throw CancellationError() }
@@ -920,21 +922,26 @@ public final class DJConnectClient: Sendable {
             guard bytes.count <= 65_536 else { throw DJConnectError.invalidResponse }
             try bytes.write(to: journal, options: .pushEnrollmentJournal)
         }, challenge: {
-            try await self.requestWidgetFirstKeyChallenge(isCurrent: isCurrent)
+            reportPhase("first key challenge")
+            return try await self.requestWidgetFirstKeyChallenge(isCurrent: isCurrent)
         }, ownerCurrent: ownerCurrent, current: { challenge in
             ownerCurrent() && challenge.isCurrent() && challenge.pairingBinding == binding
         }, canReplaceExpiredProof: { expired in
             ownerCurrent() && expired.pairingBinding == binding
                 && Int64(Date().timeIntervalSince1970 * 1000) >= expired.expiresAtMS
         }, generateKey: {
-            try await service.generateKey()
+            reportPhase("first key generation")
+            return try await service.generateKey()
         }, attestKey: { key, hash in
-            try await service.attestKey(key, clientDataHash: hash)
+            reportPhase("first key attestation")
+            return try await service.attestKey(key, clientDataHash: hash)
         }, register: { challenge, key, proof in
-            try await self.registerWidgetFirstKey(challenge, keyIdentifier: key, attestation: proof,
+            reportPhase("first key registration")
+            return try await self.registerWidgetFirstKey(challenge, keyIdentifier: key, attestation: proof,
                 apnsEnvironment: apnsEnvironment, projectRelease: projectRelease, isCurrent: isCurrent)
         }, status: { challenge in
-            try await self.recoverWidgetFirstKey(challenge, isCurrent: isCurrent)
+            reportPhase("first key status")
+            return try await self.recoverWidgetFirstKey(challenge, isCurrent: isCurrent)
         })
         if originalRecord?.phase != .registered || originalRecord?.receipt == nil {
             try await WidgetFirstKeyOperation.run(ports)
@@ -942,6 +949,7 @@ public final class DJConnectClient: Sendable {
         // Only a previously submitted registration can enter reauthorization.
         // A replacement for an unsubmitted proof completes fresh registration.
         if requiresReauthorization {
+            reportPhase("reauthorization")
             guard var original = try loadOriginal(), original.phase == .registered,
                   original.challenge.pairingBinding == binding, let receipt = original.receipt,
                   let key = original.keyIdentifier, let sourceReference,
