@@ -55,7 +55,11 @@ struct DJConnectLiveGuestJoinView: View {
     }
 
     var body: some View {
-        DJConnectGlassDialogSurface(title: vibeCastPartyTitle, icon: VibeCastPartyHero()) {
+        DJConnectGlassDialogSurface(
+            title: vibeCastPartyTitle,
+            icon: VibeCastPartyHero(),
+            showsLaunchBanner: true
+        ) {
             VStack(spacing: 14) {
                 if guest.invitation != nil {
                     Button {
