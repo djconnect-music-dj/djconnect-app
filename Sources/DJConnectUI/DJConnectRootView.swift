@@ -17711,9 +17711,9 @@ private struct MoreNavigationRow: View {
     }
 }
 
-private struct MusicDNAJSONDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.json] }
-    static var writableContentTypes: [UTType] { [.json] }
+private struct ProfileArchiveDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.zip] }
+    static var writableContentTypes: [UTType] { [.zip] }
 
     var data: Data
 
@@ -17730,487 +17730,6 @@ private struct MusicDNAJSONDocument: FileDocument {
     }
 }
 
-private enum MusicDNAExportStatus: Equatable {
-    case idle
-    case exporting
-    case ready
-    case saved
-    case failed(String)
-}
-
-private enum MusicDNAImportStatus: Equatable {
-    case ready
-    case uploading
-    case uploaded
-    case failed(String)
-}
-
-private enum SettingsExportSheet: String, Identifiable {
-    case askDJHistory
-    case musicDNA
-
-    var id: String { rawValue }
-}
-
-private struct AskDJHistoryExportSheet: View {
-    var language: String
-    var filename: String
-    var status: MusicDNAExportStatus
-    var saveAction: () -> Void
-    var closeAction: () -> Void
-
-    var body: some View {
-        ZStack {
-            DJConnectCanvasBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    AboutBanner()
-                    VStack(alignment: .leading, spacing: 18) {
-                        statusIcon
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(localizedKey(language, "ui.export.ask.dj.history"))
-                                .font(.title2.bold())
-                                .foregroundStyle(.white)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: .infinity)
-                            Text(localizedKey(language, "ui.ask.dj.history.export.description"))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(localizedKey(language, "ui.filename"))
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.white.opacity(0.54))
-                            Text(filename)
-                                .font(.callout.monospaced().weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.86))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                        if case let .failed(message) = status {
-                            Label(message, systemImage: "xmark.octagon")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(.red.opacity(0.92))
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else if status == .exporting {
-                            Label(localizedKey(language, "ui.ask.dj.history.exporting"), systemImage: "arrow.down.circle")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.74))
-                        } else if status == .saved {
-                            Label(localizedKey(language, "ui.ask.dj.history.export.saved"), systemImage: "checkmark.circle.fill")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(.green)
-                        }
-
-                        VStack(spacing: 10) {
-                            Button {
-                                saveAction()
-                            } label: {
-                                Label(localizedKey(language, "ui.save.json"), systemImage: "square.and.arrow.down")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
-                            .controlSize(.large)
-                            .disabled(!(status == .ready || status == .saved))
-
-                            if status == .saved {
-                                Button {
-                                    closeAction()
-                                } label: {
-                                    Text(localizedKey(language, "ui.done"))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .tertiary, expands: true))
-                                .controlSize(.large)
-                            } else {
-                                DJConnectNotNowLinkButton(language: language) {
-                                    closeAction()
-                                }
-                            }
-                        }
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity)
-                    .djSessionFrostedSurface()
-                }
-                .padding(28)
-                .frame(minWidth: djConnectDialogMinimumWidth, idealWidth: 520, maxWidth: 620, minHeight: 420, alignment: .topLeading)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var statusIcon: some View {
-        if status == .saved {
-            Image(systemName: systemImage)
-                .font(.system(size: 50, weight: .semibold))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(status == .saved ? AnyShapeStyle(.green) : AnyShapeStyle(djConnectIconGradient))
-                .frame(maxWidth: .infinity)
-                .accessibilityHidden(true)
-        } else if case .failed = status {
-            Image(systemName: systemImage)
-                .font(.system(size: 50, weight: .semibold))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(AnyShapeStyle(.red))
-                .frame(maxWidth: .infinity)
-                .accessibilityHidden(true)
-        } else {
-            DJConnectHeroGlyph(systemImage: systemImage)
-                .frame(maxWidth: .infinity)
-        }
-    }
-
-    private var systemImage: String {
-        switch status {
-        case .idle, .ready:
-            return "bubble.left.and.bubble.right"
-        case .exporting:
-            return "arrow.down.circle"
-        case .saved:
-            return "checkmark.circle.fill"
-        case .failed:
-            return "xmark.octagon.fill"
-        }
-    }
-}
-
-private struct MusicDNAExportSheet: View {
-    var language: String
-    var filename: String
-    var status: MusicDNAExportStatus
-    var saveAction: () -> Void
-    var closeAction: () -> Void
-
-    var body: some View {
-        ZStack {
-            DJConnectCanvasBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    AboutBanner()
-                    VStack(alignment: .leading, spacing: 18) {
-                        statusIcon
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(localizedKey(language, "ui.music.dna.export"))
-                                .font(.title2.bold())
-                                .foregroundStyle(.white)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: .infinity)
-                            Text(localizedKey(language, "ui.music.dna.export.description"))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(localizedKey(language, "ui.filename"))
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.white.opacity(0.54))
-                            Text(filename)
-                                .font(.callout.monospaced().weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.86))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                        if case let .failed(message) = status {
-                            Label(message, systemImage: "xmark.octagon")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(.red.opacity(0.92))
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else if status == .exporting {
-                            Label(localizedKey(language, "ui.music.dna.exporting"), systemImage: "arrow.down.circle")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.74))
-                        } else if status == .saved {
-                            Label(localizedKey(language, "ui.music.dna.export.saved"), systemImage: "checkmark.circle.fill")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(.green)
-                        }
-
-                        VStack(spacing: 10) {
-                            Button {
-                                saveAction()
-                            } label: {
-                                Label(localizedKey(language, "ui.save.json"), systemImage: "square.and.arrow.down")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
-                            .controlSize(.large)
-                            .disabled(!canSave)
-
-                            if status == .saved {
-                                Button {
-                                    closeAction()
-                                } label: {
-                                    Text(localizedKey(language, "ui.done"))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .tertiary, expands: true))
-                                .controlSize(.large)
-                            } else {
-                                DJConnectNotNowLinkButton(language: language) {
-                                    closeAction()
-                                }
-                            }
-                        }
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity)
-                    .djSessionFrostedSurface()
-                }
-                .padding(28)
-                .frame(minWidth: djConnectDialogMinimumWidth, idealWidth: 520, maxWidth: 620, minHeight: 420, alignment: .topLeading)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var statusIcon: some View {
-        if status == .saved {
-            Image(systemName: systemImage)
-                .font(.system(size: 50, weight: .semibold))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(status == .saved ? AnyShapeStyle(.green) : AnyShapeStyle(djConnectIconGradient))
-                .frame(maxWidth: .infinity)
-                .accessibilityHidden(true)
-        } else if case .failed = status {
-            Image(systemName: systemImage)
-                .font(.system(size: 50, weight: .semibold))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(AnyShapeStyle(.red))
-                .frame(maxWidth: .infinity)
-                .accessibilityHidden(true)
-        } else {
-            DJConnectHeroGlyph(systemImage: systemImage)
-                .frame(maxWidth: .infinity)
-        }
-    }
-
-    private var systemImage: String {
-        switch status {
-        case .idle, .ready:
-            return "heart"
-        case .exporting:
-            return "arrow.down.circle"
-        case .saved:
-            return "checkmark.circle.fill"
-        case .failed:
-            return "xmark.octagon.fill"
-        }
-    }
-
-    private var canSave: Bool {
-        status == .ready || status == .saved
-    }
-}
-
-private struct MusicDNAImportSheet: View {
-    @ObservedObject var model: DJConnectAppModel
-    var preview: DJConnectMusicDNAImportPreview
-    var canUpload: Bool
-    var status: MusicDNAImportStatus
-    var uploadAction: () -> Void
-    var closeAction: () -> Void
-
-    private var profile: DJConnectMusicDNAProfile {
-        preview.profile.profile
-    }
-
-    private var updatedAt: Date? {
-        preview.profile.updatedAt ?? profile.updatedAt ?? preview.exportedAt
-    }
-
-    var body: some View {
-        ZStack {
-            DJConnectCanvasBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    AboutBanner()
-                    VStack(alignment: .leading, spacing: 18) {
-                        statusIcon
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(localizedKey(model.language, "ui.music.dna.import"))
-                                .font(.title2.bold())
-                                .foregroundStyle(.white)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: .infinity)
-                            Text(statusText)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                            MusicDNAStatPill(title: localizedKey(model.language, "ui.tracks"), value: statValue(profile.trackCount))
-                            MusicDNAStatPill(title: localizedKey(model.language, "ui.artists"), value: statValue(profile.artistCount))
-                            MusicDNAStatPill(title: localizedKey(model.language, "ui.genres"), value: statValue(profile.genreCount))
-                            MusicDNAStatPill(title: localizedKey(model.language, "ui.generation"), value: statValue(preview.profile.generation))
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let updatedAt {
-                                let formatter = previewDateFormatter
-                                Label("\(localizedKey(model.language, "ui.updated")): \(formatter.string(from: updatedAt))", systemImage: "clock")
-                                if let exportedAt = preview.exportedAt {
-                                    Label("\(localizedKey(model.language, "ui.exported")): \(formatter.string(from: exportedAt))", systemImage: "square.and.arrow.up")
-                                }
-                            }
-                            if let client = preview.exportedByClientType {
-                                Label(client, systemImage: "iphone.and.arrow.forward")
-                            }
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.72))
-
-                        if case let .failed(message) = status {
-                            Label(message, systemImage: "xmark.octagon")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(.red.opacity(0.94))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        VStack(spacing: 10) {
-                            Button {
-                                uploadAction()
-                            } label: {
-                                if status == .uploading {
-                                    ProgressView()
-                                        .tint(.white)
-                                        .frame(maxWidth: .infinity)
-                                } else {
-                                    Label(localizedKey(model.language, "ui.upload.to.home.assistant"), systemImage: "arrow.up.circle")
-                                        .frame(maxWidth: .infinity)
-                                }
-                            }
-                            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
-                            .controlSize(.large)
-                            .disabled(!canUpload || status == .uploading || status == .uploaded)
-
-                            Button {
-                                closeAction()
-                            } label: {
-                                Text(localizedKey(model.language, status == .uploaded ? "ui.done" : "ui.cancel"))
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .tertiary, expands: true))
-                            .controlSize(.large)
-                        }
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity)
-                    .djSessionFrostedSurface()
-                }
-                .padding(28)
-                .frame(minWidth: djConnectDialogMinimumWidth, idealWidth: 560, maxWidth: 660, minHeight: 520, alignment: .topLeading)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var statusIcon: some View {
-        let systemImage: String = {
-            switch status {
-            case .ready:
-                return "doc.text.magnifyingglass"
-            case .uploading:
-                return "arrow.up.circle"
-            case .uploaded:
-                return "checkmark.circle.fill"
-            case .failed:
-                return "xmark.octagon.fill"
-            }
-        }()
-        if status == .uploaded {
-            Image(systemName: systemImage)
-                .font(.system(size: 50, weight: .semibold))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(statusColor)
-                .frame(maxWidth: .infinity)
-                .accessibilityHidden(true)
-        } else if case .failed = status {
-            Image(systemName: systemImage)
-                .font(.system(size: 50, weight: .semibold))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(statusColor)
-                .frame(maxWidth: .infinity)
-                .accessibilityHidden(true)
-        } else {
-            DJConnectHeroGlyph(systemImage: systemImage)
-                .frame(maxWidth: .infinity)
-        }
-    }
-
-    private var statusColor: AnyShapeStyle {
-        switch status {
-        case .ready, .uploading:
-            return AnyShapeStyle(djConnectIconGradient)
-        case .uploaded:
-            return AnyShapeStyle(.green)
-        case .failed:
-            return AnyShapeStyle(.red)
-        }
-    }
-
-    private var statusText: String {
-        switch status {
-        case .ready:
-            return canUpload
-                ? localizedKey(model.language, "ui.music.dna.import.ready.description")
-                : localizedKey(model.language, "ui.music.dna.import.requires.connection")
-        case .uploading:
-            return localizedKey(model.language, "ui.music.dna.import.uploading")
-        case .uploaded:
-            return localizedKey(model.language, "ui.music.dna.import.uploaded")
-        case .failed:
-            return localizedKey(model.language, "ui.music.dna.import.failed")
-        }
-    }
-
-    private func statValue(_ value: Int?) -> String {
-        guard let value else {
-            return "-"
-        }
-        return "\(value)"
-    }
-
-    private var previewDateFormatter: DateFormatter {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: model.language)
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter
-    }
-}
-
-private struct MusicDNAStatPill: View {
-    var title: String
-    var value: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.white.opacity(0.54))
-            Text(value)
-                .font(.title3.bold())
-                .foregroundStyle(.white)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.08), in: DJConnectCardAppearance.shape)
-    }
-}
-
 struct SettingsView: View {
     @ObservedObject var model: DJConnectAppModel
     var returnToDJSession: () -> Void = {}
@@ -18221,23 +17740,10 @@ struct SettingsView: View {
     @State private var diagnosticLogClearFailed = false
     @State private var isShowingMusicDNADisableConfirmation = false
     @State private var isShowingMusicDNAClearConfirmation = false
-    @State private var askDJHistoryExportDocument: MusicDNAJSONDocument?
-    @State private var askDJHistoryExportFilename = "djconnect-ask-dj-history.json"
-    @State private var askDJHistoryExportStatus: MusicDNAExportStatus = .idle
-    @State private var activeExportSheet: SettingsExportSheet?
-    @State private var isShowingMusicDNAFileImporter = false
-    @State private var musicDNAExportDocument: MusicDNAJSONDocument?
-    @State private var musicDNAExportFilename = "DJConnect-Music-DNA.json"
-    @State private var musicDNAExportStatus: MusicDNAExportStatus = .idle
-    @State private var isShowingSettingsFileExporter = false
-    @State private var settingsFileExporterSheet: SettingsExportSheet?
-    @State private var settingsFileExporterDocument = MusicDNAJSONDocument()
-    @State private var settingsFileExporterFilename = "DJConnect-export.json"
-    @State private var musicDNAImportPreview: DJConnectMusicDNAImportPreview?
-    @State private var musicDNAImportStatus: MusicDNAImportStatus = .ready
-
-    @State private var musicDNAImportSelection: MusicDNAImportSelection?
-    @State private var musicDNAImportRequest: MusicDNAImportRequest?
+    @State private var profileArchive: ProfileArchiveDocument?
+    @State private var exportingProfile = false
+    @State private var showingProfileExporter = false
+    @State private var profileExportFailed = false
 
     private struct MusicDNAStatusScope: Equatable {
         let canRefresh: Bool
@@ -18254,30 +17760,6 @@ struct SettingsView: View {
         )
     }
 
-    private struct MusicDNAImportScope: Equatable {
-        let epoch: UUID
-        let owner: String?
-        let profile: String?
-    }
-
-    private struct MusicDNAImportSelection {
-        let id = UUID()
-        let scope: MusicDNAImportScope
-    }
-
-    private struct MusicDNAImportRequest {
-        let id = UUID()
-        let url: URL
-        let scope: MusicDNAImportScope
-    }
-
-    private var musicDNAImportScope: MusicDNAImportScope {
-        .init(epoch: model.sessionHistory.responseEpoch,
-              owner: model.sessionHistory.authorizedProfileID,
-              profile: model.musicDNAProfileResponse?.profileID)
-    }
-
-
     private var logLevelSelection: Binding<String> {
         Binding(get: { model.logLevel }, set: { next in
             diagnosticLogClearFailed = false
@@ -18293,22 +17775,6 @@ struct SettingsView: View {
         model.musicDNAProfileResponse?.enabled == true
     }
 
-    private var canUseMusicDNAImport: Bool {
-        musicDNAEnabled && !model.isDemoMode && model.pairingStatus == .paired && model.isConnected
-    }
-
-    private var canUseMusicDNAExport: Bool {
-        musicDNAEnabled && !model.isDemoMode && model.pairingStatus == .paired && model.isConnected
-    }
-
-    private var hasAskDJHistoryMessages: Bool {
-        !model.askDJMessages.isEmpty
-    }
-
-    private var canUseAskDJHistoryExport: Bool {
-        hasAskDJHistoryMessages && !model.isDemoMode && model.pairingStatus == .paired && model.isConnected
-    }
-
     private var musicDNAHowItWorksText: String {
         if musicDNAEnabled {
             return localizedKey(model.language, "ui.music.dna.is.enabled.home.assistant.can.use.future.listening")
@@ -18322,256 +17788,22 @@ struct SettingsView: View {
         return localizedKey(model.language, "ui.djconnect.is.still.checking.the.current.music.dna.status")
     }
 
-    private func prepareAskDJHistoryExport() {
-        guard canUseAskDJHistoryExport else {
-            askDJHistoryExportFilename = model.askDJHistoryExportFilename()
-            askDJHistoryExportDocument = nil
-            askDJHistoryExportStatus = .failed(localizedKey(model.language, "appModel.no.connection.to.home.assistant"))
-            activeExportSheet = .askDJHistory
-            return
-        }
-        askDJHistoryExportFilename = model.askDJHistoryExportFilename()
-        askDJHistoryExportDocument = nil
-        askDJHistoryExportStatus = .exporting
-        activeExportSheet = .askDJHistory
+    private func exportProfile() {
+        guard !exportingProfile else { return }
+        exportingProfile = true
+        profileExportFailed = false
+        let epoch = model.sessionHistory.responseEpoch
         Task {
+            defer { exportingProfile = false }
             do {
-                let data = try await model.exportAskDJHistoryData()
-                askDJHistoryExportDocument = MusicDNAJSONDocument(data: data)
-                askDJHistoryExportStatus = .ready
+                let data = try await model.exportProfileArchive()
+                guard epoch == model.sessionHistory.responseEpoch else { return }
+                profileArchive = ProfileArchiveDocument(data: data)
+                showingProfileExporter = true
             } catch {
-                askDJHistoryExportDocument = nil
-                askDJHistoryExportStatus = .failed(askDJHistoryExportErrorText(error))
+                profileExportFailed = true
             }
         }
-    }
-
-    private func prepareMusicDNAExport() {
-        guard canUseMusicDNAExport else {
-            musicDNAExportFilename = model.musicDNAExportFilename()
-            musicDNAExportDocument = nil
-            musicDNAExportStatus = .failed(localizedKey(model.language, "appModel.no.connection.to.home.assistant"))
-            activeExportSheet = .musicDNA
-            return
-        }
-        musicDNAExportFilename = model.musicDNAExportFilename()
-        musicDNAExportDocument = nil
-        musicDNAExportStatus = .exporting
-        activeExportSheet = .musicDNA
-        Task {
-            do {
-                let data = try await model.exportMusicDNAProfileData()
-                musicDNAExportDocument = MusicDNAJSONDocument(data: data)
-                musicDNAExportStatus = .ready
-            } catch {
-                musicDNAExportDocument = nil
-                musicDNAExportStatus = .failed(musicDNATransferErrorText(error))
-            }
-        }
-    }
-
-    private func presentAskDJHistoryFileExporter() {
-        guard let document = askDJHistoryExportDocument else {
-            return
-        }
-        presentSettingsFileExporter(
-            sheet: .askDJHistory,
-            document: document,
-            filename: askDJHistoryExportFilename
-        )
-    }
-
-    private func presentMusicDNAFileExporter() {
-        guard let document = musicDNAExportDocument else {
-            return
-        }
-        presentSettingsFileExporter(
-            sheet: .musicDNA,
-            document: document,
-            filename: musicDNAExportFilename
-        )
-    }
-
-    private func presentSettingsFileExporter(
-        sheet: SettingsExportSheet,
-        document: MusicDNAJSONDocument,
-        filename: String
-    ) {
-        settingsFileExporterSheet = sheet
-        settingsFileExporterDocument = document
-        settingsFileExporterFilename = filename
-        activeExportSheet = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            isShowingSettingsFileExporter = true
-        }
-    }
-
-    private func handleSettingsFileExportResult(_ result: Result<URL, Error>) {
-        let sheet = settingsFileExporterSheet
-        settingsFileExporterSheet = nil
-        switch (sheet, result) {
-        case (.askDJHistory, .success):
-            askDJHistoryExportStatus = .saved
-        case (.askDJHistory, let .failure(error)):
-            askDJHistoryExportStatus = .failed(error.localizedDescription)
-        case (.musicDNA, .success):
-            musicDNAExportStatus = .saved
-        case (.musicDNA, let .failure(error)):
-            musicDNAExportStatus = .failed(error.localizedDescription)
-        case (nil, .success):
-            break
-        case (nil, let .failure(error)):
-            musicDNAExportStatus = .failed(error.localizedDescription)
-        }
-    }
-
-    private func presentMusicDNAFileImporter() {
-        guard canUseMusicDNAImport else {
-            musicDNAImportStatus = .failed(localizedKey(model.language, "appModel.no.connection.to.home.assistant"))
-            return
-        }
-        musicDNAImportRequest = nil
-        let selection = MusicDNAImportSelection(scope: musicDNAImportScope)
-        musicDNAImportSelection = selection
-        #if os(macOS)
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.prompt = localizedKey(model.language, "ui.import")
-        panel.begin { response in
-            guard musicDNAImportSelection?.id == selection.id else { return }
-            guard response == .OK, let url = panel.url else {
-                musicDNAImportSelection = nil
-                return
-            }
-            handleMusicDNAImportSelection(.success([url]))
-        }
-        #else
-        isShowingMusicDNAFileImporter = true
-        #endif
-    }
-
-    private func handleMusicDNAImportSelection(_ result: Result<[URL], Error>) {
-        guard let selection = musicDNAImportSelection else { return }
-        let scope = selection.scope
-        musicDNAImportSelection = nil
-        guard scope == musicDNAImportScope, canUseMusicDNAImport else {
-            musicDNAImportStatus = .failed(localizedKey(model.language, "appModel.no.connection.to.home.assistant"))
-            return
-        }
-        do {
-            guard let url = try result.get().first else { return }
-            musicDNAImportRequest = .init(url: url, scope: scope)
-        } catch {
-            musicDNAImportPreview = nil
-            musicDNAImportStatus = .failed(musicDNATransferErrorText(error))
-        }
-    }
-
-    private func prepareMusicDNAImport(_ request: MusicDNAImportRequest) async {
-        guard !Task.isCancelled, request.id == musicDNAImportRequest?.id else { return }
-        guard request.scope == musicDNAImportScope, canUseMusicDNAImport else {
-            musicDNAImportRequest = nil
-            return
-        }
-        let result: Result<DJConnectMusicDNAImportPreview, Error>
-        do {
-            result = .success(try await DJConnectMusicDNAImportPreviewWorker.shared.read(request.url))
-        } catch {
-            result = .failure(error)
-        }
-        guard !Task.isCancelled, request.id == musicDNAImportRequest?.id else { return }
-        musicDNAImportRequest = nil
-        guard request.scope == musicDNAImportScope, canUseMusicDNAImport else { return }
-        switch result {
-        case .success(let preview):
-            musicDNAImportPreview = preview
-            musicDNAImportStatus = .ready
-        case .failure(let error):
-            musicDNAImportPreview = nil
-            musicDNAImportStatus = .failed(musicDNATransferErrorText(error))
-        }
-    }
-
-    private func uploadMusicDNAImport(_ preview: DJConnectMusicDNAImportPreview) {
-        guard canUseMusicDNAImport else {
-            musicDNAImportStatus = .failed(localizedKey(model.language, "appModel.no.connection.to.home.assistant"))
-            return
-        }
-        musicDNAImportStatus = .uploading
-        Task {
-            do {
-                try await model.uploadMusicDNAImport(preview)
-                musicDNAImportStatus = .uploaded
-            } catch {
-                musicDNAImportStatus = .failed(musicDNATransferErrorText(error))
-            }
-        }
-    }
-
-    private func musicDNATransferErrorText(_ error: Error) -> String {
-        if let transferError = error as? DJConnectMusicDNATransferError {
-            switch transferError {
-            case .noProfileAvailable:
-                return localizedKey(model.language, "ui.no.music.dna.profile.yet")
-            case .invalidDocument:
-                return localizedKey(model.language, "ui.music.dna.import.invalid.file")
-            case .homeAssistantUnavailable:
-                return localizedKey(model.language, "appModel.no.connection.to.home.assistant")
-            }
-        }
-        if let djError = error as? DJConnectError {
-            switch djError {
-            case let .authStale(_, message),
-                 let .backendUnavailable(message),
-                 let .routeMissing(message),
-                 let .notConfigured(message),
-                 let .server(_, message),
-                 let .pairingFailed(message),
-                 let .trackInsightUnavailable(_, message),
-                 let .profile(_, _, message):
-                let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return trimmed.isEmpty ? localizedKey(model.language, "ui.music.dna.import.rejected") : trimmed
-            case let .network(message, _), let .invalidConfiguration(message):
-                return message
-            case .missingToken:
-                return localizedKey(model.language, "appModel.missing.djconnect.bearer.token.reset.pairing.to.set.up")
-            case .invalidResponse, .decodingFailed, .versionMismatch, .clientTypeMismatch, .payloadTooLarge:
-                return localizedKey(model.language, "ui.music.dna.import.rejected")
-            }
-        }
-        return error.localizedDescription
-    }
-
-    private func askDJHistoryExportErrorText(_ error: Error) -> String {
-        if let transferError = error as? DJConnectMusicDNATransferError {
-            switch transferError {
-            case .homeAssistantUnavailable:
-                return localizedKey(model.language, "appModel.no.connection.to.home.assistant")
-            case .noProfileAvailable, .invalidDocument:
-                return localizedKey(model.language, "ui.ask.dj.history.export.failed")
-            }
-        }
-        if let djError = error as? DJConnectError {
-            switch djError {
-            case let .authStale(_, message),
-                 let .notConfigured(message),
-                 let .server(_, message),
-                 let .pairingFailed(message),
-                 let .profile(_, _, message):
-                let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return trimmed.isEmpty ? localizedKey(model.language, "ui.ask.dj.history.export.failed") : trimmed
-            case let .network(message, _), let .invalidConfiguration(message):
-                return message
-            case .missingToken:
-                return localizedKey(model.language, "appModel.missing.djconnect.bearer.token.reset.pairing.to.set.up")
-            case .routeMissing, .backendUnavailable, .invalidResponse, .decodingFailed, .versionMismatch, .clientTypeMismatch, .trackInsightUnavailable, .payloadTooLarge:
-                return Self.localizedAskDJHistoryExportFallback(language: model.language)
-            }
-        }
-        return error.localizedDescription
     }
 
     private func pushSettingsToggle(title: String, isOn: Binding<Bool>) -> some View {
@@ -18595,10 +17827,6 @@ struct SettingsView: View {
         ))
         .accessibilityIdentifier("settings-surface-push-\(role.rawValue)")
         .djCompactSettingsListRow()
-    }
-
-    private static func localizedAskDJHistoryExportFallback(language: String) -> String {
-        localizedKey(language, "ui.ask.dj.history.export.failed")
     }
 
     var body: some View {
@@ -18669,20 +17897,21 @@ struct SettingsView: View {
                 .djSettingsListRowBackground()
 
                 SettingsGlassSection(title: localizedKey(model.language, "ui.dj_settings.profile")) {
-                    LabeledContent(localizedKey(model.language, "ui.chat.history")) {
-                        Button {
-                            prepareAskDJHistoryExport()
-                        } label: {
-                            Text(localizedKey(model.language, "ui.export"))
-                                .foregroundStyle(.white)
-                                .foregroundColor(.white)
+                    LabeledContent(localizedKey(model.language, "ui.profile.archive")) {
+                        Button(action: exportProfile) {
+                            if exportingProfile {
+                                ProgressView()
+                            } else {
+                                Text(localizedKey(model.language, "ui.export"))
+                            }
                         }
-                        .foregroundStyle(.white)
-                        .foregroundColor(.white)
-                        .tint(.white)
-                        .disabled(!canUseAskDJHistoryExport)
+                        .disabled(exportingProfile || model.isDemoMode || !model.isConnected || model.pairingStatus != .paired)
                     }
                     .djCompactSettingsListRow()
+                    if profileExportFailed {
+                        Text(localizedKey(model.language, "ui.profile.archive.failed"))
+                            .font(.footnote)
+                    }
                 }
                 .djSettingsListRowBackground()
 
@@ -18737,35 +17966,6 @@ struct SettingsView: View {
                         .djMusicDNASettingsListRow()
                     }
 
-                    LabeledContent(localizedKey(model.language, "ui.listening.profile")) {
-                        Button {
-                            prepareMusicDNAExport()
-                        } label: {
-                            Text(localizedKey(model.language, "ui.export"))
-                                .foregroundStyle(.white)
-                                .foregroundColor(.white)
-                        }
-                        .foregroundStyle(.white)
-                        .foregroundColor(.white)
-                        .tint(.white)
-                        .disabled(!canUseMusicDNAExport)
-                    }
-                    .djMusicDNASettingsListRow()
-
-                    LabeledContent(localizedKey(model.language, "ui.listening.profile")) {
-                        Button {
-                            presentMusicDNAFileImporter()
-                        } label: {
-                            Text(localizedKey(model.language, "ui.import"))
-                                .foregroundStyle(.white)
-                                .foregroundColor(.white)
-                        }
-                        .foregroundStyle(.white)
-                        .foregroundColor(.white)
-                        .tint(.white)
-                        .disabled(!canUseMusicDNAImport)
-                    }
-                    .djMusicDNASettingsListRow()
                 }
                 .djSettingsListRowBackground()
 
@@ -18905,61 +18105,16 @@ struct SettingsView: View {
                     Text(localizedKey(model.language, "ui.this.clears.learned.music.dna.on.your.home.assistant.backend"))
                 }
             }
-            .djConnectPopup(item: $activeExportSheet) { sheet in
-                Group {
-                    switch sheet {
-                    case .askDJHistory:
-                        AskDJHistoryExportSheet(
-                            language: model.language,
-                            filename: askDJHistoryExportFilename,
-                            status: askDJHistoryExportStatus,
-                            saveAction: { presentAskDJHistoryFileExporter() },
-                            closeAction: { activeExportSheet = nil }
-                        )
-                    case .musicDNA:
-                        MusicDNAExportSheet(
-                            language: model.language,
-                            filename: musicDNAExportFilename,
-                            status: musicDNAExportStatus,
-                            saveAction: { presentMusicDNAFileExporter() },
-                            closeAction: { activeExportSheet = nil }
-                        )
-                    }
-                }
-                .presentationBackground {
-                    DJConnectMainScreenBackground()
-                }
-            }
-            .djConnectPopup(item: $musicDNAImportPreview) { preview in
-                MusicDNAImportSheet(
-                    model: model,
-                    preview: preview,
-                    canUpload: canUseMusicDNAImport,
-                    status: musicDNAImportStatus,
-                    uploadAction: { uploadMusicDNAImport(preview) },
-                    closeAction: {
-                        musicDNAImportPreview = nil
-                        musicDNAImportStatus = .ready
-                    }
-                )
-                .presentationBackground {
-                    DJConnectMainScreenBackground()
-                }
-            }
             .fileExporter(
-                isPresented: $isShowingSettingsFileExporter,
-                document: settingsFileExporterDocument,
-                contentType: .json,
-                defaultFilename: settingsFileExporterFilename
+                isPresented: $showingProfileExporter,
+                document: profileArchive,
+                contentType: .zip,
+                defaultFilename: "DJConnect-profile.zip"
             ) { result in
-                handleSettingsFileExportResult(result)
-            }
-            .fileImporter(
-                isPresented: $isShowingMusicDNAFileImporter,
-                allowedContentTypes: [.json],
-                allowsMultipleSelection: false
-            ) { result in
-                handleMusicDNAImportSelection(result)
+                profileArchive = nil
+                if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError {
+                    profileExportFailed = true
+                }
             }
             .task(id: musicDNAStatusScope) {
                 guard musicDNAStatusScope.canRefresh else { return }
@@ -18968,19 +18123,9 @@ struct SettingsView: View {
                 #endif
                 await model.refreshMusicDNAProfile()
             }
-            .task(id: musicDNAImportRequest?.id, priority: .userInitiated) {
-                if let request = musicDNAImportRequest {
-                    await prepareMusicDNAImport(request)
-                }
-            }
-            .onChange(of: musicDNAImportScope) { _, _ in
-                musicDNAImportSelection = nil
-                musicDNAImportRequest = nil
-                musicDNAImportPreview = nil
-            }
-            .onDisappear {
-                musicDNAImportSelection = nil
-                musicDNAImportRequest = nil
+            .onChange(of: model.sessionHistory.responseEpoch) { _, _ in
+                showingProfileExporter = false
+                profileArchive = nil
             }
             .task {
                 model.refreshPermissionStatuses()

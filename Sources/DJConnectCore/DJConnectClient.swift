@@ -1475,9 +1475,27 @@ public final class DJConnectClient: Sendable {
         return try await decodedResponse(for: request)
     }
 
-    public func exportAskDJHistoryData() async throws -> Data {
-        let request = try exportAskDJHistoryRequest()
-        return try await dataResponse(for: request)
+    func profileArchiveRequest(profileID: String?) throws -> URLRequest {
+        var payload: [String: Any] = [
+            "device_id": identity.deviceID, "client_type": identity.clientType.rawValue,
+            "archive_version": 1
+        ]
+        payload["profile_id"] = profileID
+        var request = makeAuthenticatedRequest(url: endpoint(path: Self.apiV1Path("profile/export")), token: try loadedToken())
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        request.setValue("application/zip", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    public func exportProfileArchive(profileID: String?) async throws -> Data {
+        let request = try profileArchiveRequest(profileID: profileID)
+        let (data, status) = try await dataAndStatusCodeResponse(for: request, rejectsRedirects: true)
+        guard status == 200, data.count <= 32 * 1024 * 1024, data.starts(with: [0x50, 0x4b, 0x03, 0x04]) else {
+            throw DJConnectError.invalidResponse
+        }
+        return data
     }
 
     public func musicDNAProfile(mood: Int? = nil, musicDNAKey: String? = nil, language: String? = nil, profileContext: DJConnectProfileContext? = nil) async throws -> DJConnectMusicDNAProfileResponse {
@@ -1502,21 +1520,6 @@ public final class DJConnectClient: Sendable {
         }
         let request = try clearMusicDNARequest(mood: mood, musicDNAKey: musicDNAKey, language: language, profileContext: profileContext)
         return try await decodedResponse(for: request)
-    }
-
-    public func importMusicDNA(_ profile: DJConnectMusicDNAProfileResponse, mood: Int? = nil, musicDNAKey: String? = nil, language: String? = nil) async throws -> DJConnectMusicDNAProfileResponse {
-        let request = try importMusicDNARequest(profile, mood: mood, musicDNAKey: musicDNAKey, language: language)
-        return try await decodedResponse(for: request)
-    }
-
-    public func exportMusicDNA(musicDNAKey: String? = nil, language: String? = nil) async throws -> DJConnectMusicDNAExportResponse {
-        let request = try exportMusicDNARequest(musicDNAKey: musicDNAKey, language: language)
-        return try await decodedResponse(for: request)
-    }
-
-    public func exportMusicDNAData(musicDNAKey: String? = nil, language: String? = nil) async throws -> Data {
-        let request = try exportMusicDNARequest(musicDNAKey: musicDNAKey, language: language)
-        return try await dataResponse(for: request)
     }
 
     public func musicDiscoveryFeed(musicDNAKey: String? = nil, language: String? = nil, profileContext: DJConnectProfileContext? = nil) async throws -> DJConnectMusicDiscoveryResponse {
@@ -3018,13 +3021,6 @@ public final class DJConnectClient: Sendable {
         )
     }
 
-    public func exportAskDJHistoryRequest() throws -> URLRequest {
-        try jsonRequest(
-            path: Self.apiV1Path("ask_dj/history/export"),
-            payload: DJConnectAskDJHistoryExportRequest(identity: identity)
-        )
-    }
-
     public func musicDNAProfileRequest(mood: Int? = nil, musicDNAKey: String? = nil, language: String? = nil, profileContext: DJConnectProfileContext? = nil) throws -> URLRequest {
         try musicDNARequest(
             path: Self.apiV1Path("music_dna/profile"),
@@ -3050,26 +3046,6 @@ public final class DJConnectClient: Sendable {
             path: Self.apiV1Path("music_dna/clear"),
             payload: DJConnectMusicDNAIdentityRequest(identity: identity, mood: mood, musicDNAKey: musicDNAKey, language: language, profileContext: profileContext),
             mood: mood,
-            musicDNAKey: musicDNAKey,
-            language: language
-        )
-    }
-
-    public func importMusicDNARequest(_ profile: DJConnectMusicDNAProfileResponse, mood: Int? = nil, musicDNAKey: String? = nil, language: String? = nil) throws -> URLRequest {
-        try musicDNARequest(
-            path: Self.apiV1Path("music_dna/import"),
-            payload: DJConnectMusicDNAImportRequest(identity: identity, profile: profile, mood: mood, musicDNAKey: musicDNAKey, language: language),
-            mood: mood,
-            musicDNAKey: musicDNAKey,
-            language: language
-        )
-    }
-
-    public func exportMusicDNARequest(musicDNAKey: String? = nil, language: String? = nil) throws -> URLRequest {
-        try musicDNARequest(
-            path: Self.apiV1Path("music_dna/export"),
-            payload: DJConnectMusicDNAExportRequest(identity: identity, musicDNAKey: musicDNAKey, language: language),
-            mood: nil,
             musicDNAKey: musicDNAKey,
             language: language
         )

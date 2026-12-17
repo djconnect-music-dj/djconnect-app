@@ -262,8 +262,6 @@ struct DJConnectClientContractFixtureTests {
             .musicDNAProfile,
             .musicDNASettings,
             .musicDNAClear,
-            .musicDNAImport,
-            .musicDNAExport,
             .musicDiscoveryFeed,
             .musicDiscoveryRefresh,
             .musicDiscoveryPlay,

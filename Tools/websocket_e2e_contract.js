@@ -20,8 +20,6 @@ const routes = [
   "djconnect/music_dna/profile",
   "djconnect/music_dna/settings",
   "djconnect/music_dna/clear",
-  "djconnect/music_dna/import",
-  "djconnect/music_dna/export",
   "djconnect/music_discovery/feed",
   "djconnect/music_discovery/refresh",
   "djconnect/music_discovery/play",
@@ -152,18 +150,6 @@ function musicDNAProfileResponse(extra = {}) {
   };
 }
 
-function musicDNAExportResponse() {
-  return {
-    success: true,
-    format: "djconnect.music_dna.export",
-    schema_version: 1,
-    exported_at: "2026-07-09T00:00:00.000Z",
-    exported_by_client_type: CLIENT_TYPE,
-    app_version: "ci",
-    profile: musicDNAProfileResponse(),
-  };
-}
-
 async function handleHTTPContractRoute(request, response, observed) {
   const path = new URL(request.url, "http://127.0.0.1").pathname;
   if (request.method === "POST" && path === "/api/djconnect/v1/pair") {
@@ -286,17 +272,12 @@ async function handleHTTPContractRoute(request, response, observed) {
     return true;
   }
 
-  if (request.method === "POST" && path === "/api/djconnect/v1/ask_dj/history/export") {
+  if (request.method === "POST" && path === "/api/djconnect/v1/profile/export") {
     const body = JSON.parse((await readRequestBody(request)).toString("utf8"));
     assertHTTPIdentity(body, path);
-    jsonResponse(response, 200, {
-      ...askDJHistoryResponse(),
-      format: "djconnect.ask_dj.history.export",
-      schema_version: 1,
-      exported_at: "2026-07-09T00:00:00.000Z",
-      exported_by_client_type: CLIENT_TYPE,
-      app_version: "ci",
-    });
+    assert(body.archive_version === 1, "Unsupported archive version");
+    response.writeHead(200, {"Content-Type": "application/zip"});
+    response.end(Buffer.from([0x50, 0x4b, 3, 4]));
     return true;
   }
 
@@ -343,21 +324,6 @@ async function handleHTTPContractRoute(request, response, observed) {
     const body = JSON.parse((await readRequestBody(request)).toString("utf8"));
     assertHTTPIdentity(body, path);
     jsonResponse(response, 200, musicDNAProfileResponse({ generation: 9, profile: {} }));
-    return true;
-  }
-
-  if (request.method === "POST" && path === "/api/djconnect/v1/music_dna/import") {
-    const body = JSON.parse((await readRequestBody(request)).toString("utf8"));
-    assertHTTPIdentity(body, path);
-    assert(body.profile?.format === "djconnect.music_dna.export", "Music DNA import request missing export envelope");
-    jsonResponse(response, 200, musicDNAProfileResponse({ generation: 10, profile: { summary: "Imported Music DNA" } }));
-    return true;
-  }
-
-  if (request.method === "POST" && path === "/api/djconnect/v1/music_dna/export") {
-    const body = JSON.parse((await readRequestBody(request)).toString("utf8"));
-    assertHTTPIdentity(body, path);
-    jsonResponse(response, 200, musicDNAExportResponse());
     return true;
   }
 
@@ -611,25 +577,6 @@ function resultForMessage(message) {
         generation: 9,
         profile: {},
       },
-    };
-  }
-
-  if (type === "djconnect/music_dna/import") {
-    assert(message.payload?.profile?.format === "djconnect.music_dna.export" || message.profile?.format === "djconnect.music_dna.export", "Music DNA import did not carry export envelope");
-    return {
-      id: message.id,
-      type: "result",
-      success: true,
-      result: musicDNAProfileResponse({ generation: 10, profile: { summary: "Imported Music DNA" } }),
-    };
-  }
-
-  if (type === "djconnect/music_dna/export") {
-    return {
-      id: message.id,
-      type: "result",
-      success: true,
-      result: musicDNAExportResponse(),
     };
   }
 
@@ -983,9 +930,6 @@ async function run() {
     assert((await call(client, baseMessage("djconnect/music_dna/profile", { music_dna_key: "contract-key", language: "nl" }))).enabled === true, "Music DNA profile failed");
     assert((await call(client, baseMessage("djconnect/music_dna/settings", { enabled: true, music_dna_key: "contract-key" }))).enabled === true, "Music DNA settings failed");
     assert((await call(client, baseMessage("djconnect/music_dna/clear", { music_dna_key: "contract-key" }))).success === true, "Music DNA clear failed");
-    const exportEnvelope = await call(client, baseMessage("djconnect/music_dna/export", { music_dna_key: "contract-key" }));
-    assert(exportEnvelope.format === "djconnect.music_dna.export", "Music DNA export failed");
-    assert((await call(client, baseMessage("djconnect/music_dna/import", { music_dna_key: "contract-key", profile: exportEnvelope }))).generation === 10, "Music DNA import failed");
     assert((await call(client, baseMessage("djconnect/music_discovery/feed", { music_dna_key: "contract-key" }))).sections.length === 1, "Music Discovery feed failed");
     assert((await call(client, baseMessage("djconnect/music_discovery/refresh", { music_dna_key: "contract-key" }))).revision === 3, "Music Discovery refresh failed");
     assert((await call(client, baseMessage("djconnect/music_discovery/play", { discovery_item_id: "disco-1", section_id: "new_for_you" }))).success === true, "Music Discovery play failed");

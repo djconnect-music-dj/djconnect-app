@@ -2018,3 +2018,6 @@
 
 
 "ui.surface.push.activity_status_updated" = "Estado actualizado";
+
+"ui.profile.archive" = "Perfil completo (ZIP)";
+"ui.profile.archive.failed" = "Error al exportar. Comprueba la conexión y la versión de DJConnect en Home Assistant.";
