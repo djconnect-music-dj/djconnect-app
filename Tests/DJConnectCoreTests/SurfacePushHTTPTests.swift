@@ -655,7 +655,21 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             if post { response["operation_id"] = operation.uuidString.lowercased() }
             return (200, try JSONSerialization.data(withJSONObject: response))
         }
+        if scenario == "widgetReadRecovery" {
+            if count > 1 { return (503, Data()) }
+            let bytes = try #require(request.httpBody)
+            let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            let operation = try #require(body["operation_id"] as? String)
+            let platform = try #require(body["platform"] as? String)
+            let receipt: [String: Any] = ["registration_id": "surface-A", "generation": "generation-A",
+                "revision": 1, "state": "registered", "expires_at_ms": 2_000_000_000_000,
+                "token_role": "widget", "platform": platform, "last_error": NSNull(), "cache_policy": "private,no-store"]
+            return (200, try JSONSerialization.data(withJSONObject: ["contract_version": 1, "success": true,
+                "operation_id": operation, "registration": receipt]))
+        }
         if scenario.hasPrefix("widgetReleaseOffer") {
+            if scenario == "widgetReleaseOfferRecovering", count == 1 { return (503, Data()) }
+            if scenario == "widgetReleaseOfferForbidden" { return (403, Data()) }
             if scenario == "widgetReleaseOfferLegacy" {
                 return (200, Data(#"{"contract_version":1,"ready":true}"#.utf8))
             }
@@ -967,6 +981,73 @@ extension SurfacePushHTTPTests {
         negotiatingProjectRelease: true, isCurrent: { true })
     #expect(projectSupported == expected)
     #expect(fixture.requests.first?.value(forHTTPHeaderField: "X-DJConnect-Widget-Release-Contract") == "1")
+}
+
+@Test(.isolatedClientResources, arguments: [DJConnectClientType.ios, .macos])
+@MainActor func widgetReadRecoveryUsesTheAcknowledgedRegistration(_ clientType: DJConnectClientType) async throws {
+    let fixture = OrdinaryWidgetConsentFixture("widgetReadRecovery")
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let client = fixture.client(clientType: clientType)
+    let bundle = clientType == .macos ? "dev.djconnect.mac" : "dev.djconnect.ios"
+    let owner = DJConnectSurfacePushTaskOwner(role: .widget)
+    owner.bind(DJConnectSurfacePushTaskOwner.Scope(installation: "fixture-install",
+        binding: "fixture-binding", sessionID: "fixture-session", origin: client.baseURL,
+        deviceID: client.identity.deviceID, clientType: clientType.rawValue, consentGeneration: UUID()))
+    owner.observe(DJConnectSurfacePushTaskOwner.Candidate(role: .widget,
+        token: Data(repeating: 1, count: 32), platform: clientType.rawValue, osVersion: "27.0", environment: "production",
+        target: ["instance_id": "widget-A", "app_bundle_id": bundle,
+                 "extension_bundle_id": bundle + ".track-insight-widget",
+                 "widget_kind": "DJConnectSessionWidget"]))
+
+    for _ in 0..<2 {
+        owner.registerOnline(using: client, observationGeneration: owner.observationGeneration,
+            lockedDisplay: false, authorityIsCurrent: { true })
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while owner.hasOwnedTask, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(!owner.hasOwnedTask)
+        #expect(owner.phase == .registeredWithoutReadCustody)
+    }
+
+    #expect(fixture.requests.compactMap { $0.url?.lastPathComponent } ==
+        ["register-online", "authorize-online-read", "authorize-online-read"])
+    for request in fixture.requests.dropFirst() {
+        let bytes = try #require(request.httpBody)
+        let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        #expect(body["registration_id"] as? String == "surface-A")
+    }
+}
+
+@Test(.isolatedClientResources)
+@MainActor func widgetBootstrapRetriesOnlyTheProofFreeAvailabilityCheck() async throws {
+    let fixture = OrdinaryWidgetConsentFixture("widgetReleaseOfferRecovering")
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let ready = try await fixture.client().prepareWidgetFirstKey(
+        installationProof: { throw DJConnectError.invalidResponse }, negotiatingProjectRelease: true,
+        isCurrent: { true })
+    #expect(ready)
+    #expect(fixture.requests.count == 2)
+    for request in fixture.requests {
+        #expect(request.url?.path == "/api/djconnect/v1/push/native/pair-witness/bootstrap")
+        let bytes = try #require(request.httpBody)
+        let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        #expect(body["bootstrap_proof"] == nil)
+    }
+}
+
+@Test(.isolatedClientResources)
+@MainActor func widgetBootstrapDoesNotRetryForbiddenRequests() async {
+    let fixture = OrdinaryWidgetConsentFixture("widgetReleaseOfferForbidden")
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    await #expect(throws: DJConnectError.profile(code: .profileAccessDenied, statusCode: 403, message: nil)) {
+        try await fixture.client().prepareWidgetFirstKey(
+            installationProof: { throw DJConnectError.invalidResponse }, isCurrent: { true })
+    }
+    #expect(fixture.requests.count == 1)
 }
 
 @Test(.isolatedClientResources)
