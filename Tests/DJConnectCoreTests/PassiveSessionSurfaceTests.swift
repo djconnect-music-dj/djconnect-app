@@ -1307,3 +1307,25 @@ private func passiveProgressV3Response(at now: Date? = nil) throws -> DJConnectP
     let poll = queue.finish(current: operation)
     #expect(!poll)
 }
+
+@Test(.isolatedClientResources) @MainActor func passiveWidgetKeepsAuthorizedCacheDuringLocalBudgetPressure() async throws {
+    let response = try passiveCurrentWidgetV4()
+    let model = PassiveSessionSurfaceModel()
+    var events: [String] = []
+    var authorizations = 0
+    model.onDiagnostic = { events.append($0) }
+    model.bind(owner: "A", sessionID: response.passive_session.session_id, foreground: true)
+    let services = PassiveSessionSurfaceModel.Services(
+        available: { true }, authorize: { _, _, _ in nil },
+        read: { _, _, _ in response }, image: { _, _ in Data() }, negotiate: { (1, 4) },
+        authorizeVersioned: { _, _, _, _ in authorizations += 1; return response },
+        readVersioned: { _, _, _, _ in throw URLError(.resourceUnavailable) })
+    await model.reconcileAutomatic(surfaces: [.widget], services: services)
+    let authorizedCache = try #require(model.caches[.widget])
+
+    await model.refreshAndWait(services)
+
+    #expect(model.enabled(.widget) && model.caches[.widget] == authorizedCache)
+    #expect(authorizations == 1)
+    #expect(events.contains("read_failed surface=widget withdraws=false reason=network_\(URLError.Code.resourceUnavailable.rawValue)"))
+}

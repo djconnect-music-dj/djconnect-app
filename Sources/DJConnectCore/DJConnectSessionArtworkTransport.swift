@@ -19,7 +19,9 @@ private final class SessionArtworkRedirectGuard: NSObject, URLSessionTaskDelegat
 actor SessionArtworkBudget {
     private var active = 0
     func acquire() throws {
-        guard active < 2 else { throw DJConnectError.invalidResponse }
+        // A full local budget rejects work before any request is sent.
+        // Keep this distinct from an invalid server response or revoked grant.
+        guard active < 2 else { throw URLError(.resourceUnavailable) }
         active += 1
     }
     func release() { active -= 1 }
