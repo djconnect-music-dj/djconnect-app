@@ -758,6 +758,7 @@ private struct MusicCanvasFramedPreview: View {
     let title: String
     let icon: Icon
     var keepsCardMounted = false
+    var showsLaunchBanner = false
     var back: (label: String, action: () -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
@@ -785,6 +786,15 @@ private struct MusicCanvasFramedPreview: View {
                 .padding(12)
             }
         }
+    }
+
+    private var dialogContent: some View {
+        VStack(spacing: djConnectCardSpacing) {
+            if showsLaunchBanner {
+                DJConnectLaunchBanner()
+            }
+            card
+        }
         .padding(28)
     }
 
@@ -793,13 +803,13 @@ private struct MusicCanvasFramedPreview: View {
             DJConnectCanvasBackground()
             if keepsCardMounted {
                 // Replacing the card when a preview changes its height also replaces an open menu.
-                ScrollView { card }
+                ScrollView { dialogContent }
                     .defaultScrollAnchor(.center, for: .alignment)
                     .scrollBounceBehavior(.basedOnSize)
             } else {
                 ViewThatFits(in: .vertical) {
-                    card.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { card }.scrollBounceBehavior(.basedOnSize)
+                    dialogContent.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { dialogContent }.scrollBounceBehavior(.basedOnSize)
                 }
             }
         }

@@ -118,6 +118,7 @@ import WidgetKit
     private var attemptedCandidate: Candidate?
     private var registered: Registered?
     private var onlineTarget: [String: String]?
+    private var pendingOnlineRead: (request: DJConnectSurfacePushRequest, receipt: DJConnectSurfacePushReceipt)?
     private var pins: [String: Pin] = [:] // Retained minima, including withdrawn/ABA contexts.
 
     public init(role: Role) { self.role = role; provider = nil }
@@ -136,6 +137,7 @@ import WidgetKit
         if role == .widget, scope?.clientType == "watchos" { DJConnectWatchWidgetRetainedRead.withdraw() }
         epoch = UUID(); registered = nil; coordinate = nil
         onlineTarget = nil
+        pendingOnlineRead = nil
         watchReadFloor = nil
         admissionInUse?.withdraw(); admissionInUse = nil
         expiryTask?.cancel(); expiryTask = nil
@@ -146,6 +148,7 @@ import WidgetKit
     }
     public func observe(_ next: Candidate?) {
         guard next != candidate else { return }
+        pendingOnlineRead = nil
         if role == .widget, scope?.clientType == "watchos", registered != nil {
             DJConnectWatchWidgetRetainedRead.withdraw()
         }
@@ -200,20 +203,30 @@ import WidgetKit
                                authorityIsCurrent: @escaping @MainActor @Sendable () -> Bool) {
         guard role == .widget, !Task.isCancelled, authorityIsCurrent(), observationGeneration == epoch,
               task == nil, phase != .uncertain, let scope, let candidate, candidate.role == .widget,
-              candidate != attemptedCandidate, scope.consentGeneration != nil,
+              scope.consentGeneration != nil,
               client.baseURL == scope.origin, client.identity.deviceID == scope.deviceID,
               client.identity.clientType.rawValue == scope.clientType,
-              registered == nil, let environment = candidate.environment,
+              registered == nil, let realm = candidate.environment,
+              let environment = DJConnectPushEnvironment(rawValue: realm),
               onlineTarget == nil || onlineTarget == candidate.target else { return }
-        let operation = DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000))
-        guard let request = DJConnectSurfacePushRequest(identity: client.identity, sessionID: scope.sessionID,
-            operationID: operation, platform: candidate.platform, osVersion: candidate.osVersion,
-            target: candidate.target, token: candidate.token, environment: environment,
-            consent: ["background_read": true, "os_snapshot_cache": true, "locked_display": lockedDisplay,
-                      "external_push_content": false, "allow_remote_start": false], expected: coordinate) else { return }
+        let pending = pendingOnlineRead
+        let request: DJConnectSurfacePushRequest
+        if let pending {
+            guard phase == .registeredWithoutReadCustody, candidate == attemptedCandidate else { return }
+            request = pending.request
+        } else {
+            guard candidate != attemptedCandidate else { return }
+            let operation = DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000))
+            guard let registration = DJConnectSurfacePushRequest(identity: client.identity, sessionID: scope.sessionID,
+                operationID: operation, platform: candidate.platform, osVersion: candidate.osVersion,
+                target: candidate.target, token: candidate.token, environment: realm,
+                consent: ["background_read": true, "os_snapshot_cache": true, "locked_display": lockedDisplay,
+                          "external_push_content": false, "allow_remote_start": false], expected: coordinate) else { return }
+            request = registration
+            attemptedCandidate = candidate; phase = .registering
+            uncertainOperationID = operation
+        }
         let captured = epoch
-        attemptedCandidate = candidate; phase = .registering
-        uncertainOperationID = operation
         task = Task { [weak self] in
             guard let self else { return }
             defer { if epoch == captured { task = nil } }
@@ -222,19 +235,25 @@ import WidgetKit
                     self.candidate == candidate && authorityIsCurrent()
             }
             do {
-                let receipt = try await client.registerPreparedWidgetOnline(request, isCurrent: current)
-                guard current() else { throw CancellationError() }
-                coordinate = receipt.coordinate; onlineTarget = candidate.target
-                uncertainOperationID = nil; phase = .registeredWithoutReadCustody
-                guard let environment = DJConnectPushEnvironment(rawValue: environment) else { return }
+                let receipt: DJConnectSurfacePushReceipt
+                if let pending {
+                    receipt = pending.receipt
+                } else {
+                    receipt = try await client.registerPreparedWidgetOnline(request, isCurrent: current)
+                    guard current() else { throw CancellationError() }
+                    coordinate = receipt.coordinate; onlineTarget = candidate.target
+                    uncertainOperationID = nil; phase = .registeredWithoutReadCustody
+                    pendingOnlineRead = (request, receipt)
+                }
                 let reader = try await client.authorizeOnlineWidgetRead(request, receipt: receipt, isCurrent: current)
                 guard current() else { return }
                 try DJConnectWidgetOnlineRead.retain(.init(origin: scope.origin, sessionID: scope.sessionID,
                     environment: environment, authorization: reader))
+                pendingOnlineRead = nil
                 phase = .registered
                 #if canImport(WidgetKit)
-                if !DJConnectLocalization.isQualificationProcess {
-                    WidgetCenter.shared.reloadTimelines(ofKind: DJConnectSessionSurfaceSnapshot.widgetKind)
+                if !DJConnectLocalization.isQualificationProcess, let widgetKind = candidate.target["widget_kind"] {
+                    WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
                 }
                 #endif
             } catch {

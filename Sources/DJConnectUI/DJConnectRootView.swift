@@ -1596,20 +1596,23 @@ public struct DJConnectRootView: View {
         return NavigationStack {
             ZStack {
                 DJConnectCanvasBackground()
-                TimelineView(.explicit(refreshDates)) { context in
-                    ScrollView {
-                        if let entry, entry.isRetained(at: context.date) {
-                            SessionEntryView(entry: entry, language: model.language, artworkModel: model)
-                                .accessibilityIdentifier("notification-moment-card")
-                        } else {
-                            Text(localizedKey(model.language, "ui.session.history.contribution_unavailable"))
+                ScrollView {
+                    VStack(spacing: djConnectCardSpacing) {
+                        AboutBanner()
+                        TimelineView(.explicit(refreshDates)) { context in
+                            if let entry, entry.isRetained(at: context.date) {
+                                SessionEntryView(entry: entry, language: model.language, artworkModel: model)
+                                    .accessibilityIdentifier("notification-moment-card")
+                            } else {
+                                Text(localizedKey(model.language, "ui.session.history.contribution_unavailable"))
+                            }
                         }
+                        Button(localizedKey(model.language, "ui.close")) { closeSessionHistory() }
+                            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary))
+                            .accessibilityIdentifier("notification-moment-close")
                     }
                     .padding(djConnectScreenHorizontalPadding)
                 }
-            }
-            .toolbar {
-                Button(localizedKey(model.language, "ui.close")) { closeSessionHistory() }
             }
         }
         #if os(iOS)
@@ -4495,7 +4498,6 @@ struct TrackInsightView: View {
                                     }.padding(24).frame(maxWidth: .infinity, alignment: .leading).djSessionFrostedSurface()
                                 } else if playbackVisual == nil {
                                     TrackInsightEmptyState(model: model)
-                                        .djConnectStandardHeroWidth()
                                 }
                             }
                             .accessibilityElement(children: .contain)
@@ -9157,9 +9159,9 @@ private struct TrackInsightEmptyState: View {
                     }
                     Text(localizedKey(model.language, "ui.analyze.track"))
                 }
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
+            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary))
             .disabled(model.isLoadingTrackInsight || !model.isPlaying)
             .accessibilityIdentifier("track-insight-analyze")
             if !model.isPlaying {
