@@ -233,8 +233,8 @@ import WidgetKit
                     environment: environment, authorization: reader))
                 phase = .registered
                 #if canImport(WidgetKit)
-                if !DJConnectLocalization.isQualificationProcess {
-                    WidgetCenter.shared.reloadTimelines(ofKind: DJConnectSessionSurfaceSnapshot.widgetKind)
+                if !DJConnectLocalization.isQualificationProcess, let widgetKind = candidate.target["widget_kind"] {
+                    WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
                 }
                 #endif
             } catch {
