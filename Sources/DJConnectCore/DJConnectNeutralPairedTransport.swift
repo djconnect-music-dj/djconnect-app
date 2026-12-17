@@ -1141,10 +1141,20 @@ extension DJConnectClient {
         let transport = Self.ordinaryActivitySession()
         defer { transport.invalidateAndCancel() }
         let expiry = ContinuousClock.now.advanced(by: .seconds(30))
-        let response = try await ordinaryActivityExchange("readiness", body: nil, token: token, transport: transport,
-            query: [.init(name: "session_id", value: session), .init(name: "consent_revision", value: String(consentRevision)),
-                    .init(name: "platform", value: platform), .init(name: "apns_environment", value: environment),
-                    .init(name: "transport_operation_id", value: pairedKey.operation)], current: current)
+        let query = [URLQueryItem(name: "session_id", value: session),
+            URLQueryItem(name: "consent_revision", value: String(consentRevision)),
+            URLQueryItem(name: "platform", value: platform), URLQueryItem(name: "apns_environment", value: environment),
+            URLQueryItem(name: "transport_operation_id", value: pairedKey.operation)]
+        let response: Data
+        do {
+            response = try await ordinaryActivityExchange("readiness", body: nil, token: token, transport: transport,
+                query: query, current: current)
+        } catch DJConnectError.server(statusCode: 503, message: _) {
+            try await Task.sleep(for: .milliseconds(400))
+            guard current(), ContinuousClock.now < expiry else { throw CancellationError() }
+            response = try await ordinaryActivityExchange("readiness", body: nil, token: token, transport: transport,
+                query: query, current: current)
+        }
         guard current(), ContinuousClock.now < expiry else { throw CancellationError() }
         try OrdinaryLiveActivityTargetProof.validateTerminalReadiness(response, installation: installation,
             session: session, consentRevision: consentRevision, platform: platform, environment: environment)
