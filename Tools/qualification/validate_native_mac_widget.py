@@ -83,6 +83,8 @@ def validate(app, require_widget_push=False, *, mobile=False, emit_evidence=Fals
     }
     if not mobile:
         checks["native widget is sandboxed"] = rights.get("com.apple.security.app-sandbox") is True
+        checks["native widget permits outgoing network connections"] = rights.get("com.apple.security.network.client") is True
+        checks["native widget has no inbound network entitlement"] = rights.get("com.apple.security.network.server") is not True
     if check_push:
         key = "aps-environment" if mobile else "com.apple.developer.aps-environment"
         environment = rights.get(key)

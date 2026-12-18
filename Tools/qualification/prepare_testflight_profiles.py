@@ -49,6 +49,7 @@ def matches_profile(profile, bundle, team, identity, now):
         and entitlements.get("com.apple.developer.team-identifier") == team
         and team in profile.get("TeamIdentifier", [])
         and entitlements.get("aps-environment") == "production"
+        and "group.dev.djconnect" in entitlements.get("com.apple.security.application-groups", [])
         and entitlements.get("get-task-allow") is False
         and (bundle != TARGETS["IOS"] or allows_production_app_attest(entitlements))
         and not profile.get("ProvisionedDevices")

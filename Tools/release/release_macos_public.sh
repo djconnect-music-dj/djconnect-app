@@ -149,6 +149,9 @@ mkdir -p "$EXPORT_PATH" "$ARTIFACTS_PATH"
 sed "s/__DEVELOPMENT_TEAM__/${DEVELOPMENT_TEAM}/g" \
   "$EXPORT_OPTIONS_PLIST" > "$RESOLVED_EXPORT_OPTIONS_PLIST"
 
+
+python3 Tools/release/apple_build_capabilities.py source
+
 xcodebuild \
   -project DJConnectApp.xcodeproj \
   -scheme "$SCHEME" \
@@ -179,6 +182,7 @@ if [[ ! -d "$APP_PATH" ]]; then
   exit 1
 fi
 
+python3 Tools/release/apple_build_capabilities.py product "$APP_PATH" --platform macos --signed --public-mac
 ditto -c -k --keepParent "$APP_PATH" "$NOTARY_ZIP_PATH"
 
 xcrun notarytool submit "$NOTARY_ZIP_PATH" \

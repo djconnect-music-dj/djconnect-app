@@ -1035,6 +1035,39 @@ private func passiveCurrentWidgetV4() throws -> DJConnectPassiveSurfaceResponse 
     #expect(try !decode(wrong).isValid)
 }
 
+@Test func watchWidgetReadsDetailedCoreProjectionWithoutRetainingUnusedFields() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/watch-widget-v2-core-wire.json")
+    let bytes = try Data(contentsOf: url)
+    var wire = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+    wire["contribution"] = ["text": "A short original Watch contribution"]
+    let decoder = JSONDecoder()
+    func decode(_ wire: [String: Any]) throws -> DJConnectWatchWidgetProjection {
+        try decoder.decode(DJConnectWatchWidgetProjection.self, from: JSONSerialization.data(withJSONObject: wire))
+    }
+    let projection = try decode(wire)
+    let now = try #require(DJConnectHistoryEntry.date(projection.as_of))
+    #expect(projection.isValid && projection.currentTrack(at: now)?.track == "Morning Light")
+    #expect(projection.currentTrack(at: try #require(DJConnectHistoryEntry.date(projection.expires_at))) == nil)
+    let compact = try JSONEncoder().encode(projection)
+    #expect(try decoder.decode(DJConnectWatchWidgetProjection.self, from: compact) == projection)
+    let stored = try #require(JSONSerialization.jsonObject(with: compact) as? [String: Any])
+    let storedTrack = try #require(stored["now_playing"] as? [String: Any])
+    #expect(stored["contribution"] == nil)
+    #expect(storedTrack["artist"] == nil && storedTrack["album"] == nil && storedTrack["progress"] == nil)
+    var unexpected = wire
+    unexpected["scope"] = "paired_watch_widget_v1"
+    #expect(throws: (any Error).self) { try decode(unexpected) }
+    unexpected = wire
+    unexpected["private_context"] = []
+    #expect(throws: (any Error).self) { try decode(unexpected) }
+    unexpected = wire
+    var track = try #require(wire["now_playing"] as? [String: Any])
+    track["context"] = "Unrecognized track metadata"
+    unexpected["now_playing"] = track
+    #expect(throws: (any Error).self) { try decode(unexpected) }
+}
+
 @MainActor
 @Test(.isolatedClientResources) func watchWidgetTimelineRejectsRevokedAndReplacedReads() throws {
     let fixture = try passiveProgressV3Fixture()
@@ -1306,4 +1339,26 @@ private func passiveProgressV3Response(at now: Date? = nil) throws -> DJConnectP
     queue.deferIfForced(false, operation: operation)
     let poll = queue.finish(current: operation)
     #expect(!poll)
+}
+
+@Test(.isolatedClientResources) @MainActor func passiveWidgetKeepsAuthorizedCacheDuringLocalBudgetPressure() async throws {
+    let response = try passiveCurrentWidgetV4()
+    let model = PassiveSessionSurfaceModel()
+    var events: [String] = []
+    var authorizations = 0
+    model.onDiagnostic = { events.append($0) }
+    model.bind(owner: "A", sessionID: response.passive_session.session_id, foreground: true)
+    let services = PassiveSessionSurfaceModel.Services(
+        available: { true }, authorize: { _, _, _ in nil },
+        read: { _, _, _ in response }, image: { _, _ in Data() }, negotiate: { (1, 4) },
+        authorizeVersioned: { _, _, _, _ in authorizations += 1; return response },
+        readVersioned: { _, _, _, _ in throw URLError(.resourceUnavailable) })
+    await model.reconcileAutomatic(surfaces: [.widget], services: services)
+    let authorizedCache = try #require(model.caches[.widget])
+
+    await model.refreshAndWait(services)
+
+    #expect(model.enabled(.widget) && model.caches[.widget] == authorizedCache)
+    #expect(authorizations == 1)
+    #expect(events.contains("read_failed surface=widget withdraws=false reason=network_\(URLError.Code.resourceUnavailable.rawValue)"))
 }

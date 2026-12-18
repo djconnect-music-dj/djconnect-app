@@ -64,6 +64,8 @@ jobs:
           scratch="${DJCONNECT_PACKAGE_SCRATCH:?}"
           repository="$PWD"
           cd candidate
+          capability_validator="$repository/release-tools/Tools/release/apple_build_capabilities.py"
+          python3 "$capability_validator" source --root "$PWD"
           for target in ios macos; do
             case "$target" in
               ios) scheme=DJConnectIOS; destination='generic/platform=iOS' ;;
@@ -75,6 +77,8 @@ jobs:
             rm -rf -- "$scratch/$target/Build/Intermediates.noindex"
           done
           cd "$repository"
+          python3 "$capability_validator" product "$scratch/ios/Build/Products/Release-iphoneos/DJConnect.app" --platform ios --watch --environment development
+          python3 "$capability_validator" product "$scratch/macos/Build/Products/Release/DJConnect.app" --platform macos
           staging="$HOME/Library/Application Support/DJConnect/InternalRelease"
           mkdir -p "$staging"
           test ! -L "$staging"

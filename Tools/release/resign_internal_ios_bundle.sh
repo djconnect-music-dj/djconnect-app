@@ -132,3 +132,11 @@ find "$app_bundle" \( -name '*.app' -o -name '*.appex' \) -type d -depth -print0
   sign_bundle "$bundle"
 done
 /usr/bin/codesign --verify --deep --strict "$app_bundle"
+capability_args=(--platform ios --signed --environment development)
+if [[ -n "$watch_udid" ]]; then
+  capability_args+=(--watch)
+fi
+if [[ -n "$protected_watch_inputs" ]]; then
+  capability_args+=(--watch-attest)
+fi
+/usr/bin/python3 "$script_dir/apple_build_capabilities.py" product "$app_bundle" "${capability_args[@]}"

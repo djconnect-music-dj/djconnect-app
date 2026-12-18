@@ -62,6 +62,9 @@ jobs:
       - name: Validate Apple localizations
         run: python3 scripts/validate_localizations.py
 
+      - name: Verify the Apple capability declarations
+        run: python3 Tools/release/apple_build_capabilities.py source
+
       - name: Swift tests
         run: swift test --parallel
 
@@ -78,6 +81,7 @@ jobs:
             -derivedDataPath .public-release/DerivedData/mac \
             CODE_SIGNING_ALLOWED=NO \
             clean build
+          python3 Tools/release/apple_build_capabilities.py product ".public-release/DerivedData/mac/Build/Products/Debug/DJConnect.app" --platform macos
           ditto -c -k --keepParent \
             ".public-release/DerivedData/mac/Build/Products/Debug/DJConnect.app" \
             ".public-release/artifacts/DJConnect-macOS-${{ steps.version.outputs.version }}-unsigned.zip"
@@ -93,6 +97,7 @@ jobs:
             -derivedDataPath .public-release/DerivedData/ios \
             CODE_SIGNING_ALLOWED=NO \
             clean build
+          python3 Tools/release/apple_build_capabilities.py product ".public-release/DerivedData/ios/Build/Products/Debug-iphoneos/DJConnect.app" --platform ios --watch --environment development
           ditto -c -k --keepParent \
             ".public-release/DerivedData/ios/Build/Products/Debug-iphoneos/DJConnect.app" \
             ".public-release/artifacts/DJConnect-iOS-${{ steps.version.outputs.version }}-unsigned.zip"

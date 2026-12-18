@@ -17775,7 +17775,7 @@ struct SettingsView: View {
         model.musicDNAProfileResponse?.enabled == true
     }
 
-    private var musicDNAHowItWorksText: String {
+    private var musicDNASubtitle: String {
         if musicDNAEnabled {
             return localizedKey(model.language, "ui.music.dna.is.enabled.home.assistant.can.use.future.listening")
         }
@@ -17897,34 +17897,7 @@ struct SettingsView: View {
                 .djSettingsListRowBackground()
 
                 SettingsGlassSection(title: localizedKey(model.language, "ui.dj_settings.profile")) {
-                    LabeledContent(localizedKey(model.language, "ui.profile.archive")) {
-                        Button(action: exportProfile) {
-                            if exportingProfile {
-                                ProgressView()
-                            } else {
-                                Text(localizedKey(model.language, "ui.export"))
-                            }
-                        }
-                        .disabled(exportingProfile || model.isDemoMode || !model.isConnected || model.pairingStatus != .paired)
-                    }
-                    .djCompactSettingsListRow()
-                    if profileExportFailed {
-                        Text(localizedKey(model.language, "ui.profile.archive.failed"))
-                            .font(.footnote)
-                    }
-                }
-                .djSettingsListRowBackground()
-
-                SettingsGlassSection(title: "Music DNA") {
-                    LabeledContent(localizedKey(model.language, "ui.how.it.works")) {
-                        Text(musicDNAHowItWorksText)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .djMusicDNASettingsListRow()
-
-                    LabeledContent("Music DNA") {
+                    LabeledContent {
                         if musicDNAEnabled {
                             Button(role: .destructive) {
                                 isShowingMusicDNADisableConfirmation = true
@@ -17951,21 +17924,42 @@ struct SettingsView: View {
                                 Task { await model.refreshMusicDNAProfile() }
                             }
                         }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Music DNA")
+                            Text(musicDNASubtitle)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .djMusicDNASettingsListRow()
 
                     if musicDNAEnabled {
-                        LabeledContent(localizedKey(model.language, "ui.listening.profile")) {
-                            Button(role: .destructive) {
-                                isShowingMusicDNAClearConfirmation = true
-                            } label: {
-                                Text(localizedKey(model.language, "ui.clear"))
-                            }
-                            .disabled(model.isUpdatingMusicDNA || (!model.isDemoMode && model.pairingStatus != .paired))
+                        Button(role: .destructive) {
+                            isShowingMusicDNAClearConfirmation = true
+                        } label: {
+                            Text(localizedKey(model.language, "ui.profile.clear.listening"))
                         }
-                        .djMusicDNASettingsListRow()
+                        .disabled(model.isUpdatingMusicDNA || (!model.isDemoMode && model.pairingStatus != .paired))
+                        .djCompactSettingsListRow()
                     }
 
+                    Button(action: exportProfile) {
+                        if exportingProfile {
+                            ProgressView()
+                                .accessibilityLabel(localizedKey(model.language, "ui.profile.export"))
+                        } else {
+                            Text(localizedKey(model.language, "ui.profile.export"))
+                        }
+                    }
+                    .disabled(exportingProfile || model.isDemoMode || !model.isConnected || model.pairingStatus != .paired)
+                    .djCompactSettingsListRow()
+
+                    if profileExportFailed {
+                        Text(localizedKey(model.language, "ui.profile.archive.failed"))
+                            .font(.footnote)
+                    }
                 }
                 .djSettingsListRowBackground()
 

@@ -116,6 +116,9 @@ jobs:
       - name: Validate Apple localizations
         run: python3 scripts/validate_localizations.py
 
+      - name: Verify the Apple capability declarations
+        run: python3 Tools/release/apple_build_capabilities.py source
+
       - name: Swift tests
         run: swift test --parallel
 
@@ -176,6 +179,7 @@ jobs:
             echo "Expected exactly one app in the exported IPA." >&2
             exit 1
           fi
+          python3 Tools/release/apple_build_capabilities.py product "${apps[0]}" --platform ios --signed --watch --environment production
           python3 Tools/qualification/validate_native_mac_widget.py --mobile --require-watch --push-evidence "${apps[0]}" > "$qualification_dir/widget-push.json"
           if ! jq -e --arg ipa_sha256 "$ipa_sha256" '
             select(.apns_environment == "production") | . + {ipa_sha256: $ipa_sha256}

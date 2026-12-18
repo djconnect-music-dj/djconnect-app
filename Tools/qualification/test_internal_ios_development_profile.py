@@ -15,7 +15,12 @@ class InternalIOSDevelopmentProfileTests(unittest.TestCase):
 
     def profile(self, days=5, **overrides):
         return {
-            'Entitlements': {'application-identifier': f'TEAM.{self.bundle}', 'get-task-allow': True},
+            'Entitlements': {
+                'application-identifier': f'TEAM.{self.bundle}',
+                'get-task-allow': True,
+                'aps-environment': 'development',
+                'com.apple.security.application-groups': ['group.dev.djconnect'],
+            },
             'DeveloperCertificates': [b'fixture certificate'],
             'ProvisionedDevices': ['approved-device'],
             'ExpirationDate': (self.now + timedelta(days=days)).replace(tzinfo=None),
@@ -39,7 +44,7 @@ class InternalIOSDevelopmentProfileTests(unittest.TestCase):
 
     def test_conflicting_authorized_entitlements_fail_closed(self):
         different = self.profile(30)
-        different['Entitlements']['aps-environment'] = 'development'
+        different['Entitlements']['keychain-access-groups'] = ['TEAM.another-group']
         with self.assertRaisesRegex(ValueError, 'Conflicting'):
             self.select([('current', self.profile()), ('different', different)])
 
@@ -51,6 +56,7 @@ class InternalIOSDevelopmentProfileTests(unittest.TestCase):
     def test_watch_widget_needs_its_own_development_apns_profile(self):
         self.bundle = 'dev.djconnect.ios.watch.complications'
         unsigned = self.profile(40)
+        del unsigned['Entitlements']['aps-environment']
         production = self.profile(50)
         production['Entitlements']['aps-environment'] = 'production'
         wildcard = self.profile(60)
@@ -63,6 +69,21 @@ class InternalIOSDevelopmentProfileTests(unittest.TestCase):
         qualified = self.profile(20)
         qualified['Entitlements']['aps-environment'] = 'development'
         self.assertEqual(self.select([*candidates, ('qualified', qualified)]), 'qualified')
+
+    def test_rejects_profile_without_group_or_development_push(self):
+        for key in ('aps-environment', 'com.apple.security.application-groups'):
+            candidate = self.profile()
+            del candidate['Entitlements'][key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'required capabilities'):
+                self.select([('missing', candidate)])
+
+    def test_requires_development_attest_for_iphone_host(self):
+        self.bundle = 'dev.djconnect.ios'
+        candidate = self.profile()
+        with self.assertRaisesRegex(ValueError, 'required capabilities'):
+            self.select([('missing', candidate)])
+        candidate['Entitlements']['com.apple.developer.devicecheck.appattest-environment'] = ['development', 'production']
+        self.assertEqual(self.select([('qualified', candidate)]), 'qualified')
 
     def test_multiple_wildcard_profiles_remain_ambiguous(self):
         wildcard = self.profile(30)
