@@ -17936,24 +17936,32 @@ struct SettingsView: View {
                     .djMusicDNASettingsListRow()
 
                     if musicDNAEnabled {
-                        Button(role: .destructive) {
-                            isShowingMusicDNAClearConfirmation = true
+                        LabeledContent {
+                            Button(localizedKey(model.language, "ui.clear"), role: .destructive) {
+                                isShowingMusicDNAClearConfirmation = true
+                            }
+                            .accessibilityLabel(localizedKey(model.language, "ui.profile.clear.listening"))
+                            .disabled(model.isUpdatingMusicDNA || (!model.isDemoMode && model.pairingStatus != .paired))
                         } label: {
-                            Text(localizedKey(model.language, "ui.profile.clear.listening"))
+                            Text(localizedKey(model.language, "ui.listening.profile"))
                         }
-                        .disabled(model.isUpdatingMusicDNA || (!model.isDemoMode && model.pairingStatus != .paired))
                         .djCompactSettingsListRow()
                     }
 
-                    Button(action: exportProfile) {
-                        if exportingProfile {
-                            ProgressView()
-                                .accessibilityLabel(localizedKey(model.language, "ui.profile.export"))
-                        } else {
-                            Text(localizedKey(model.language, "ui.profile.export"))
+                    LabeledContent {
+                        Button(action: exportProfile) {
+                            if exportingProfile {
+                                ProgressView()
+                                    .accessibilityLabel(localizedKey(model.language, "ui.profile.export"))
+                            } else {
+                                Text(localizedKey(model.language, "ui.export"))
+                            }
                         }
+                        .accessibilityLabel(localizedKey(model.language, "ui.profile.export"))
+                        .disabled(exportingProfile || model.isDemoMode || !model.isConnected || model.pairingStatus != .paired)
+                    } label: {
+                        Text(localizedKey(model.language, "ui.profile.archive"))
                     }
-                    .disabled(exportingProfile || model.isDemoMode || !model.isConnected || model.pairingStatus != .paired)
                     .djCompactSettingsListRow()
 
                     if profileExportFailed {
