@@ -148,9 +148,12 @@ jobs:
           # The shared scheme also contains DJConnectMacUITests.  Coverage
           # evidence is deliberately limited to the non-interactive core
           # target: UI automation requires a dedicated GUI test environment.
+          # Keep the canonical coverage run on the scheme scheduling used by
+          # TDE observe. Forced parallel XCTest workers make the timing-based
+          # core fixtures nondeterministic under runner contention.
           set -euo pipefail
           coverage_root="$RUNNER_TEMP/djconnect-coverage-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          xcodebuild test -project DJConnectApp.xcodeproj -scheme DJConnectMac -only-testing:DJConnectCoreTests -destination platform=macOS -parallel-testing-enabled YES -enableCodeCoverage YES -derivedDataPath "$coverage_root/derived" -resultBundlePath "$coverage_root/coverage.xcresult" CODE_SIGNING_ALLOWED=NO
+          xcodebuild test -project DJConnectApp.xcodeproj -scheme DJConnectMac -only-testing:DJConnectCoreTests -destination platform=macOS -enableCodeCoverage YES -derivedDataPath "$coverage_root/derived" -resultBundlePath "$coverage_root/coverage.xcresult" CODE_SIGNING_ALLOWED=NO
           xcrun xccov view --report --json "$coverage_root/coverage.xcresult" > coverage.json
           printf '%s\n' "$GITHUB_SHA" > coverage-main-sha.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
