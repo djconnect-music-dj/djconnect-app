@@ -449,7 +449,7 @@ private struct DirectActivityPlaybackView: View {
                 if let timer = frame.trackTimer, timer.upperBound > now {
                     ProgressView(timerInterval: timer, countsDown: false).labelsHidden().tint(.white)
                     HStack {
-                        Text(.currentDate, format: .timer(countingUpIn: timer.lowerBound..<timer.upperBound, showsHours: false))
+                        Text(timerInterval: timer, countsDown: false, showsHours: false)
                         Text("/ " + elapsed(playback.durationMS))
                     }.font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
                 } else {
@@ -719,7 +719,7 @@ private struct PassiveSessionContentView: View {
                 }
                 HStack {
                     if progress.playback_state == "playing" {
-                        Text(.currentDate, format: .timer(countingUpIn: start..<end, showsHours: false))
+                        Text(timerInterval: start...end, countsDown: false, showsHours: false)
                     } else {
                         Text(progressTime(progress.position_ms))
                     }
