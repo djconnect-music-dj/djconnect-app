@@ -334,7 +334,22 @@ import Testing
         }
         try #require(condition(), "Timed out waiting for isolated AppModel route")
     }
-    @Test(.isolatedClientResources, .timeLimit(.minutes(1)))
+    private func awaitHTTPEvent(_ stream: AsyncStream<Bool>, continuation: AsyncStream<Bool>.Continuation) async -> Bool? {
+        // Start the deadline after the test has acquired its fixture permit.
+        let deadline = Task {
+            do {
+                try await Task.sleep(for: .seconds(5))
+                continuation.finish()
+            } catch {
+                return
+            }
+        }
+        defer { deadline.cancel() }
+        var events = stream.makeAsyncIterator()
+        return await events.next()
+    }
+
+    @Test(.isolatedClientResources)
     func actualHTTPAndLocalDisconnectRoutesCannotReconfirmFromCachedSessionBookkeeping() async throws {
         try await appModel { model, _ in
             let wire = try #require(NativeSurfaceObservationWire.server(host: URL(string: model.homeAssistantURL)!.host!))
@@ -343,8 +358,7 @@ import Testing
             wire.holdSessionResponses(notifying: arrived)
             defer { wire.releasePending() }
             model.markInactiveSession(); model.markActiveSession()
-            var requests = arrivals.makeAsyncIterator()
-            try #require(await requests.next() == true, "Missing held foreground HTTP request")
+            try #require(await awaitHTTPEvent(arrivals, continuation: arrived) == true, "Missing held foreground HTTP request")
             #expect(!model.sessionSurfaceCanStart)
             model.sessionBroadcastDidDisconnect(); model.stopSessionBroadcast()
             #expect(!model.sessionSurfaceCanStart && model.sessionSurfaceSnapshot?.observedAt == original.observedAt)
@@ -359,8 +373,7 @@ import Testing
             }
             defer { subscription.cancel() }
             wire.releasePending()
-            var reads = completions.makeAsyncIterator()
-            try #require(await reads.next() == true, "Foreground HTTP request did not complete")
+            try #require(await awaitHTTPEvent(completions, continuation: completed) == true, "Foreground HTTP request did not complete")
             #expect(model.sessionSurfaceCanStart)
             let fresh = try #require(model.sessionSurfaceSnapshot,
                 "Missing foreground snapshot: paired=\(model.pairingStatus), session=\(model.activeDJSession?.runtimeState ?? "nil"), settings=\(model.profileDJSettings.phase)")
