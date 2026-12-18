@@ -71,15 +71,34 @@ import Testing
         #expect(sdk.calls == 1)
         #expect(!FileManager.default.fileExists(atPath: file(root, "key-reference").path))
     }
-    @Test func cancelledOriginalTaskRejectsLateCallbackWithoutWritingReference() async throws {
+    @Test(.isolatedClientResources)
+    func cancelledOriginalTaskRejectsLateCallbackWithoutWritingReference() async throws {
         let root = try support(); defer { try? FileManager.default.removeItem(at: root) }
         let store = try journal(root), sdk = ModelSDK()
-        sdk.hold = true
+        let (heldCallbacks, callbackHeld) = AsyncStream<Bool>.makeStream()
+        sdk.onHold = { callbackHeld.yield(true) }
         let owner = HostWakeFirstKeyAttempt(storage: store, sdk: sdk, current: { true })
-        let task = Task { () -> Bool in do { _ = try await owner.perform(); return true } catch { return false } }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while sdk.calls == 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        let task = Task { () -> Bool in
+            defer { callbackHeld.finish() }
+            do { _ = try await owner.perform(); return true } catch { return false }
+        }
+        defer { task.cancel(); sdk.release() }
+        // Start the bound only after the test has acquired its isolated fixture.
+        let callbackIsHeld = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                var heldCallback = heldCallbacks.makeAsyncIterator()
+                return await heldCallback.next() == true
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(8))
+                return false
+            }
+            defer { group.cancelAll() }
+            return await group.next() == true
+        }
+        try #require(callbackIsHeld, "The SDK did not hold its callback within the test deadline")
         #expect(sdk.calls == 1)
+        try #require(FileManager.default.fileExists(atPath: file(root, "sdk-start.json").path))
         task.cancel()
         sdk.release() // Deliberately uncooperative synthetic SDK; real caller still fences it.
         #expect(await task.value == false)
@@ -221,7 +240,7 @@ import Testing
     struct Loss: Error {}
     var isSupported = true
     var calls = 0
-    var hold = false
+    var onHold: (() -> Void)?
     var onEntry: (() throws -> Void)?
     var result: Result<String, any Error> = .success(Data(repeating: 7, count: 32).base64EncodedString())
     private var continuation: CheckedContinuation<Void, Never>?
@@ -230,7 +249,12 @@ import Testing
         #expect(current())
         calls += 1
         try onEntry?()
-        if hold { await withCheckedContinuation { continuation = $0 } }
+        if let onHold {
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                onHold()
+            }
+        }
         return try result.get()
     }
     func release() { continuation?.resume(); continuation = nil }
