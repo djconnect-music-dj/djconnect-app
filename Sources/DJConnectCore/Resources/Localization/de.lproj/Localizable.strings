@@ -374,8 +374,8 @@
 "ui.how.it.works" = "How It Works";
 "ui.turn.off" = "Turn Off";
 "ui.turn.on" = "Turn On";
-"ui.listening.profile" = "Listening Profile";
-"ui.clear" = "Clear";
+"ui.listening.profile" = "Hörprofil";
+"ui.clear" = "Löschen";
 "ui.permissions" = "Permissions";
 "ui.microphone" = "Mikrofon";
 "ui.speech.recognition" = "Spracherkennung";
