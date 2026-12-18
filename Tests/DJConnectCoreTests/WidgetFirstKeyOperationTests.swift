@@ -33,7 +33,7 @@ import Testing
     var uptime: TimeInterval = 101
     var challengeWall: Int64 = 1_800_000_000_000
     var operationID = "12345678-1234-4234-8234-123456789abc"
-    var replaceExpiredProof = false
+    var replaceExpiredUnsubmittedAttempt = false
     var hold: Stage?
     var failure: Stage?
     var failedWrite: WidgetFirstKeyOperation.Phase?
@@ -74,7 +74,7 @@ import Testing
             self.records.append(record.phase); self.events.append("store." + record.phase.rawValue)
         }, challenge: { try await self.called(.challenge); return try self.challenge() }, ownerCurrent: { self.owner },
         current: { self.owner && $0.isCurrent(nowMS: self.currentWall, uptime: self.uptime) },
-        canReplaceExpiredProof: { self.owner && self.replaceExpiredProof && self.currentWall >= $0.expiresAtMS },
+        canReplaceExpiredUnsubmittedAttempt: { self.owner && self.replaceExpiredUnsubmittedAttempt && self.currentWall >= $0.expiresAtMS },
         generateKey: { try await self.called(.generate); return self.key },
         attestKey: { key, hash in
             #expect(key == self.key && hash.count == 32)
@@ -149,20 +149,26 @@ import Testing
     if phase == .attestationStarted { #expect(fixture.calls[.attest] == nil) }
     if [.proofReady, .registrationStarted].contains(phase) { #expect(fixture.calls[.register] == nil) }
 }
-@Test(.isolatedClientResources) @MainActor func widgetFirstKeyReplacesAnExpiredUnsubmittedProofOnce() async throws {
+@Test(.isolatedClientResources, arguments: [WidgetFirstKeyOperation.Phase.attestationStarted, .proofReady])
+@MainActor func widgetFirstKeyReplacesAnExpiredUnsubmittedAttemptOnce(_ phase: WidgetFirstKeyOperation.Phase) async throws {
     let interrupted = WidgetFirstKeyFixture()
-    interrupted.failedWrite = .registrationStarted
+    if phase == .attestationStarted {
+        interrupted.failure = .attest
+    } else {
+        interrupted.failedWrite = .registrationStarted
+    }
     await #expect(throws: WidgetFirstKeyFixture.Injected.self) {
         try await WidgetFirstKeyOperation.run(interrupted.ports())
     }
     let initialRecord = try interrupted.record()
     let previous = try #require(initialRecord)
-    #expect(previous.phase == .proofReady && interrupted.calls[.register] == nil)
+    #expect(previous.phase == phase && interrupted.calls[.register] == nil)
 
     let resumed = WidgetFirstKeyFixture()
     resumed.bytes = interrupted.bytes
-    resumed.replaceExpiredProof = true
+    resumed.replaceExpiredUnsubmittedAttempt = true
     resumed.operationID = "12345678-1234-4234-8234-123456789abd"
+    resumed.key = Data(repeating: 8, count: 32).base64EncodedString()
     resumed.failedWrite = .registrationStarted
     await #expect(throws: WidgetFirstKeyOperation.Failure.self) {
         try await WidgetFirstKeyOperation.run(resumed.ports())
@@ -177,6 +183,7 @@ import Testing
     let replacementRecord = try resumed.record()
     let replacement = try #require(replacementRecord)
     #expect(replacement.phase == .proofReady)
+    #expect(replacement.keyIdentifier != previous.keyIdentifier)
     #expect(replacement.replacesUnsubmittedOperationID == previous.challenge.operationID)
     #expect(resumed.calls == [.challenge: 1, .generate: 1, .attest: 1])
 
@@ -188,10 +195,11 @@ import Testing
 
     let finished = WidgetFirstKeyFixture()
     finished.bytes = interrupted.bytes
-    finished.replaceExpiredProof = true
+    finished.replaceExpiredUnsubmittedAttempt = true
     finished.currentWall = previous.challenge.expiresAtMS
     finished.challengeWall = finished.currentWall
     finished.operationID = resumed.operationID
+    finished.key = resumed.key
     try await WidgetFirstKeyOperation.run(finished.ports())
     #expect(try finished.record()?.phase == .registered)
     #expect(finished.calls == [.challenge: 1, .generate: 1, .attest: 1, .register: 1])

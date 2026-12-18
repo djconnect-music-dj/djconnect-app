@@ -22,7 +22,7 @@ import Foundation
         let challenge: @MainActor () async throws -> DJConnectClient.WidgetFirstKeyChallenge
         let ownerCurrent: @MainActor () -> Bool
         let current: @MainActor (DJConnectClient.WidgetFirstKeyChallenge) -> Bool
-        var canReplaceExpiredProof: @MainActor (DJConnectClient.WidgetFirstKeyChallenge) -> Bool = { _ in false }
+        var canReplaceExpiredUnsubmittedAttempt: @MainActor (DJConnectClient.WidgetFirstKeyChallenge) -> Bool = { _ in false }
         let generateKey: @MainActor () async throws -> String
         let attestKey: @MainActor (String, Data) async throws -> Data
         let register: @MainActor (DJConnectClient.WidgetFirstKeyChallenge, String, Data) async throws -> Data
@@ -56,11 +56,11 @@ import Foundation
         var abandonedOperation: String?
         if var previous = try ports.load() {
             try validate(previous)
-            if previous.phase == .proofReady, previous.receipt == nil,
+            if [.attestationStarted, .proofReady].contains(previous.phase), previous.receipt == nil,
                previous.replacesUnsubmittedOperationID == nil,
-               ports.canReplaceExpiredProof(previous.challenge) {
-                // A proofReady record precedes the durable registrationStarted
-                // write. Reserve one new challenge without submitting the old proof.
+               ports.canReplaceExpiredUnsubmittedAttempt(previous.challenge) {
+                // Both phases precede the durable registrationStarted write.
+                // Use a fresh challenge and key without repeating the old SDK call.
                 abandonedOperation = previous.challenge.operationID
             } else {
                 try check(previous, ports: ports)
