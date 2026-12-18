@@ -934,7 +934,7 @@ public final class DJConnectClient: Sendable {
             return try await self.requestWidgetFirstKeyChallenge(isCurrent: isCurrent)
         }, ownerCurrent: ownerCurrent, current: { challenge in
             ownerCurrent() && challenge.isCurrent() && challenge.pairingBinding == binding
-        }, canReplaceExpiredProof: { expired in
+        }, canReplaceExpiredUnsubmittedAttempt: { expired in
             ownerCurrent() && expired.pairingBinding == binding
                 && Int64(Date().timeIntervalSince1970 * 1000) >= expired.expiresAtMS
         }, generateKey: {

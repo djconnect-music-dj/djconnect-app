@@ -435,6 +435,7 @@ private struct NeutralActivityFreshnessView: View {
 }
 
 private struct DirectActivityPlaybackView: View {
+    @Environment(\.isLuminanceReduced) private var luminanceReduced
     let frame: DJConnectDirectActivityPlayback
     let playback: DJConnectDirectActivityPlayback.Playback
     let now: Date
@@ -446,14 +447,16 @@ private struct DirectActivityPlaybackView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(playback.title).font(.headline).lineLimit(2)
                 Text(playback.artist).font(.caption).lineLimit(1).foregroundStyle(.white.opacity(0.7))
-                if let timer = frame.trackTimer, timer.upperBound > now {
+                if !luminanceReduced, let timer = frame.trackTimer, timer.upperBound > now {
                     ProgressView(timerInterval: timer, countsDown: false).labelsHidden().tint(.white)
                     HStack {
-                        Text(.currentDate, format: .timer(countingUpIn: timer.lowerBound..<timer.upperBound, showsHours: false))
+                        Text(timerInterval: timer, countsDown: false, showsHours: false)
                         Text("/ " + elapsed(playback.durationMS))
                     }.font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
                 } else {
-                    let position = playback.isPlaying ? playback.durationMS : playback.positionMS
+                    // In reduced luminance the system can render timers at a projected
+                    // date. Show the authoritative sample until it allows live updates again.
+                    let position = !luminanceReduced && playback.isPlaying ? playback.durationMS : playback.positionMS
                     ProgressView(value: Double(position) / Double(playback.durationMS)).labelsHidden().tint(.white)
                     Text(elapsed(position) + " / " + elapsed(playback.durationMS))
                         .font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
@@ -595,6 +598,7 @@ private struct PassivePlaybackTypography {
 }
 
 private struct PassiveSessionContentView: View {
+    @Environment(\.isLuminanceReduced) private var luminanceReduced
     let contribution: DJConnectPassiveSession.Contribution?
     let playback: DJConnectPassiveSession.NowPlaying?
     let cache: DJConnectPassiveSurfaceCache?
@@ -711,15 +715,19 @@ private struct PassiveSessionContentView: View {
            let observed = DJConnectHistoryEntry.date(progress.observed_at) {
             let start = observed.addingTimeInterval(-Double(progress.position_ms) / 1000)
             let end = start.addingTimeInterval(Double(progress.duration_ms) / 1000)
+            let showsTimer = !luminanceReduced && progress.playback_state == "playing"
+            let displayedFraction = luminanceReduced
+                ? Double(progress.position_ms) / Double(progress.duration_ms)
+                : fraction
             VStack(alignment: .leading, spacing: 2) {
-                if progress.playback_state == "playing" {
+                if showsTimer {
                     ProgressView(timerInterval: start...end, countsDown: false).labelsHidden().tint(.white)
                 } else {
-                    ProgressView(value: fraction).labelsHidden().tint(.white)
+                    ProgressView(value: displayedFraction).labelsHidden().tint(.white)
                 }
                 HStack {
-                    if progress.playback_state == "playing" {
-                        Text(.currentDate, format: .timer(countingUpIn: start..<end, showsHours: false))
+                    if showsTimer {
+                        Text(timerInterval: start...end, countsDown: false, showsHours: false)
                     } else {
                         Text(progressTime(progress.position_ms))
                     }
