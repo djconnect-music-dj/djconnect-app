@@ -1,0 +1,12 @@
+# WidgetKit simulator qualification
+
+The iPad fixture consumes live Core projections and the terminal Relay invalidation from an isolated route. The simulator substitutes Apple provider delivery and App Attest custody. The native widget extension, online-read parser, and WidgetKit Home Screen render still run on iPadOS Simulator.
+
+1. Copy the pinned Apple source outside any Git checkout. Add an empty `.djconnect-widget-simulator-source` marker. Run `prepare_widget_simulator_source.py` against that copy and compile it for iOS Simulator with `DJCONNECT_SIMULATED_WIDGET_E2E`. Ad-hoc sign the copied app and widget extension for `group.dev.djconnect` and install them only on the reserved **DJConnect WidgetKit Visual Fixture iPad**. Keep the production and paired QA installs separate.
+2. Run `testIsolatedWidgetSimulatorHomeScreenPlacement` with `DJCONNECT_WIDGET_SIMULATOR_VISUAL=1` against the exact fixture UUID. It uses the actual SpringBoard gallery and captures the resulting Home Screen.
+3. Capture the sanitized Relay provider output as NDJSON. Use `run_id`, `sequence`, `apns_topic`, `apns_push_type` and `payload`. Only the content-free WidgetKit invalidation is accepted.
+4. Save the independently issued Core online-read authorization to a private, mode-0600 JSON file on the simulator host. Include its `authorization` object, actual `session_id` and `projection_sequence`, and the HTTP `origin` of the same-run loopback bridge. The bridge must forward the exact read response and authorization against the isolated backend. Both the driver and native reader require loopback.
+5. Use `deliver_widget_simulator_invalidation.py` with that trace, run ID and exact sequence. It opens only the compiled simulator bridge. The fixture host has no paired token or normal background transport. Its only response to the validated signal is a WidgetCenter reload. The extension independently requires a live read with the same registration, session, projection sequence and expiry.
+6. Run `testIsolatedWidgetSimulatorFollowsRelayInvalidation` with the original and new visible track labels. Advance only the designated HA-dev test source. Capture the corresponding Core and Relay receipts and loopback read trace along with the XCTest screenshots.
+
+An accepted Relay provider call, an HTTP read, or a passing widget placement test demonstrates its own stage. The joined result requires the real Home Screen to replace the first track with the second. Real-device APNs and first-key attestation require separate observations.
