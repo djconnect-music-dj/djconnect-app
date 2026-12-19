@@ -24,7 +24,7 @@ jobs:
   test-and-unsigned-build:
     name: CI
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, internal-release, qualification, apple, macmini-build]
+    runs-on: [self-hosted, internal-release, qualification, apple, macmini-build, ios]
     timeout-minutes: 45
 
     steps:
@@ -138,7 +138,8 @@ jobs:
     name: Post-merge coverage evidence
     needs: test-and-unsigned-build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, internal-release, qualification, apple, macmini-build]
+    # Xcode's macOS coverage runner needs the launch agent in the Aqua session.
+    runs-on: [self-hosted, internal-release, qualification, apple, apple-macos-gui-coverage]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Run macOS core tests with coverage
