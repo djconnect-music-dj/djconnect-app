@@ -241,6 +241,24 @@ struct NeutralPairedTransportStatus {
         self.state = state
     }
 
+    @MainActor func restoreEvidenceReply<Reply>(hasRetainedEvidence: @autoclosure () throws -> Bool,
+                                               exchange: @MainActor () async throws -> Reply) async throws -> Reply? {
+        if state == .stale {
+            // An expired server receipt can only be used after verified recovery.
+            return try await exchange()
+        }
+        guard state == .registered, try !hasRetainedEvidence() else { return nil }
+        do {
+            return try await exchange()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            // An already registered receipt keeps its original expiry.
+            return nil
+        }
+    }
+
     func permitsNewChallenge(predecessorExpiry: Int64, submitted: Bool, hasReceipt: Bool,
                              hasEstablishedKey: Bool) -> Bool {
         guard expiry == predecessorExpiry, !hasReceipt, !hasEstablishedKey else { return false }
@@ -767,6 +785,9 @@ public extension DJConnectClient {
             let status = try NeutralPairedTransportStatus(body: reply.data, profile: profile)
             let pending = try selected.pending()
             let saved = try selected.savedReceipt()
+            if status.state == .stale, saved == nil || pending == nil {
+                throw DJConnectError.invalidResponse
+            }
             if let saved, let pending, status.state == .registered || status.state == .stale {
                 try prior.validateReceipt(saved, forCustodyOnly: true)
                 let payload = try prior.registration(key: pending.key, proof: pending.proof)
@@ -774,8 +795,10 @@ public extension DJConnectClient {
                 try custody.retain(operation: prior.operationID, key: pending.key, attestation: pending.proof)
                 if clientType == "ios" {
                     var observedExpiry = status.state == .registered ? status.expiry : nil
-                    if try status.state == .stale || !selected.hasRetainedRenewalEvidence(),
-                       let reply = try? await exchange("restore-evidence", payload: payload) {
+                    let restoredReply = try await status.restoreEvidenceReply(
+                        hasRetainedEvidence: selected.hasRetainedRenewalEvidence(),
+                        exchange: { try await exchange("restore-evidence", payload: payload) })
+                    if let reply = restoredReply {
                         guard let restored = try DirectRichWireJSON.parse(reply.data, maximumBytes: 512).object,
                               Set(restored.keys) == ["version", "state", "expires_at_ms"],
                               restored["version"] == .integer(1), restored["state"] == .string("retained"),
