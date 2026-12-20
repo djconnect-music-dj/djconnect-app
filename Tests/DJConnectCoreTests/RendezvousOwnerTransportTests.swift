@@ -61,15 +61,18 @@ private final class CredentialDispatchWire:URLProtocol,@unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var captured:[URLRequest] = []
     nonisolated(unsafe) private static var status = 200
-    static func reset(status:Int = 200) { lock.withLock { captured = [];Self.status = status } }
+    nonisolated(unsafe) private static var body = "{}"
+    static func reset(status: Int = 200, body: String = "{}") {
+        lock.withLock { captured = []; Self.status = status; Self.body = body }
+    }
     static var requests:[URLRequest] { lock.withLock { captured } }
     override class func canInit(with request:URLRequest)->Bool { true }
     override class func canonicalRequest(for request:URLRequest)->URLRequest { request }
     override func startLoading() {
-        let status = Self.lock.withLock { Self.captured.append(request);return Self.status }
+        let (status, body) = Self.lock.withLock { Self.captured.append(request); return (Self.status, Self.body) }
         let headers = status == 200 ? ["Content-Type":"application/json"] : ["Content-Type":"text/plain","Content-Length":"999999"]
         client?.urlProtocol(self,didReceive:HTTPURLResponse(url:request.url!,statusCode:status,httpVersion:nil,headerFields:headers)!,cacheStoragePolicy:.notAllowed)
-        client?.urlProtocol(self,didLoad:Data("{}".utf8));client?.urlProtocolDidFinishLoading(self)
+        client?.urlProtocol(self,didLoad:Data(body.utf8));client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
 }
@@ -118,6 +121,27 @@ private final class CredentialDispatchWire:URLProtocol,@unchecked Sendable {
             #expect(CredentialDispatchWire.requests.isEmpty)
         }
     }
+    @Test(.isolatedClientResources) func pairedPushHTTPSVerificationWorksWithArtworkAndWidgetBudgetsFull() async throws {
+        CredentialDispatchWire.reset(body: #"{"success":true,"contract_version":1,"ha_install_id":"fixture-install","requires_authenticated_tls":true,"operation_lifetime_ms":300000,"operation_epoch":"fixture","server_time_ms":1000,"transport_security":{"mode":"authenticated_tls"}}"#)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CredentialDispatchWire.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let client = DJConnectClient(baseURL: URL(string: "https://ha.example.com")!,
+            identity: .init(deviceID: "djconnect-ios-ABCDEF123456", deviceName: "Fixture",
+                clientType: .ios, firmware: "4.0.0", platform: .ios),
+            tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-owner-token"), session: session)
+        for budget in [DJConnectTransportResources.current.artwork, DJConnectTransportResources.current.widgetEnrollment] {
+            try await budget.acquire()
+            try await budget.acquire()
+        }
+        try await client.validateNeutralTransportOrigin(expectedInstallationID: "fixture-install", isCurrent: { true })
+        #expect(CredentialDispatchWire.requests.map { $0.url?.path } == ["/api/djconnect/v1/transport/context"])
+        await #expect(throws: DJConnectError.invalidResponse) {
+            try await client.validateNeutralTransportOrigin(expectedInstallationID: "wrong-install", isCurrent: { true })
+        }
+    }
+
     @Test(.isolatedClientResources) func denialPrecedesMalformedAndOversizedBodyMetadata() async throws {
         for status in [401,403] {
             CredentialDispatchWire.reset(status:status)

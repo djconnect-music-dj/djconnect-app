@@ -66,6 +66,7 @@ final class DJConnectTransportResources: Sendable {
     @TaskLocal static var current = shared
     let artwork = SessionArtworkBudget()
     let widgetEnrollment = SessionArtworkBudget()
+    let pairedPushVerification = SessionArtworkBudget()
     let speech = SpeechTransferBudget()
     let surfacePush = SurfacePushBudget()
     let appKeys = RendezvousAppKeyOperations()
@@ -221,17 +222,19 @@ public final class DJConnectClient: Sendable {
         let ownerBody = try JSONSerialization.data(withJSONObject: ["contract_version": 1,
             "identity": ["device_id": identity.deviceID, "client_type": identity.clientType.rawValue]])
         try await validateSelectedPairedInstallation(ownerBody: ownerBody, originalToken: loadedToken(),
-            expectedInstallationID: expectedInstallationID, pairedLocalOrigin: nil, isCurrent: isCurrent)
+            expectedInstallationID: expectedInstallationID, pairedLocalOrigin: nil,
+            budget: .pairedPushVerification, isCurrent: isCurrent)
     }
 
     private func validateSelectedPairedInstallation(ownerBody: Data, originalToken: String, expectedInstallationID: String,
-                                                     pairedLocalOrigin: URL?, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+                                                     pairedLocalOrigin: URL?, budget: DJConnectSessionArtworkTransport.PreparationBudget = .artwork,
+                                                     isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         var installationRequest = try authenticatedRequest(path: "/api/djconnect/v1/transport/context")
         installationRequest.httpMethod = "POST"
         installationRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         installationRequest.httpBody = ownerBody
         guard await isCurrent(), try loadedToken() == originalToken else { throw DJConnectError.invalidResponse }
-        let installationData = try await sessionArtworkTransport.prepare(installationRequest, isCurrent: {
+        let installationData = try await sessionArtworkTransport.prepare(installationRequest, budget: budget, isCurrent: {
             isCurrent() && (try? self.tokenStore.loadToken()) == originalToken
         })
         let installation = try decoder.decode(HybridObject.self, from: installationData)
@@ -1375,7 +1378,7 @@ public final class DJConnectClient: Sendable {
             isCurrent() && (try? self.tokenStore.loadToken()) == originalToken
         }
         do {
-            let data = try await sessionArtworkTransport.prepare(request, usesWidgetEnrollmentBudget: true,
+            let data = try await sessionArtworkTransport.prepare(request, budget: .widgetEnrollment,
                 recognizesWidgetRevocation: route == "consent/widgetkit",
                 recognizesWidgetConsentEpoch: negotiatingWidgetConsentEpoch, isCurrent: current)
             try Task.checkCancellation()
