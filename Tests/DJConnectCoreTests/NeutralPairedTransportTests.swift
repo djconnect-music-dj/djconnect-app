@@ -263,6 +263,36 @@ import Testing
     }
     #endif
 
+    @Test @MainActor func staleTransportRequiresRestoreWhileRegisteredTransportKeepsCurrentEvidence() async throws {
+        enum RestoreFailure: Error, Equatable { case unavailable }
+        let stale = try NeutralPairedTransportStatus(body: Data(
+            #"{"version":1,"state":"stale","expires_at_ms":42}"#.utf8))
+        let registered = try NeutralPairedTransportStatus(body: Data(
+            #"{"version":1,"state":"registered","expires_at_ms":42}"#.utf8))
+        var calls = 0
+        func unavailable() async throws -> Int {
+            calls += 1
+            throw RestoreFailure.unavailable
+        }
+
+        await #expect(throws: RestoreFailure.unavailable) {
+            try await stale.restoreEvidenceReply(hasRetainedEvidence: true, exchange: unavailable)
+        }
+        #expect(calls == 1)
+        let restored = try await stale.restoreEvidenceReply(hasRetainedEvidence: true, exchange: { 84 })
+        #expect(restored == 84)
+        let stillRegistered = try await registered.restoreEvidenceReply(hasRetainedEvidence: false, exchange: unavailable)
+        #expect(stillRegistered == nil)
+        let alreadyRetained = try await registered.restoreEvidenceReply(hasRetainedEvidence: true, exchange: unavailable)
+        #expect(alreadyRetained == nil)
+        #expect(calls == 2)
+        await #expect(throws: CancellationError.self) {
+            try await registered.restoreEvidenceReply(hasRetainedEvidence: false, exchange: { () async throws -> Int in
+                throw CancellationError()
+            })
+        }
+    }
+
     @Test func onlyExactExpiryWithoutRegistrationCanRequestAnotherChallenge() throws {
         for state in ["absent", "pending", "registered", "expired", "expired_unregistered", "stale", "retired"] {
             let expiry: DirectRichWireJSON = state == "absent" ? .null : .integer(42)
