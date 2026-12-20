@@ -176,6 +176,36 @@ import Testing
         #expect(journal.state.choices["dj_moments_v1"]?.enabled == true)
     }
 
+    @Test(arguments: OrdinaryAlertConsent.Channel.allCases)
+    func oneLostChannelResponsePreservesOnlyTheOtherConfirmedChannel(failed: OrdinaryAlertConsent.Channel) async throws {
+        let journal = Journal()
+        let sibling: Alert.Channel = failed == .askDJ ? .moments : .askDJ
+        var attempted: [String] = []
+        var reported: [DJConnectPushChannel] = []
+        let confirmed = try await Alert.reconcile(wanted: [.askDJ, .moments], nativeToken: first,
+            registrationID: "recipient-a", scope: "partial-" + failed.rawValue, transport: "current-transport",
+            pairingGeneration: pairing, environment: "production", storage: journal.storage,
+            isCurrent: { true }, reportPartialFailure: { channel, error in
+                reported.append(channel)
+                #expect((error as? URLError)?.code == .networkConnectionLost)
+            }) { path, bytes in
+                #expect(path == Alert.path)
+                let request = try fields(bytes)
+                let channel = try #require(request["channel"]?.string)
+                attempted.append(channel)
+                if channel == failed.rawValue { throw URLError(.networkConnectionLost) }
+                return try response(request, state: "registered", registration: "recipient-a",
+                    additional: ["channel": .string(channel), "consent_generation": .string(askConsent)])
+            }
+
+        #expect(attempted == Alert.Channel.allCases.map(\.rawValue))
+        #expect(confirmed == [sibling.pushChannel])
+        #expect(reported == [failed.pushChannel])
+        #expect(journal.state.pending[failed.rawValue]?.action == .register)
+        #expect(journal.state.pending[sibling.rawValue] == nil)
+        #expect(journal.state.choices[failed.rawValue] == nil)
+    }
+
     @Test func recipientWithoutExactResolvedChoiceNeverConfirmsAChannel() {
         let journal = Journal()
         let currentID = "recipient-current"

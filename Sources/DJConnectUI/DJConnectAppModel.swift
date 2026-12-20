@@ -13627,7 +13627,10 @@ public final class DJConnectAppModel: ObservableObject {
             }
             do {
                 let confirmation = try await client.reconcileOrdinaryAlertConsent(askDJ: askDJ, moments: moments,
-                    nativeToken: nativeToken, registrationID: registrationID, installation: installation, isCurrent: current)
+                    nativeToken: nativeToken, registrationID: registrationID, installation: installation, isCurrent: current,
+                    reportPartialFailure: { channel, error in
+                        self?.logPushRegistrationFailure(channel == .askDJ ? "Ask DJ" : "Moments", error)
+                    })
                 guard current() else { return }
                 self?.ordinaryAlertReadback = .init(scope: scope, confirmation: confirmation)
             } catch {

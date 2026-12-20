@@ -1256,7 +1256,8 @@ extension DJConnectClient {
     /// Reconcile visible app-alert choices on the original verified Apple pairing.
     @MainActor public func reconcileOrdinaryAlertConsent(askDJ: Bool, moments: Bool, nativeToken: Data?,
         registrationID: String?, installation: String,
-        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryAlertConfirmation {
+        isCurrent: @escaping @MainActor @Sendable () -> Bool,
+        reportPartialFailure: (DJConnectPushChannel, any Error) -> Void = { _, _ in }) async throws -> DJConnectOrdinaryAlertConfirmation {
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
         guard !DJConnectLocalization.isQualificationProcess, let origin = Self.neutralPairedHTTPSOrigin(baseURL),
               let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
@@ -1333,7 +1334,7 @@ extension DJConnectClient {
         let wanted = Set<OrdinaryAlertConsent.Channel>([askDJ ? .askDJ : nil, moments ? .moments : nil].compactMap { $0 })
         let channels = try await OrdinaryAlertConsent.reconcile(wanted: wanted, nativeToken: nativeToken, registrationID: registrationID,
             scope: scope, transport: pairing.operation, pairingGeneration: pairing.generation, environment: environment,
-            storage: .keychain(scope: scope), isCurrent: pairedCurrent) { path, body in
+            storage: .keychain(scope: scope), isCurrent: pairedCurrent, reportPartialFailure: reportPartialFailure) { path, body in
                 try await exchange(path, body)
             }
         guard pairedCurrent() else { throw CancellationError() }
