@@ -65,6 +65,7 @@ final class DJConnectTransportResources: Sendable {
     static let shared = DJConnectTransportResources()
     @TaskLocal static var current = shared
     let artwork = SessionArtworkBudget()
+    let widgetEnrollment = SessionArtworkBudget()
     let speech = SpeechTransferBudget()
     let surfacePush = SurfacePushBudget()
     let appKeys = RendezvousAppKeyOperations()
@@ -1374,7 +1375,8 @@ public final class DJConnectClient: Sendable {
             isCurrent() && (try? self.tokenStore.loadToken()) == originalToken
         }
         do {
-            let data = try await sessionArtworkTransport.prepare(request, recognizesWidgetRevocation: route == "consent/widgetkit",
+            let data = try await sessionArtworkTransport.prepare(request, usesWidgetEnrollmentBudget: true,
+                recognizesWidgetRevocation: route == "consent/widgetkit",
                 recognizesWidgetConsentEpoch: negotiatingWidgetConsentEpoch, isCurrent: current)
             try Task.checkCancellation()
             guard await current() else { throw CancellationError() }

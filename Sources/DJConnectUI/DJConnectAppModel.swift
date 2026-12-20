@@ -13546,6 +13546,10 @@ public final class DJConnectAppModel: ObservableObject {
 
     private func logPushRegistrationFailure(_ stage: String, _ error: Error) {
         guard !(error is CancellationError) else { return }
+        if let network = error as? URLError {
+            log(.debug, "\(stage) registration incomplete (network \(network.code.rawValue))")
+            return
+        }
         switch error as? DJConnectError {
         case let .server(statusCode, _), let .authStale(statusCode, _), let .profile(_, statusCode, _):
             log(.debug, "\(stage) registration incomplete (HTTP \(statusCode))")
