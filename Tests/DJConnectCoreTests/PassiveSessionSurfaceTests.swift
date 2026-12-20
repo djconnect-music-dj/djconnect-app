@@ -1191,11 +1191,17 @@ private func passiveCurrentWidgetV4(
     defer { wire.close() }
     let client = wire.client(identity: .init(deviceID: "djconnect-watchos-ABCDEF123456", deviceName: "Watch fixture",
         clientType: .watchos, firmware: "4.0.0", platform: .watchos))
+    let artwork = DJConnectTransportResources.current.artwork
+    try await artwork.acquire()
+    try await artwork.acquire()
     #expect(try await client.watchWidgetAvailable())
     #expect(try await wire.client().watchWidgetAvailable() == false)
     let authorized = try await client.authorizeWatchWidget(sessionID: sessionID)
     let read = try await client.readWatchWidget(sessionID: sessionID, grantID: authorized.grant_id)
     #expect(read.passive_session.currentTrack(at: Date()) != nil)
+    await #expect(throws: URLError(.resourceUnavailable)) { _ = try await client.watchWidgetImage(read) }
+    await artwork.release()
+    await artwork.release()
     let image = try await client.watchWidgetImage(read)
     #expect(image.image.width > 0)
     await #expect(throws: (any Error).self) { try await wire.client().readWatchWidget(sessionID: sessionID, grantID: authorized.grant_id) }
