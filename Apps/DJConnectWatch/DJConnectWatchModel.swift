@@ -1546,7 +1546,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                                 grantID: grant, environment: environment))
                         guard current() else { throw CancellationError() }
                         return proof
-                    }, isCurrent: current)
+                    }, reportPhase: { phase = $0 }, isCurrent: current)
                     phase = "consent readback"
                     let confirmed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
                     guard current(), let persisted = self.watchWidgetPushChoice, persisted.operationID == choice.operationID,
