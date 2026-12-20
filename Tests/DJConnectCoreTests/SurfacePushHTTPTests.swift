@@ -1021,13 +1021,18 @@ extension SurfacePushHTTPTests {
 }
 
 @Test(.isolatedClientResources)
-@MainActor func widgetBootstrapRetriesOnlyTheProofFreeAvailabilityCheck() async throws {
+@MainActor func widgetBootstrapRetriesOnlyTheProofFreeCheckEvenWithFullArtworkBudget() async throws {
     let fixture = OrdinaryWidgetConsentFixture("widgetReleaseOfferRecovering")
     OrdinaryWidgetConsentWire.install(fixture)
     defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let artwork = DJConnectTransportResources.current.artwork
+    try await artwork.acquire()
+    try await artwork.acquire()
     let ready = try await fixture.client().prepareWidgetFirstKey(
         installationProof: { throw DJConnectError.invalidResponse }, negotiatingProjectRelease: true,
         isCurrent: { true })
+    await artwork.release()
+    await artwork.release()
     #expect(ready)
     #expect(fixture.requests.count == 2)
     for request in fixture.requests {
@@ -1043,7 +1048,7 @@ extension SurfacePushHTTPTests {
     let fixture = OrdinaryWidgetConsentFixture("widgetReleaseOfferRecovering")
     OrdinaryWidgetConsentWire.install(fixture)
     defer { OrdinaryWidgetConsentWire.remove(fixture) }
-    let budget = DJConnectTransportResources.current.artwork
+    let budget = DJConnectTransportResources.current.widgetEnrollment
     try await budget.acquire()
     try await budget.acquire()
 

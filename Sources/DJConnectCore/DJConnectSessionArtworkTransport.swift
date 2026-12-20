@@ -31,6 +31,7 @@ actor SessionArtworkBudget {
 /// disabled. Bounded streaming precedes static-image validation and decoding.
 final class DJConnectSessionArtworkTransport: Sendable {
     private let budget: SessionArtworkBudget
+    private let widgetEnrollmentBudget: SessionArtworkBudget
     private let session: URLSession
     private let preparationSession: URLSession
     private let preparationTaskCreated:(@MainActor @Sendable (URLSessionDataTask)->Void)?
@@ -40,7 +41,9 @@ final class DJConnectSessionArtworkTransport: Sendable {
     init(configuration: URLSessionConfiguration,
          preparationTaskCreated:(@MainActor @Sendable (URLSessionDataTask)->Void)? = nil,
          preparationTaskResumed:(@MainActor @Sendable (URLSessionDataTask)->Void)? = nil) {
-        budget = DJConnectTransportResources.current.artwork
+        let resources = DJConnectTransportResources.current
+        budget = resources.artwork
+        widgetEnrollmentBudget = resources.widgetEnrollment
         self.preparationTaskCreated = preparationTaskCreated
         self.preparationTaskResumed = preparationTaskResumed
         configuration.urlCache = nil
@@ -84,8 +87,11 @@ final class DJConnectSessionArtworkTransport: Sendable {
     }
 
     func prepare(_ request: URLRequest, allowsVisualContextReadiness: Bool = false,
-                 forCastLaunch: Bool = false, recognizesWidgetRevocation: Bool = false,
-                 recognizesWidgetConsentEpoch: Bool = false, isCurrent: (@MainActor @Sendable () -> Bool)? = nil) async throws -> Data {
+                 forCastLaunch: Bool = false, usesWidgetEnrollmentBudget: Bool = false,
+                 recognizesWidgetRevocation: Bool = false, recognizesWidgetConsentEpoch: Bool = false,
+                 isCurrent: (@MainActor @Sendable () -> Bool)? = nil) async throws -> Data {
+        // Widget pairing and consent must be able to progress while playback artwork is downloading.
+        let budget = usesWidgetEnrollmentBudget ? widgetEnrollmentBudget : budget
         try await budget.acquire()
         let transport: URLSession
         if forCastLaunch {
