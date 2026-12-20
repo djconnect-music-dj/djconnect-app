@@ -16,13 +16,15 @@ import Foundation
         var replacesUnsubmittedOperationID: String? = nil
     }
     enum Failure: Error { case closed, sdkOutcomeUnknown, invalidRecord }
+    private static let replacementCooldownMilliseconds: Int64 = 15 * 60 * 1_000
+
     struct Ports {
         let load: @MainActor () throws -> Record?
         let save: @MainActor (Record) throws -> Void
         let challenge: @MainActor () async throws -> DJConnectClient.WidgetFirstKeyChallenge
         let ownerCurrent: @MainActor () -> Bool
         let current: @MainActor (DJConnectClient.WidgetFirstKeyChallenge) -> Bool
-        var canReplaceExpiredUnsubmittedAttempt: @MainActor (DJConnectClient.WidgetFirstKeyChallenge) -> Bool = { _ in false }
+        var canReplaceExpiredUnsubmittedAttempt: @MainActor (DJConnectClient.WidgetFirstKeyChallenge, Int64) -> Bool = { _, _ in false }
         let generateKey: @MainActor () async throws -> String
         let attestKey: @MainActor (String, Data) async throws -> Data
         let register: @MainActor (DJConnectClient.WidgetFirstKeyChallenge, String, Data) async throws -> Data
@@ -54,14 +56,17 @@ import Foundation
         try Task.checkCancellation()
         guard ports.ownerCurrent() else { throw Failure.closed }
         var abandonedOperation: String?
+        var priorAbandonedOperation: String?
         if var previous = try ports.load() {
             try validate(previous)
-            if [.attestationStarted, .proofReady].contains(previous.phase), previous.receipt == nil,
-               previous.replacesUnsubmittedOperationID == nil,
-               ports.canReplaceExpiredUnsubmittedAttempt(previous.challenge) {
+            let cooldown = previous.replacesUnsubmittedOperationID == nil ? 0 : replacementCooldownMilliseconds
+            let (retryAfter, overflow) = previous.challenge.expiresAtMS.addingReportingOverflow(cooldown)
+            if [.attestationStarted, .proofReady].contains(previous.phase), previous.receipt == nil, !overflow,
+               ports.canReplaceExpiredUnsubmittedAttempt(previous.challenge, retryAfter) {
                 // Both phases precede the durable registrationStarted write.
                 // Use a fresh challenge and key without repeating the old SDK call.
                 abandonedOperation = previous.challenge.operationID
+                priorAbandonedOperation = previous.replacesUnsubmittedOperationID
             } else {
                 try check(previous, ports: ports)
                 guard [.registrationStarted, .registered].contains(previous.phase) else {
@@ -75,7 +80,9 @@ import Foundation
         }
 
         let challenge = try await ports.challenge()
-        guard challenge.operationID != abandonedOperation else { throw Failure.invalidRecord }
+        guard challenge.operationID != abandonedOperation, challenge.operationID != priorAbandonedOperation else {
+            throw Failure.invalidRecord
+        }
         var record = Record(challenge: challenge, phase: .generationStarted,
                             replacesUnsubmittedOperationID: abandonedOperation)
         try check(record, ports: ports)

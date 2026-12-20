@@ -935,9 +935,9 @@ public final class DJConnectClient: Sendable {
             return try await self.requestWidgetFirstKeyChallenge(isCurrent: isCurrent)
         }, ownerCurrent: ownerCurrent, current: { challenge in
             ownerCurrent() && challenge.isCurrent() && challenge.pairingBinding == binding
-        }, canReplaceExpiredUnsubmittedAttempt: { expired in
+        }, canReplaceExpiredUnsubmittedAttempt: { expired, retryAfter in
             ownerCurrent() && expired.pairingBinding == binding
-                && Int64(Date().timeIntervalSince1970 * 1000) >= expired.expiresAtMS
+                && Int64(Date().timeIntervalSince1970 * 1000) >= retryAfter
         }, generateKey: {
             reportPhase("first key generation")
             return try await service.generateKey()
