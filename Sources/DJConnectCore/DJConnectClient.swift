@@ -66,6 +66,7 @@ final class DJConnectTransportResources: Sendable {
     @TaskLocal static var current = shared
     let artwork = SessionArtworkBudget()
     let widgetEnrollment = SessionArtworkBudget()
+    let pairedPushVerification = SessionArtworkBudget()
     let speech = SpeechTransferBudget()
     let surfacePush = SurfacePushBudget()
     let appKeys = RendezvousAppKeyOperations()
@@ -221,17 +222,19 @@ public final class DJConnectClient: Sendable {
         let ownerBody = try JSONSerialization.data(withJSONObject: ["contract_version": 1,
             "identity": ["device_id": identity.deviceID, "client_type": identity.clientType.rawValue]])
         try await validateSelectedPairedInstallation(ownerBody: ownerBody, originalToken: loadedToken(),
-            expectedInstallationID: expectedInstallationID, pairedLocalOrigin: nil, isCurrent: isCurrent)
+            expectedInstallationID: expectedInstallationID, pairedLocalOrigin: nil,
+            budget: .pairedPushVerification, isCurrent: isCurrent)
     }
 
     private func validateSelectedPairedInstallation(ownerBody: Data, originalToken: String, expectedInstallationID: String,
-                                                     pairedLocalOrigin: URL?, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+                                                     pairedLocalOrigin: URL?, budget: DJConnectSessionArtworkTransport.PreparationBudget = .artwork,
+                                                     isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         var installationRequest = try authenticatedRequest(path: "/api/djconnect/v1/transport/context")
         installationRequest.httpMethod = "POST"
         installationRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         installationRequest.httpBody = ownerBody
         guard await isCurrent(), try loadedToken() == originalToken else { throw DJConnectError.invalidResponse }
-        let installationData = try await sessionArtworkTransport.prepare(installationRequest, isCurrent: {
+        let installationData = try await sessionArtworkTransport.prepare(installationRequest, budget: budget, isCurrent: {
             isCurrent() && (try? self.tokenStore.loadToken()) == originalToken
         })
         let installation = try decoder.decode(HybridObject.self, from: installationData)
@@ -1375,7 +1378,7 @@ public final class DJConnectClient: Sendable {
             isCurrent() && (try? self.tokenStore.loadToken()) == originalToken
         }
         do {
-            let data = try await sessionArtworkTransport.prepare(request, usesWidgetEnrollmentBudget: true,
+            let data = try await sessionArtworkTransport.prepare(request, budget: .widgetEnrollment,
                 recognizesWidgetRevocation: route == "consent/widgetkit",
                 recognizesWidgetConsentEpoch: negotiatingWidgetConsentEpoch, isCurrent: current)
             try Task.checkCancellation()
@@ -4047,7 +4050,7 @@ public extension DJConnectClient {
             let success: Bool; let passive_session_surface: Descriptor?
         }
         let request = try sessionHistoryReadRequest(route: "capabilities")
-        let r = try decoder.decode(Capabilities.self, from: await sessionArtworkTransport.prepare(request))
+        let r = try decoder.decode(Capabilities.self, from: await sessionArtworkTransport.prepare(request, budget: .widgetEnrollment))
         guard r.success, let c = r.passive_session_surface, let w = c.watch_widget else { return false }
         return c.validatesOwnerAuthentication() && c.validatesReadOnlyCachePolicy() && w.validatesReadOnlyWatchWidget() &&
             (!requiresConditionalDisable || w.conditional_disable == true)
@@ -4062,7 +4065,8 @@ public extension DJConnectClient {
         return try passiveSurfacePOST(path: "authorize", body: body)
     }
     func authorizeWatchWidget(sessionID: String) async throws -> DJConnectWatchWidgetResponse {
-        let bytes = try await sessionArtworkTransport.prepare(watchWidgetAuthorizationRequest(sessionID: sessionID))
+        let bytes = try await sessionArtworkTransport.prepare(
+            watchWidgetAuthorizationRequest(sessionID: sessionID), budget: .widgetEnrollment)
         let r = try decoder.decode(DJConnectWatchWidgetResponse.self, from: bytes)
         guard r.validates(sessionID: sessionID) else { throw DJConnectError.invalidResponse }; return r
     }
@@ -4076,7 +4080,7 @@ public extension DJConnectClient {
               isCurrent(), !Task.isCancelled else { throw DJConnectError.invalidResponse }
         let request = try watchWidgetAuthorizationRequest(sessionID: sessionID, expectedGrantID: expectedGrantID)
         struct Disabled: Decodable { let success: Bool; let contract_version: Int; let state: String }
-        let value = try decoder.decode(Disabled.self, from: await sessionArtworkTransport.prepare(request))
+        let value = try decoder.decode(Disabled.self, from: await sessionArtworkTransport.prepare(request, budget: .widgetEnrollment))
         guard isCurrent(), !Task.isCancelled, value.success,
               value.contract_version == 1, value.state == "disabled" else { throw DJConnectError.invalidResponse }
     }
@@ -4084,7 +4088,7 @@ public extension DJConnectClient {
         guard identity.clientType == .watchos, [sessionID, grantID].allSatisfy(DJConnectPassiveSession.identifier) else { throw DJConnectError.invalidResponse }
         let request = try passiveSurfacePOST(path: "read", body: ["contract_version": 1, "projection_version": 1,
             "device_id": identity.deviceID, "client_type": "watchos", "session_id": sessionID, "surface": "watch_widget", "grant_id": grantID])
-        let r = try decoder.decode(DJConnectWatchWidgetResponse.self, from: await sessionArtworkTransport.prepare(request))
+        let r = try decoder.decode(DJConnectWatchWidgetResponse.self, from: await sessionArtworkTransport.prepare(request, budget: .widgetEnrollment))
         guard r.validates(sessionID: sessionID), r.grant_id == grantID else { throw DJConnectError.invalidResponse }; return r
     }
     func watchWidgetImage(_ response: DJConnectWatchWidgetResponse) async throws -> DJConnectSessionArtworkImage {

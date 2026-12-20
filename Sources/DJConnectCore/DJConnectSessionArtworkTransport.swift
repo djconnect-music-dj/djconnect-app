@@ -30,8 +30,11 @@ actor SessionArtworkBudget {
 /// Separate credentialed owner transport: redirects, cookies and URLCache are
 /// disabled. Bounded streaming precedes static-image validation and decoding.
 final class DJConnectSessionArtworkTransport: Sendable {
+    enum PreparationBudget { case artwork, widgetEnrollment, pairedPushVerification }
+
     private let budget: SessionArtworkBudget
     private let widgetEnrollmentBudget: SessionArtworkBudget
+    private let pairedPushVerificationBudget: SessionArtworkBudget
     private let session: URLSession
     private let preparationSession: URLSession
     private let preparationTaskCreated:(@MainActor @Sendable (URLSessionDataTask)->Void)?
@@ -44,6 +47,7 @@ final class DJConnectSessionArtworkTransport: Sendable {
         let resources = DJConnectTransportResources.current
         budget = resources.artwork
         widgetEnrollmentBudget = resources.widgetEnrollment
+        pairedPushVerificationBudget = resources.pairedPushVerification
         self.preparationTaskCreated = preparationTaskCreated
         self.preparationTaskResumed = preparationTaskResumed
         configuration.urlCache = nil
@@ -87,11 +91,15 @@ final class DJConnectSessionArtworkTransport: Sendable {
     }
 
     func prepare(_ request: URLRequest, allowsVisualContextReadiness: Bool = false,
-                 forCastLaunch: Bool = false, usesWidgetEnrollmentBudget: Bool = false,
+                 forCastLaunch: Bool = false, budget selection: PreparationBudget = .artwork,
                  recognizesWidgetRevocation: Bool = false, recognizesWidgetConsentEpoch: Bool = false,
                  isCurrent: (@MainActor @Sendable () -> Bool)? = nil) async throws -> Data {
-        // Widget pairing and consent must be able to progress while playback artwork is downloading.
-        let budget = usesWidgetEnrollmentBudget ? widgetEnrollmentBudget : budget
+        // Each push preparation can progress without waiting for artwork or the other push route.
+        let budget = switch selection {
+        case .artwork: self.budget
+        case .widgetEnrollment: widgetEnrollmentBudget
+        case .pairedPushVerification: pairedPushVerificationBudget
+        }
         try await budget.acquire()
         let transport: URLSession
         if forCastLaunch {
