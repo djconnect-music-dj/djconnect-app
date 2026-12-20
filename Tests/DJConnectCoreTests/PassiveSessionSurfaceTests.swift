@@ -1326,14 +1326,15 @@ private func passiveProgressV3Response(at now: Date? = nil) throws -> DJConnectP
     let replacement = try #require(URL(string: "https://replacement.example.test"))
     var preparation = WidgetSurfacePreparation(source: "paired-session-consent", operation: "original-operation")
     #expect(!preparation.isAcknowledged(source: preparation.source, on: previous))
-    #expect(!preparation.canReprepare(source: preparation.source, on: replacement))
+    #expect(preparation.work(source: preparation.source, on: replacement) == .enroll)
 
     preparation.acknowledgedOrigin = previous
     #expect(preparation.isAcknowledged(source: preparation.source, on: previous))
     #expect(!preparation.isAcknowledged(source: preparation.source, on: replacement))
-    #expect(preparation.canReprepare(source: preparation.source, on: replacement))
-    #expect(!preparation.canReprepare(source: preparation.source, on: nil))
-    #expect(!preparation.canReprepare(source: "different-session-consent", on: replacement))
+    #expect(preparation.work(source: preparation.source, on: previous) == .idle)
+    #expect(preparation.work(source: preparation.source, on: replacement) == .reprepare)
+    #expect(preparation.work(source: preparation.source, on: nil) == .idle)
+    #expect(preparation.work(source: "different-session-consent", on: replacement) == .enroll)
 
     preparation.acknowledgedOrigin = replacement
     #expect(preparation.operation == "original-operation")

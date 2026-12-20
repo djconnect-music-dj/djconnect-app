@@ -974,6 +974,8 @@ struct WidgetConsentRefreshQueue {
 /// The preparation operation belongs to the paired Session. Its acknowledgment
 /// can only be used on the verified HTTPS origin that returned it.
 struct WidgetSurfacePreparation {
+    enum Work { case idle, enroll, reprepare }
+
     let source: String
     let operation: String
     var acknowledgedOrigin: URL? = nil
@@ -983,9 +985,10 @@ struct WidgetSurfacePreparation {
         return self.source == source && acknowledgedOrigin == origin
     }
 
-    func canReprepare(source: String, on origin: URL?) -> Bool {
-        guard let origin, let acknowledgedOrigin else { return false }
-        return self.source == source && acknowledgedOrigin != origin
+    func work(source: String, on origin: URL?) -> Work {
+        guard self.source == source, let acknowledgedOrigin else { return .enroll }
+        guard let origin, acknowledgedOrigin != origin else { return .idle }
+        return .reprepare
     }
 }
 
@@ -14613,10 +14616,9 @@ public final class DJConnectAppModel: ObservableObject {
         isCurrent: @escaping @MainActor @Sendable () -> Bool) {
         let sourceReference = widgetTrustSourceReference(intent)
         let origin = neutralHTTPSOrigin(pairing: intent.pairing)
-        guard !isDemoMode, !isPresentingLiveGuest,
-              widgetPreparation?.isAcknowledged(source: sourceReference, on: origin) != true,
+        let work = widgetPreparation?.work(source: sourceReference, on: origin) ?? .enroll
+        guard !isDemoMode, !isPresentingLiveGuest, work != .idle,
               widgetFirstKeyTaskOperation != sourceReference, isCurrent() else { return }
-        let reusesPreparedRole = widgetPreparation?.canReprepare(source: sourceReference, on: origin) == true
         guard let active = activeDJSession, active.runtimeState == "active",
               let profile = sessionHistory.authorizedProfileID, active.ownerProfileID == profile else {
             if activeDJSession?.runtimeState != "active" {
@@ -14666,7 +14668,7 @@ public final class DJConnectAppModel: ObservableObject {
             log(.debug, "WidgetKit enrollment started")
             do {
                 // A verified route change within the same pair does not replace the first-key role.
-                if !reusesPreparedRole {
+                if work == .enroll {
                     try await client.enrollWidgetFirstKey(sourceReference: sourceReference,
                         renewedRegistration: intent.renewsRevokedRegistration == true ? intent.operationID : nil,
                         apnsEnvironment: environment == .production ? .production : nil,
