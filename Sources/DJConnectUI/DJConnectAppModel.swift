@@ -971,6 +971,24 @@ struct WidgetConsentRefreshQueue {
     }
 }
 
+/// The preparation operation belongs to the paired Session. Its acknowledgment
+/// can only be used on the verified HTTPS origin that returned it.
+struct WidgetSurfacePreparation {
+    let source: String
+    let operation: String
+    var acknowledgedOrigin: URL? = nil
+
+    func isAcknowledged(source: String, on origin: URL?) -> Bool {
+        guard let origin else { return false }
+        return self.source == source && acknowledgedOrigin == origin
+    }
+
+    func canReprepare(source: String, on origin: URL?) -> Bool {
+        guard let origin, let acknowledgedOrigin else { return false }
+        return self.source == source && acknowledgedOrigin != origin
+    }
+}
+
 @MainActor
 public final class DJConnectAppModel: ObservableObject {
     #if os(iOS)
@@ -2050,8 +2068,7 @@ public final class DJConnectAppModel: ObservableObject {
     private var widgetFirstKeyTaskGeneration = UUID()
     private var widgetConsentRetryAfter: Date?
     private var confirmedWidgetConsent: UUID?
-    private var completedWidgetFirstKeyOperation: String? // Actual current-process ACK only; never an admission.
-    private var widgetPreparation: (source: String, origin: URL, operation: String)?
+    private var widgetPreparation: WidgetSurfacePreparation?
     private var widgetLastAcceptedServerSessionScope: String?
     private var queuedWidgetEnableIntent: WidgetConsentIntent?
     private static let widgetReenableIntentKey = "DJConnectWidgetConsentReenable.v1"
@@ -14101,7 +14118,7 @@ public final class DJConnectAppModel: ObservableObject {
             if !enabled { withdrawOnlineWidgetCustody() }
             if enabled, widgetConsentIntent?.pairing == pairing,
                widgetConsentIntent?.enabled == true || queuedWidgetEnableIntent?.pairing == pairing { return }
-            confirmedWidgetConsent = nil; completedWidgetFirstKeyOperation = nil
+            confirmedWidgetConsent = nil; widgetPreparation?.acknowledgedOrigin = nil
             retireWidgetFirstKeyTask()
             bindNativePushOwners()
             if enabled {
@@ -14189,7 +14206,7 @@ public final class DJConnectAppModel: ObservableObject {
         defaults.removeObject(forKey: Self.liveActivityConsentIntentKey)
         nextLiveActivityConsentAttempt = nil
         retireWidgetFirstKeyTask()
-        confirmedWidgetConsent = nil; completedWidgetFirstKeyOperation = nil
+        confirmedWidgetConsent = nil; widgetPreparation?.acknowledgedOrigin = nil
         saveQueuedWidgetEnableIntent(nil)
         saveWidgetConsentIntent(nil)
         nativeWidgetPushOwner.bind(nil)
@@ -14212,7 +14229,6 @@ public final class DJConnectAppModel: ObservableObject {
         }
         retireWidgetFirstKeyTask()
         confirmedWidgetConsent = nil
-        completedWidgetFirstKeyOperation = nil
         widgetPreparation = nil
         widgetConsentRetryAfter = nil
         saveQueuedWidgetEnableIntent(nil)
@@ -14245,7 +14261,7 @@ public final class DJConnectAppModel: ObservableObject {
     private func invalidateWidgetConsentEffect() {
         withdrawOnlineWidgetCustody()
         confirmedWidgetConsent = nil
-        completedWidgetFirstKeyOperation = nil
+        widgetPreparation?.acknowledgedOrigin = nil
         retireWidgetFirstKeyTask()
         nativeWidgetPushOwner.bind(nil)
     }
@@ -14270,7 +14286,7 @@ public final class DJConnectAppModel: ObservableObject {
     private func restoreWidgetConsentIntents(pairing: String) {
         if let intent = widgetConsentIntent, intent.pairing != pairing {
             widgetConsentIntent = nil; queuedWidgetEnableIntent = nil
-            confirmedWidgetConsent = nil; completedWidgetFirstKeyOperation = nil
+            confirmedWidgetConsent = nil; widgetPreparation?.acknowledgedOrigin = nil
         }
         if widgetConsentIntent == nil, let data = defaults.data(forKey: Self.widgetConsentIntentKey),
            let saved = try? JSONDecoder().decode(WidgetConsentIntent.self, from: data), saved.pairing == pairing {
@@ -14596,8 +14612,11 @@ public final class DJConnectAppModel: ObservableObject {
     private func beginWidgetFirstKeyEnrollment(_ intent: WidgetConsentIntent, client: DJConnectClient,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) {
         let sourceReference = widgetTrustSourceReference(intent)
-        guard !isDemoMode, !isPresentingLiveGuest, completedWidgetFirstKeyOperation != sourceReference,
+        let origin = neutralHTTPSOrigin(pairing: intent.pairing)
+        guard !isDemoMode, !isPresentingLiveGuest,
+              widgetPreparation?.isAcknowledged(source: sourceReference, on: origin) != true,
               widgetFirstKeyTaskOperation != sourceReference, isCurrent() else { return }
+        let reusesPreparedRole = widgetPreparation?.canReprepare(source: sourceReference, on: origin) == true
         guard let active = activeDJSession, active.runtimeState == "active",
               let profile = sessionHistory.authorizedProfileID, active.ownerProfileID == profile else {
             if activeDJSession?.runtimeState != "active" {
@@ -14646,27 +14665,30 @@ public final class DJConnectAppModel: ObservableObject {
             var phase = "first key"
             log(.debug, "WidgetKit enrollment started")
             do {
-                try await client.enrollWidgetFirstKey(sourceReference: sourceReference,
-                    renewedRegistration: intent.renewsRevokedRegistration == true ? intent.operationID : nil,
-                    apnsEnvironment: environment == .production ? .production : nil,
-                    installationProof: {
-                    guard isCurrent(),
-                          let issuer = self.trustedPairingIssuerBaseURL,
-                          let installID = self.defaults.string(forKey: self.haInstallIDKey), !installID.isEmpty,
-                          let pairingSession = self.defaults.string(forKey: self.pairingSessionIDKey),
-                          !pairingSession.isEmpty else { throw DJConnectError.invalidResponse }
-                    let response = try await self.requestTrustedIssuerBootstrapProof(baseURL: issuer, payload: .init(
-                        haInstallID: installID,
-                        integrationVersion: self.defaults.string(forKey: self.integrationVersionKey),
-                        identity: client.identity,
-                        pairingSessionID: pairingSession,
-                        appBundleID: Bundle.main.bundleIdentifier ?? "dev.djconnect.\(client.identity.clientType.rawValue)",
-                        pushEnvironment: environment
-                    ))
-                    guard isCurrent() else { throw CancellationError() }
-                    guard response.success else { throw DJConnectError.invalidResponse }
-                    return try Self.validatedIssuerBootstrapProof(response)
-                }, reportPhase: { phase = $0 }, isCurrent: isCurrent)
+                // A verified route change within the same pair does not replace the first-key role.
+                if !reusesPreparedRole {
+                    try await client.enrollWidgetFirstKey(sourceReference: sourceReference,
+                        renewedRegistration: intent.renewsRevokedRegistration == true ? intent.operationID : nil,
+                        apnsEnvironment: environment == .production ? .production : nil,
+                        installationProof: {
+                            guard isCurrent(),
+                                  let issuer = self.trustedPairingIssuerBaseURL,
+                                  let installID = self.defaults.string(forKey: self.haInstallIDKey), !installID.isEmpty,
+                                  let pairingSession = self.defaults.string(forKey: self.pairingSessionIDKey),
+                                  !pairingSession.isEmpty else { throw DJConnectError.invalidResponse }
+                            let response = try await self.requestTrustedIssuerBootstrapProof(baseURL: issuer, payload: .init(
+                                haInstallID: installID,
+                                integrationVersion: self.defaults.string(forKey: self.integrationVersionKey),
+                                identity: client.identity,
+                                pairingSessionID: pairingSession,
+                                appBundleID: Bundle.main.bundleIdentifier ?? "dev.djconnect.\(client.identity.clientType.rawValue)",
+                                pushEnvironment: environment
+                            ))
+                            guard isCurrent() else { throw CancellationError() }
+                            guard response.success else { throw DJConnectError.invalidResponse }
+                            return try Self.validatedIssuerBootstrapProof(response)
+                        }, reportPhase: { phase = $0 }, isCurrent: isCurrent)
+                }
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 phase = "consent readback"
                 let observed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: isCurrent)
@@ -14692,10 +14714,10 @@ public final class DJConnectAppModel: ObservableObject {
                     isCurrent() && self?.neutralHTTPSOrigin(pairing: intent.pairing) == origin
                 }
                 if self.widgetPreparation?.source != sourceReference {
-                    self.widgetPreparation = (sourceReference, origin,
-                        DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)))
+                    self.widgetPreparation = WidgetSurfacePreparation(source: sourceReference,
+                        operation: DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)))
                 }
-                guard let preparation = self.widgetPreparation, preparation.origin == origin else { return }
+                guard let preparation = self.widgetPreparation else { return }
                 // Core owns the original prepared scope. Reuse its operation
                 // after a lost reply instead of opening a second purpose.
                 phase = "surface preparation"
@@ -14703,7 +14725,7 @@ public final class DJConnectAppModel: ObservableObject {
                     sessionID: session, operationID: preparation.operation, isCurrent: surfaceCurrent
                 )
                 guard surfaceCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
-                self.completedWidgetFirstKeyOperation = sourceReference
+                self.widgetPreparation?.acknowledgedOrigin = origin
                 self.lastAutomaticPassiveQueryAt = nil
                 self.scheduleAutomaticPassiveSessionSurfaces()
                 log(.debug, "WidgetKit surface preparation completed")
@@ -14774,16 +14796,16 @@ public final class DJConnectAppModel: ObservableObject {
         owner.observe(candidate)
         let generation = owner.observationGeneration
         if role == .widget {
-            guard let intent = widgetConsentIntent, let origin = neutralHTTPSOrigin(pairing: intent.pairing),
-                  let preparation = widgetPreparation, preparation.origin == origin else { return }
+            guard let intent = widgetConsentIntent, let origin = neutralHTTPSOrigin(pairing: intent.pairing) else { return }
             let source = widgetTrustSourceReference(intent)
-            guard preparation.source == source, completedWidgetFirstKeyOperation == source else { return }
+            guard widgetPreparation?.isAcknowledged(source: source, on: origin) == true else { return }
             let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
             owner.registerOnline(using: client, observationGeneration: generation, lockedDisplay: false) { [weak self] in
                 guard let self, let current = self.widgetConsentIntent else { return false }
                 return self.isAppInForeground && self.nativePushConsentGeneration(.widget) == intent.operationID &&
                     self.neutralHTTPSOrigin(pairing: intent.pairing) == origin &&
-                    self.completedWidgetFirstKeyOperation == source && self.widgetTrustSourceReference(current) == source &&
+                    self.widgetPreparation?.isAcknowledged(source: source, on: origin) == true &&
+                    self.widgetTrustSourceReference(current) == source &&
                     self.activeDJSession?.id == session && self.activeDJSession?.runtimeState == "active" &&
                     self.profileDJSettings.active && self.profileDJSettings.response?.binding == binding
             }
