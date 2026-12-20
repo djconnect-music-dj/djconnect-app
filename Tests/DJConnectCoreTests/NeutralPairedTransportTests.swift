@@ -268,7 +268,7 @@ import Testing
         let stale = try NeutralPairedTransportStatus(body: Data(
             #"{"version":1,"state":"stale","expires_at_ms":42}"#.utf8))
         let registered = try NeutralPairedTransportStatus(body: Data(
-            #"{"version":1,"state":"registered","expires_at_ms":42}"#.utf8))
+            #"{"version":1,"state":"registered","expires_at_ms":600000}"#.utf8))
         var calls = 0
         func unavailable() async throws -> Int {
             calls += 1
@@ -283,9 +283,17 @@ import Testing
         #expect(restored == 84)
         let stillRegistered = try await registered.restoreEvidenceReply(hasRetainedEvidence: false, exchange: unavailable)
         #expect(stillRegistered == nil)
-        let alreadyRetained = try await registered.restoreEvidenceReply(hasRetainedEvidence: true, exchange: unavailable)
+        let alreadyRetained = try await registered.restoreEvidenceReply(
+            hasRetainedEvidence: true, now: 299_999, exchange: unavailable)
         #expect(alreadyRetained == nil)
         #expect(calls == 2)
+        let renewed = try await registered.restoreEvidenceReply(
+            hasRetainedEvidence: true, now: 300_000, exchange: { 900_000 })
+        #expect(renewed == 900_000)
+        let stillValid = try await registered.restoreEvidenceReply(
+            hasRetainedEvidence: true, now: 300_001, exchange: unavailable)
+        #expect(stillValid == nil)
+        #expect(calls == 3)
         await #expect(throws: CancellationError.self) {
             try await registered.restoreEvidenceReply(hasRetainedEvidence: false, exchange: { () async throws -> Int in
                 throw CancellationError()

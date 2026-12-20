@@ -215,6 +215,9 @@ enum NeutralPairedTransportBootstrapReply: Equatable {
 /// Server status is comparison data for this one original. It cannot confer
 /// SDK, assertion or push authority. An unknown response must remain closed.
 struct NeutralPairedTransportStatus {
+    // Core and Relay independently enforce the server-side renewal window.
+    private static let renewalLeadMilliseconds: Int64 = 300_000
+
     enum State: String {
         case absent, pending, registered, expired, stale, retired
         case expiredUnregistered = "expired_unregistered"
@@ -242,12 +245,15 @@ struct NeutralPairedTransportStatus {
     }
 
     @MainActor func restoreEvidenceReply<Reply>(hasRetainedEvidence: @autoclosure () throws -> Bool,
+                                               now: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
                                                exchange: @MainActor () async throws -> Reply) async throws -> Reply? {
         if state == .stale {
             // An expired server receipt can only be used after verified recovery.
             return try await exchange()
         }
-        guard state == .registered, try !hasRetainedEvidence() else { return nil }
+        guard state == .registered, let expiry else { return nil }
+        let renewalDue = expiry - max(0, now) <= Self.renewalLeadMilliseconds
+        guard try !hasRetainedEvidence() || renewalDue else { return nil }
         do {
             return try await exchange()
         } catch is CancellationError {
