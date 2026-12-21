@@ -96,7 +96,14 @@ private final class BoundedHTTPReply:NSObject,URLSessionDataDelegate,@unchecked 
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:(any Error)?) {
         let outcome:Result<DJConnectBoundedHTTPTransport.Response,any Error> = lock.withLock {
-            guard result == nil,error == nil,isCurrent(),let mime,let statusCode,
+            guard result == nil, isCurrent() else { return .failure(DJConnectError.invalidResponse) }
+            // A temporary connection failure carries no evidence that the remote
+            // projection or its authorization changed. Never return partial bytes.
+            if let network = error as? URLError,
+               [.networkConnectionLost, .notConnectedToInternet, .timedOut].contains(network.code) {
+                return .failure(URLError(network.code))
+            }
+            guard error == nil, let mime, let statusCode,
                   expectedLength < 0 || expectedLength == body.count else { return .failure(DJConnectError.invalidResponse) }
             return .success(.init(data:body,mime:mime,statusCode:statusCode))
         }

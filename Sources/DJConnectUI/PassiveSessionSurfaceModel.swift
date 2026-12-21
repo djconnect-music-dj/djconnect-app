@@ -401,7 +401,12 @@ import DJConnectCore
         // Stage renewed metadata with still-authorized pixels from the same asset.
         let originalCache: DJConnectPassiveSurfaceCache
         if let previous, p.hasSameOriginalObservation(as: previous.projection, at: now) {
-            originalCache = try previous.staging(pixels: pixels, at: now)
+            // Cover preparation and withdrawal can change on a pure read of
+            // the same publication. Keep the original receive clock, but use
+            // the newly authorized artwork descriptors and matching pixels.
+            let refreshed = try DJConnectPassiveSurfaceCache(projection: p.removingExpiredFields(at: now),
+                at: previous.receivedAt, uptime: previous.receivedUptime)
+            originalCache = try refreshed.staging(pixels: pixels, at: now)
         } else {
             originalCache = try DJConnectPassiveSurfaceCache(projection: p.removingExpiredFields(at: now),
                 at: originalClock.wall, uptime: originalClock.uptime).staging(pixels: pixels, at: now)
