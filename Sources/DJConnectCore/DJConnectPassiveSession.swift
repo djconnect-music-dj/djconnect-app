@@ -288,6 +288,27 @@ public struct DJConnectPassiveSession: Codable, Equatable, Hashable, Sendable {
     public func currentPlayback(at now: Date) -> NowPlaying? {
         isCurrent(at: now) && now_playing?.isCurrent(at: now) == true ? now_playing : nil
     }
+    func admittingOnlineWidgetCover(_ cover: Artwork, at now: Date) throws -> Self {
+        guard surface == .widget, schema_version == 4, artwork.isEmpty, cover.slot == "now_playing",
+              cover.image_path == "/api/djconnect/v1/push/surface/widget/read-cover-v1",
+              isCurrent(at: now), let track = currentPlayback(at: now), cover.subject.uri == track.subject_uri,
+              cover.isCurrent(at: now), let coverExpiry = DJConnectHistoryEntry.date(cover.expires_at),
+              let frameExpiry = DJConnectHistoryEntry.date(expires_at),
+              let trackExpiry = DJConnectHistoryEntry.date(track.expires_at),
+              coverExpiry <= min(frameExpiry, trackExpiry) else { throw DJConnectError.invalidResponse }
+        // The existing renderer consumes only validated pixel data and this
+        // local descriptor. The extension never uses the foreground image path.
+        let local = Artwork(slot: cover.slot, asset_id: cover.asset_id, subject: cover.subject, role: cover.role,
+            media_revision: cover.media_revision, captured_at: cover.captured_at, expires_at: cover.expires_at,
+            source_url: cover.source_url, attribution: cover.attribution, alt_text: cover.alt_text, width: cover.width,
+            height: cover.height, crop_allowed: cover.crop_allowed, usage_basis: cover.usage_basis,
+            image_path: "/api/djconnect/v1/session/surface/image/\(session_id)/\(cover.asset_id)", rights: cover.rights)
+        var result = self
+        result.artwork = [local]; result.artwork_status = .init(state: "available", reason: "qualified")
+        guard result.isValid else { throw DJConnectError.invalidResponse }
+        return result
+    }
+
     public func currentArtwork(slot: String, at now: Date) -> Artwork? {
         guard isCurrent(at: now), slot == "contribution" ? currentContribution(at: now) != nil : currentPlayback(at: now) != nil else { return nil }
         return artwork.first { $0.slot == slot && $0.isCurrent(at: now) }
