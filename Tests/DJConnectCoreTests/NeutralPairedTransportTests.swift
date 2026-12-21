@@ -9,6 +9,63 @@ import Testing
     private let operation = "fixture-operation"
     private let environment = "sandbox"
 
+    @Test func activityReadinessRecoversAfterTwoUnavailableReads() async throws {
+        var attempts = 0
+        var delays: [Duration] = []
+        let response = try await DJConnectOrdinaryLiveActivityTerminalReadiness.readWithAvailabilityRetry(
+            isCurrent: { true }, sleep: { delays.append($0) }
+        ) {
+            attempts += 1
+            if attempts <= 2 { throw DJConnectError.server(statusCode: 503, message: nil) }
+            return Data([1])
+        }
+        #expect(response == Data([1]))
+        #expect(attempts == 3)
+        #expect(delays == [.milliseconds(400), .seconds(1)])
+    }
+
+    @Test func activityReadinessDoesNotRetryAnAuthorizationFailure() async {
+        var attempts = 0
+        await #expect(throws: DJConnectError.self) {
+            try await DJConnectOrdinaryLiveActivityTerminalReadiness.readWithAvailabilityRetry(
+                isCurrent: { true }, sleep: { _ in Issue.record("An authorization failure must not retry") }
+            ) {
+                attempts += 1
+                throw DJConnectError.server(statusCode: 403, message: nil)
+            }
+        }
+        #expect(attempts == 1)
+    }
+
+    @Test func activityReadinessDoesNotRetryAfterTheOriginalScopeCloses() async {
+        var current = true
+        var attempts = 0
+        await #expect(throws: CancellationError.self) {
+            try await DJConnectOrdinaryLiveActivityTerminalReadiness.readWithAvailabilityRetry(
+                isCurrent: { current }, sleep: { _ in current = false }
+            ) {
+                attempts += 1
+                throw DJConnectError.server(statusCode: 503, message: nil)
+            }
+        }
+        #expect(attempts == 1)
+    }
+
+    @Test func activityReadinessAvailabilityRetryIsBounded() async {
+        var attempts = 0
+        var delays: [Duration] = []
+        await #expect(throws: DJConnectError.self) {
+            try await DJConnectOrdinaryLiveActivityTerminalReadiness.readWithAvailabilityRetry(
+                isCurrent: { true }, sleep: { delays.append($0) }
+            ) {
+                attempts += 1
+                throw DJConnectError.server(statusCode: 503, message: nil)
+            }
+        }
+        #expect(attempts == 4)
+        #expect(delays == [.milliseconds(400), .seconds(1), .seconds(2)])
+    }
+
     private func fields(now: Int64) -> ([String: DirectRichWireJSON], [String: DirectRichWireJSON]) {
         let challenge: [String: DirectRichWireJSON] = [
             "version": .integer(1), "audience": .string("djconnect-installation-paired-transport"),

@@ -1255,6 +1255,24 @@ public struct DJConnectOrdinaryLiveActivityTerminalReadiness: Sendable {
     fileprivate let transportOperation: String
     fileprivate let environment: String
     fileprivate let expiresAt: ContinuousClock.Instant
+
+    @MainActor static func readWithAvailabilityRetry(
+        isCurrent: () -> Bool,
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        exchange: () async throws -> Data
+    ) async throws -> Data {
+        // Every attempt is a fresh read. Registration and confirmation are single-use.
+        for delay: Duration in [.milliseconds(400), .seconds(1), .seconds(2)] {
+            guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+            do {
+                return try await exchange()
+            } catch DJConnectError.server(statusCode: 503, message: _) {
+                try await sleep(delay)
+            }
+        }
+        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        return try await exchange()
+    }
 }
 
 extension DJConnectClient {
@@ -1284,14 +1302,10 @@ extension DJConnectClient {
             URLQueryItem(name: "consent_revision", value: String(consentRevision)),
             URLQueryItem(name: "platform", value: platform), URLQueryItem(name: "apns_environment", value: environment),
             URLQueryItem(name: "transport_operation_id", value: pairedKey.operation)]
-        let response: Data
-        do {
-            response = try await ordinaryActivityExchange("readiness", body: nil, token: token, transport: transport,
-                query: query, current: current)
-        } catch DJConnectError.server(statusCode: 503, message: _) {
-            try await Task.sleep(for: .milliseconds(400))
-            guard current(), ContinuousClock.now < expiry else { throw CancellationError() }
-            response = try await ordinaryActivityExchange("readiness", body: nil, token: token, transport: transport,
+        let response = try await DJConnectOrdinaryLiveActivityTerminalReadiness.readWithAvailabilityRetry(
+            isCurrent: { current() && ContinuousClock.now < expiry }
+        ) {
+            try await ordinaryActivityExchange("readiness", body: nil, token: token, transport: transport,
                 query: query, current: current)
         }
         guard current(), ContinuousClock.now < expiry else { throw CancellationError() }
