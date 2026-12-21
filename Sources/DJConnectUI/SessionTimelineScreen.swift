@@ -1943,12 +1943,14 @@ struct SessionEntryView: View, Equatable {
                                 entryArtwork
                             } detail: {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    if horizontalPlayback { playbackDescription }
-                                    else { contributionDescription }
+                                    Group {
+                                        if horizontalPlayback { playbackDescription }
+                                        else { contributionDescription }
+                                    }
+                                    .padding(.trailing, replayAction != nil ? 88 : 40)
                                     entryMetadata(alignedWithText: true)
                                 }
                             }
-                            .padding(.trailing, replayAction != nil ? 88 : 40)
                         } else {
                             entryArtwork
                             contributionDescription
