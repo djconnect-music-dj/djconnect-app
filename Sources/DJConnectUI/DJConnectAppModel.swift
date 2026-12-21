@@ -979,14 +979,16 @@ struct WidgetSurfacePreparation {
     let source: String
     let operation: String
     var acknowledgedOrigin: URL? = nil
+    var firstKeyEvidence: DJConnectClient.WidgetFirstKeyEvidence? = nil
 
     func isAcknowledged(source: String, on origin: URL?) -> Bool {
-        guard let origin else { return false }
+        guard let origin, firstKeyEvidence?.expired != true else { return false }
         return self.source == source && acknowledgedOrigin == origin
     }
 
     func work(source: String, on origin: URL?) -> Work {
-        guard self.source == source, let acknowledgedOrigin else { return .enroll }
+        guard self.source == source, firstKeyEvidence?.expired != true,
+              let acknowledgedOrigin else { return .enroll }
         guard let origin, acknowledgedOrigin != origin else { return .idle }
         return .reprepare
     }
@@ -14668,8 +14670,9 @@ public final class DJConnectAppModel: ObservableObject {
             log(.debug, "WidgetKit enrollment started")
             do {
                 // A verified route change within the same pair does not replace the first-key role.
+                let evidence: DJConnectClient.WidgetFirstKeyEvidence?
                 if work == .enroll {
-                    try await client.enrollWidgetFirstKey(sourceReference: sourceReference,
+                    evidence = try await client.enrollWidgetFirstKey(sourceReference: sourceReference,
                         renewedRegistration: intent.renewsRevokedRegistration == true ? intent.operationID : nil,
                         apnsEnvironment: environment == .production ? .production : nil,
                         installationProof: {
@@ -14690,6 +14693,8 @@ public final class DJConnectAppModel: ObservableObject {
                             guard response.success else { throw DJConnectError.invalidResponse }
                             return try Self.validatedIssuerBootstrapProof(response)
                         }, reportPhase: { phase = $0 }, isCurrent: isCurrent)
+                } else {
+                    evidence = nil
                 }
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
                 phase = "consent readback"
@@ -14715,9 +14720,11 @@ public final class DJConnectAppModel: ObservableObject {
                 let surfaceCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
                     isCurrent() && self?.neutralHTTPSOrigin(pairing: intent.pairing) == origin
                 }
-                if self.widgetPreparation?.source != sourceReference {
+                if self.widgetPreparation?.source != sourceReference
+                    || (evidence != nil && self.widgetPreparation?.firstKeyEvidence?.operationID != evidence?.operationID) {
                     self.widgetPreparation = WidgetSurfacePreparation(source: sourceReference,
-                        operation: DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)))
+                        operation: DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)),
+                        firstKeyEvidence: evidence)
                 }
                 guard let preparation = self.widgetPreparation else { return }
                 // Core owns the original prepared scope. Reuse its operation

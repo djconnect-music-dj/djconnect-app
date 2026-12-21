@@ -501,7 +501,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private let watchWidgetOnlinePushOwner = DJConnectSurfacePushTaskOwner(role: .widget)
     private let watchWidgetRegistrationInstance = UUID().uuidString
     private var preparedWatchWidgetSource: String?
-    private var watchWidgetPreparation: (source: String, operation: String)?
+    private var preparedWatchWidgetEvidence: DJConnectClient.WidgetFirstKeyEvidence?
+    private var watchWidgetPreparation: (source: String, operation: String, firstKeyOperation: String)?
     private var watchWidgetEnrollmentRetryAfter = Date.distantPast
     private typealias WatchWidgetPushChoice = DJConnectWatchWidgetConsent.PushChoice
     @AppStorage("DJConnectWatchWidgetPushChoice.v1") private var watchWidgetPushChoiceData: Data?
@@ -1283,6 +1284,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         clearOwnWatchWidget()
         if removedRetainedRead { WidgetCenter.shared.reloadAllTimelines() }
         preparedWatchWidgetSource = nil
+        preparedWatchWidgetEvidence = nil
         watchWidgetPreparation = nil
         watchWidgetEnrollmentRetryAfter = .distantPast
         UserDefaults.standard.removeObject(forKey: DJConnectWatchWidgetConsent.storageKey)
@@ -1530,14 +1532,14 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 let source = fields.map { "\($0.utf8.count):\($0)" }.joined()
                 let reference = SHA256.hash(data: Data(source.utf8))
                     .map { String(format: "%02x", $0) }.joined()
-                if self.preparedWatchWidgetSource != reference {
+                if self.preparedWatchWidgetSource != reference || self.preparedWatchWidgetEvidence?.expired == true {
                     if choice.firstKeyRenewalOperationID != nil {
                         let renewed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
                         guard current(), self.watchWidgetPushChoice?.operationID == choice.operationID,
                               renewed.enabled, renewed.epoch == consentEpoch, renewed.revision == consent.revision else { return }
                     }
                     phase = "first key"
-                    try await client.enrollWidgetFirstKey(sourceReference: reference,
+                    let evidence = try await client.enrollWidgetFirstKey(sourceReference: reference,
                         renewedRegistration: choice.firstKeyRenewalOperationID, apnsEnvironment: environment,
                         installationProof: { [weak self] in
                         guard let self, current() else { throw CancellationError() }
@@ -1558,14 +1560,17 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                         return
                     }
                     phase = "surface preparation"
-                    if self.watchWidgetPreparation?.source != reference {
+                    if self.watchWidgetPreparation?.source != reference
+                        || self.watchWidgetPreparation?.firstKeyOperation != evidence.operationID {
                         self.watchWidgetPreparation = (reference,
-                            DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)))
+                            DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)),
+                            evidence.operationID)
                     }
                     guard let operation = self.watchWidgetPreparation?.operation else { return }
                     try await client.prepareNativeWidgetSurface(sessionID: scope.session, operationID: operation, isCurrent: current)
                     guard current() else { return }
                     self.preparedWatchWidgetSource = reference
+                    self.preparedWatchWidgetEvidence = evidence
                 }
                 let operatingSystem = ProcessInfo.processInfo.operatingSystemVersion
                 guard let registrationScope = DJConnectSurfacePushTaskOwner.Scope(
@@ -1607,6 +1612,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         superseded.confirmed = false
         superseded.consentEpochSuperseded = true
         preparedWatchWidgetSource = nil
+        preparedWatchWidgetEvidence = nil
         watchWidgetPreparation = nil
         if choice.enabled { watchWidgetPushChoice = superseded }
         else { watchWidgetPushWithdrawal = superseded }
@@ -1627,6 +1633,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         // chosen replacement attempts revision zero.
         clearOwnWatchWidget()
         preparedWatchWidgetSource = nil
+        preparedWatchWidgetEvidence = nil
         watchWidgetPreparation = nil
         watchWidgetEnrollmentRetryAfter = .distantPast
         watchWidgetPushChoice = renewal

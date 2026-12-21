@@ -25,6 +25,7 @@ import Foundation
         let ownerCurrent: @MainActor () -> Bool
         let current: @MainActor (DJConnectClient.WidgetFirstKeyChallenge) -> Bool
         var canReplaceExpiredUnsubmittedAttempt: @MainActor (DJConnectClient.WidgetFirstKeyChallenge, Int64) -> Bool = { _, _ in false }
+        var canReplaceExpiredSubmittedAttempt: @MainActor (Record, Int64) -> Bool = { _, _ in false }
         let generateKey: @MainActor () async throws -> String
         let attestKey: @MainActor (String, Data) async throws -> Data
         let register: @MainActor (DJConnectClient.WidgetFirstKeyChallenge, String, Data) async throws -> Data
@@ -61,10 +62,14 @@ import Foundation
             try validate(previous)
             let cooldown = previous.replacesUnsubmittedOperationID == nil ? 0 : replacementCooldownMilliseconds
             let (retryAfter, overflow) = previous.challenge.expiresAtMS.addingReportingOverflow(cooldown)
-            if [.attestationStarted, .proofReady].contains(previous.phase), previous.receipt == nil, !overflow,
-               ports.canReplaceExpiredUnsubmittedAttempt(previous.challenge, retryAfter) {
-                // Both phases precede the durable registrationStarted write.
-                // Use a fresh challenge and key without repeating the old SDK call.
+            let expiredUnsubmitted = [.attestationStarted, .proofReady].contains(previous.phase)
+                && previous.receipt == nil && !overflow
+                && ports.canReplaceExpiredUnsubmittedAttempt(previous.challenge, retryAfter)
+            let expiredSubmitted = [.registrationStarted, .registered].contains(previous.phase)
+                && !overflow && ports.canReplaceExpiredSubmittedAttempt(previous, retryAfter)
+            if expiredUnsubmitted || expiredSubmitted {
+                // A fresh server challenge is required before replacing the
+                // journal. The submitted proof is never replayed.
                 abandonedOperation = previous.challenge.operationID
                 priorAbandonedOperation = previous.replacesUnsubmittedOperationID
             } else {

@@ -743,6 +743,14 @@ public final class DJConnectClient: Sendable {
                          pairingBinding: pairingBinding)
         }
 
+        func receiptEvidenceExpiry(_ data: Data) -> Int64? {
+            guard (try? validateReceipt(data)) != nil,
+                  let fields = try? RendezvousFlatJSON.parse(data, maximumBytes: 4096),
+                  case let .integer(evidence)? = fields["apple_evidence_expires_at_ms"],
+                  case let .integer(status)? = fields["apple_status_expires_at_ms"] else { return nil }
+            return min(evidence, status)
+        }
+
         func validateReceipt(_ data: Data) throws {
             var fields = try RendezvousFlatJSON.parse(data, maximumBytes: 4096)
             guard case let .string(generation)? = fields.removeValue(forKey: "registry_generation"),
@@ -860,9 +868,20 @@ public final class DJConnectClient: Sendable {
 
     @MainActor private static var widgetFirstKeyInFlight = false
 
+    public struct WidgetFirstKeyEvidence: Sendable {
+        public let operationID: String
+        public let expiresAtMS: Int64?
+
+        public var expired: Bool {
+            guard let expiresAtMS else { return false }
+            return expiresAtMS <= Int64(Date().timeIntervalSince1970 * 1000)
+        }
+    }
+
     /// Ordinary first trust owns durable one-shot SDK phases. A checkpoint
     /// supplies neither a new SDK original nor a surface/clock admission.
     @MainActor
+    @discardableResult
     public func enrollWidgetFirstKey(
         sourceReference: String? = nil,
         renewedRegistration: UUID? = nil,
@@ -870,7 +889,7 @@ public final class DJConnectClient: Sendable {
         installationProof: (@MainActor @Sendable () async throws -> String)? = nil,
         reportPhase: @escaping @MainActor @Sendable (String) -> Void = { _ in },
         isCurrent: @escaping @MainActor @Sendable () -> Bool
-    ) async throws {
+    ) async throws -> WidgetFirstKeyEvidence {
         #if canImport(DeviceCheck) && (os(macOS) || ((os(iOS) || os(watchOS)) && !targetEnvironment(simulator)))
         #if os(macOS)
         guard #available(macOS 27.0, *) else { throw DJConnectError.invalidResponse }
@@ -927,6 +946,11 @@ public final class DJConnectClient: Sendable {
             return try JSONDecoder().decode(WidgetFirstKeyOperation.Record.self,from:bytes)
         }
         let originalRecord = try loadOriginal()
+        let expiredRegisteredEvidence: @MainActor (WidgetFirstKeyOperation.Record) -> Bool = { record in
+            guard record.phase == .registered, let receipt = record.receipt,
+                  let expiry = record.challenge.receiptEvidenceExpiry(receipt) else { return false }
+            return expiry <= Int64(Date().timeIntervalSince1970 * 1000)
+        }
         let requiresReauthorization = originalRecord?.phase == .registered
             || originalRecord?.phase == .registrationStarted
         let ports = WidgetFirstKeyOperation.Ports(load: loadOriginal, save: { record in
@@ -941,6 +965,11 @@ public final class DJConnectClient: Sendable {
         }, canReplaceExpiredUnsubmittedAttempt: { expired, retryAfter in
             ownerCurrent() && expired.pairingBinding == binding
                 && Int64(Date().timeIntervalSince1970 * 1000) >= retryAfter
+        }, canReplaceExpiredSubmittedAttempt: { record, retryAfter in
+            guard ownerCurrent(), record.challenge.pairingBinding == binding,
+                  Int64(Date().timeIntervalSince1970 * 1000) >= retryAfter else { return false }
+            return (record.phase == .registrationStarted && record.receipt == nil)
+                || expiredRegisteredEvidence(record)
         }, generateKey: {
             reportPhase("first key generation")
             return try await service.generateKey()
@@ -955,12 +984,14 @@ public final class DJConnectClient: Sendable {
             reportPhase("first key status")
             return try await self.recoverWidgetFirstKey(challenge, isCurrent: isCurrent)
         })
-        if originalRecord?.phase != .registered || originalRecord?.receipt == nil {
+        let retainsCurrentReceipt = originalRecord.map {
+            $0.phase == .registered && $0.receipt != nil && !expiredRegisteredEvidence($0)
+        } ?? false
+        if !retainsCurrentReceipt {
             try await WidgetFirstKeyOperation.run(ports)
         }
-        // Only a previously submitted registration can enter reauthorization.
-        // A replacement for an unsubmitted proof completes fresh registration.
-        if requiresReauthorization {
+        // A replacement already completed the fresh registration path.
+        if requiresReauthorization, try loadOriginal()?.challenge.operationID == originalRecord?.challenge.operationID {
             reportPhase("reauthorization")
             guard var original = try loadOriginal(), original.phase == .registered,
                   original.challenge.pairingBinding == binding, let receipt = original.receipt,
@@ -1018,6 +1049,9 @@ public final class DJConnectClient: Sendable {
             try await WidgetReauthorizationOperation.run(key:key,receipt:receipt,
                 priorProjectPublication: projectRelease == nil ? nil : previousPublication, ports:reauth)
         }
+        guard ownerCurrent(), let saved = try loadOriginal(), saved.phase == .registered,
+              let receipt = saved.receipt else { throw DJConnectError.invalidResponse }
+        return .init(operationID: saved.challenge.operationID, expiresAtMS: saved.challenge.receiptEvidenceExpiry(receipt))
         #else
         throw DJConnectError.invalidResponse
         #endif
