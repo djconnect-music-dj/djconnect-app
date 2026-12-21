@@ -1321,6 +1321,28 @@ private func passiveProgressV3Response(at now: Date? = nil) throws -> DJConnectP
     #expect(image.image.width == cover.width && image.image.height == cover.height)
 }
 
+@Test func widgetPreparationRequiresANewAcknowledgmentOnTheVerifiedOrigin() throws {
+    let previous = try #require(URL(string: "https://previous.example.test"))
+    let replacement = try #require(URL(string: "https://replacement.example.test"))
+    var preparation = WidgetSurfacePreparation(source: "paired-session-consent", operation: "original-operation")
+    #expect(!preparation.isAcknowledged(source: preparation.source, on: previous))
+    #expect(preparation.work(source: preparation.source, on: replacement) == .enroll)
+
+    preparation.acknowledgedOrigin = previous
+    #expect(preparation.isAcknowledged(source: preparation.source, on: previous))
+    #expect(!preparation.isAcknowledged(source: preparation.source, on: replacement))
+    #expect(preparation.work(source: preparation.source, on: previous) == .idle)
+    #expect(preparation.work(source: preparation.source, on: replacement) == .reprepare)
+    #expect(preparation.work(source: preparation.source, on: nil) == .idle)
+    #expect(preparation.work(source: "different-session-consent", on: replacement) == .enroll)
+
+    preparation.acknowledgedOrigin = replacement
+    #expect(preparation.operation == "original-operation")
+    #expect(preparation.isAcknowledged(source: preparation.source, on: replacement))
+    #expect(!preparation.isAcknowledged(source: preparation.source, on: previous))
+    #expect(!preparation.isAcknowledged(source: "different-session-consent", on: replacement))
+}
+
 @Test func widgetConsentCoalescesSessionAndPlacementDuringRead() {
     var queue = WidgetConsentRefreshQueue()
     let operation = UUID()

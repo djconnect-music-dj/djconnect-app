@@ -73,6 +73,69 @@ import Testing
         }
     }
 
+    @Test func lostReceiptRecoveryUsesTheOriginalExpiredChallengeAndStagedProof() throws {
+        let now: Int64 = 1_798_000_000_000
+        let (challenge, original) = fields(now: now - 120_000)
+        let retained = try parse(challenge: challenge, original: original, now: now, metadataOnly: true)
+        #expect(!retained.isCurrent)
+        let key = Data(repeating: 3, count: 32).base64EncodedString()
+        let proof = Data([1, 2])
+        let submitted = try retained.registration(key: key, proof: proof)
+        #expect(try retained.receiptRecoveryRegistration(key: key, proof: proof, established: nil) == submitted)
+        #expect(try retained.receiptRecoveryRegistration(key: key, proof: proof, established: (operation, key)) == submitted)
+        #expect(throws: DJConnectError.invalidResponse) {
+            try retained.receiptRecoveryRegistration(key: key, proof: proof, established: ("replaced-operation", key))
+        }
+        #expect(throws: DJConnectError.invalidResponse) {
+            try retained.receiptRecoveryRegistration(key: key, proof: proof,
+                established: (operation, Data(repeating: 4, count: 32).base64EncodedString()))
+        }
+        let digest = retained.clientDataHash.map { String(format: "%02x", $0) }.joined()
+        let expiry = now + 360_000
+        var receipt: [String: DirectRichWireJSON] = [
+            "version": .integer(1), "state": .string("registered"),
+            "audience": .string(NeutralPairedTransportChallenge.audience), "operation_id": .string(operation),
+            "ha_install_id": .string(expectedInstallation), "install_credential_id": .string("fixture-credential"),
+            "pairing_generation": .string("fixture-pair"), "core_key_thumbprint": .string(String(repeating: "d", count: 64)),
+            "client_type": .string("ios"), "apns_environment": .string(environment),
+            "transcript_sha256": .string(digest), "evidence_expires_at_ms": .integer(expiry),
+        ]
+        var response: [String: DirectRichWireJSON] = [
+            "version": .integer(1), "state": .string("retained"),
+            "expires_at_ms": .integer(expiry), "receipt": .object(receipt),
+        ]
+        let data = try DirectRichWireJSON.object(response).canonicalData()
+        #expect(try retained.recoveredReceipt(data, now: now) == DirectRichWireJSON.object(receipt).canonicalData())
+        #expect(throws: DJConnectError.invalidResponse) { try retained.recoveredReceipt(data, now: expiry) }
+        response["expires_at_ms"] = .integer(expiry + 1)
+        #expect(throws: DJConnectError.invalidResponse) {
+            try retained.recoveredReceipt(DirectRichWireJSON.object(response).canonicalData(), now: now)
+        }
+        response["expires_at_ms"] = .integer(expiry)
+        response["receipt"] = nil
+        #expect(throws: DJConnectError.invalidResponse) {
+            try retained.recoveredReceipt(DirectRichWireJSON.object(response).canonicalData(), now: now)
+        }
+        receipt["transcript_sha256"] = .string(String(repeating: "a", count: 64))
+        response["receipt"] = .object(receipt)
+        #expect(throws: DJConnectError.invalidResponse) {
+            try retained.recoveredReceipt(DirectRichWireJSON.object(response).canonicalData(), now: now)
+        }
+    }
+
+    @Test func lostReceiptRecoveryNegotiatesOnlyForRegisteredOrStaleIOS() throws {
+        for state in ["absent", "pending", "registered", "expired", "expired_unregistered", "stale", "retired"] {
+            let status = try NeutralPairedTransportStatus(body: DirectRichWireJSON.object([
+                "version": .integer(1), "state": .string(state),
+                "expires_at_ms": state == "absent" ? .null : .integer(42),
+            ]).canonicalData())
+            #expect(status.needsLostReceiptRecovery(clientType: "ios", hasSavedReceipt: false) ==
+                (state == "registered" || state == "stale"))
+            #expect(!status.needsLostReceiptRecovery(clientType: "ios", hasSavedReceipt: true))
+            #expect(!status.needsLostReceiptRecovery(clientType: "macos", hasSavedReceipt: false))
+        }
+    }
+
     @Test func nativeMacProfileIsBoundInBothSignedObjectsAndBothResponses() throws {
         typealias Profile = NeutralPairedTransportAttestationProfile
         let now: Int64 = 1_798_000_000_000
@@ -268,7 +331,7 @@ import Testing
         let stale = try NeutralPairedTransportStatus(body: Data(
             #"{"version":1,"state":"stale","expires_at_ms":42}"#.utf8))
         let registered = try NeutralPairedTransportStatus(body: Data(
-            #"{"version":1,"state":"registered","expires_at_ms":42}"#.utf8))
+            #"{"version":1,"state":"registered","expires_at_ms":600000}"#.utf8))
         var calls = 0
         func unavailable() async throws -> Int {
             calls += 1
@@ -283,9 +346,17 @@ import Testing
         #expect(restored == 84)
         let stillRegistered = try await registered.restoreEvidenceReply(hasRetainedEvidence: false, exchange: unavailable)
         #expect(stillRegistered == nil)
-        let alreadyRetained = try await registered.restoreEvidenceReply(hasRetainedEvidence: true, exchange: unavailable)
+        let alreadyRetained = try await registered.restoreEvidenceReply(
+            hasRetainedEvidence: true, now: 299_999, exchange: unavailable)
         #expect(alreadyRetained == nil)
         #expect(calls == 2)
+        let renewed = try await registered.restoreEvidenceReply(
+            hasRetainedEvidence: true, now: 300_000, exchange: { 900_000 })
+        #expect(renewed == 900_000)
+        let stillValid = try await registered.restoreEvidenceReply(
+            hasRetainedEvidence: true, now: 300_001, exchange: unavailable)
+        #expect(stillValid == nil)
+        #expect(calls == 3)
         await #expect(throws: CancellationError.self) {
             try await registered.restoreEvidenceReply(hasRetainedEvidence: false, exchange: { () async throws -> Int in
                 throw CancellationError()

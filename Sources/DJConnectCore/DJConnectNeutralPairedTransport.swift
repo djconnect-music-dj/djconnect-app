@@ -149,12 +149,33 @@ struct NeutralPairedTransportChallenge {
         ]).canonicalData()
     }
 
+    func receiptRecoveryRegistration(key: String, proof: Data, established: (operation: String, key: String)?) throws -> Data {
+        if let established {
+            guard established.operation == operationID, established.key == key else { throw DJConnectError.invalidResponse }
+        }
+        return try registration(key: key, proof: proof)
+    }
+
     func validateReceipt(_ bytes: Data, now: Int64 = Self.wallMilliseconds, forCustodyOnly: Bool = false) throws {
         guard var reply = try DirectRichWireJSON.parse(bytes, maximumBytes: 4_096).object,
               let expiry = reply.removeValue(forKey: "evidence_expires_at_ms")?.integer,
               expiry > 0, (forCustodyOnly || expiry > now), reply == receiptBinding else {
             throw DJConnectError.invalidResponse
         }
+    }
+
+    func recoveredReceipt(_ response: Data, now: Int64 = Self.wallMilliseconds) throws -> Data {
+        guard let fields = try DirectRichWireJSON.parse(response, maximumBytes: 4_096).object,
+              Set(fields.keys) == ["version", "state", "expires_at_ms", "receipt"],
+              fields["version"] == .integer(1), fields["state"] == .string("retained"),
+              let expiry = fields["expires_at_ms"]?.integer,
+              let receipt = fields["receipt"]?.object,
+              receipt["evidence_expires_at_ms"] == .integer(expiry) else {
+            throw DJConnectError.invalidResponse
+        }
+        let bytes = try DirectRichWireJSON.object(receipt).canonicalData()
+        try validateReceipt(bytes, now: now)
+        return bytes
     }
 
     func refreshedReceipt(_ original: Data, expiresAt: Int64, now: Int64 = Self.wallMilliseconds) throws -> Data {
@@ -215,6 +236,9 @@ enum NeutralPairedTransportBootstrapReply: Equatable {
 /// Server status is comparison data for this one original. It cannot confer
 /// SDK, assertion or push authority. An unknown response must remain closed.
 struct NeutralPairedTransportStatus {
+    // Core and Relay independently enforce the server-side renewal window.
+    private static let renewalLeadMilliseconds: Int64 = 300_000
+
     enum State: String {
         case absent, pending, registered, expired, stale, retired
         case expiredUnregistered = "expired_unregistered"
@@ -241,13 +265,20 @@ struct NeutralPairedTransportStatus {
         self.state = state
     }
 
+    func needsLostReceiptRecovery(clientType: String, hasSavedReceipt: Bool) -> Bool {
+        clientType == "ios" && !hasSavedReceipt && (state == .registered || state == .stale)
+    }
+
     @MainActor func restoreEvidenceReply<Reply>(hasRetainedEvidence: @autoclosure () throws -> Bool,
+                                               now: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
                                                exchange: @MainActor () async throws -> Reply) async throws -> Reply? {
         if state == .stale {
             // An expired server receipt can only be used after verified recovery.
             return try await exchange()
         }
-        guard state == .registered, try !hasRetainedEvidence() else { return nil }
+        guard state == .registered, let expiry else { return nil }
+        let renewalDue = expiry - max(0, now) <= Self.renewalLeadMilliseconds
+        guard try !hasRetainedEvidence() || renewalDue else { return nil }
         do {
             return try await exchange()
         } catch is CancellationError {
@@ -708,7 +739,8 @@ public extension DJConnectClient {
                       environment: environment, profile: profile, started: started, metadataOnly: metadataOnly)
         }
 
-        func exchange(_ action: String, payload: Data) async throws -> DJConnectBoundedHTTPTransport.Response {
+        func exchange(_ action: String, payload: Data,
+                      requestsRestoreReceipt: Bool = false) async throws -> DJConnectBoundedHTTPTransport.Response {
             try Task.checkCancellation()
             guard current(), var origin = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
                   ["", "/"].contains(origin.percentEncodedPath) else { throw CancellationError() }
@@ -723,6 +755,9 @@ public extension DJConnectClient {
             request.setValue(clientType, forHTTPHeaderField: "X-DJConnect-Client-Type")
             if action == "status" {
                 request.setValue("2", forHTTPHeaderField: "X-DJConnect-Paired-Transport-Status")
+            }
+            if requestsRestoreReceipt, action == "restore-evidence", clientType == "ios" {
+                request.setValue("1", forHTTPHeaderField: "X-DJConnect-Paired-Transport-Restore-Receipt")
             }
             reportPhase(action)
             let reply = try await DJConnectBoundedHTTPTransport.send(
@@ -785,6 +820,21 @@ public extension DJConnectClient {
             let status = try NeutralPairedTransportStatus(body: reply.data, profile: profile)
             let pending = try selected.pending()
             let saved = try selected.savedReceipt()
+            if status.needsLostReceiptRecovery(clientType: clientType, hasSavedReceipt: saved != nil) {
+                // The original was accepted remotely. Recover its receipt using
+                // the staged key and proof, without submitting registration again.
+                guard let pending else { throw DJConnectError.invalidResponse }
+                let payload = try prior.receiptRecoveryRegistration(key: pending.key, proof: pending.proof,
+                    established: established.map { ($0.operation, $0.key) })
+                let reply = try await exchange("restore-evidence", payload: payload, requestsRestoreReceipt: true)
+                reportPhase("restore registration receipt")
+                let receipt = try prior.recoveredReceipt(reply.data)
+                guard current() else { throw CancellationError() }
+                try custody.retain(operation: prior.operationID, key: pending.key, attestation: pending.proof)
+                try selected.retainReceipt(receipt)
+                try selected.retainRenewalEvidenceConfirmation()
+                return
+            }
             if status.state == .stale, saved == nil || pending == nil {
                 throw DJConnectError.invalidResponse
             }
@@ -1250,7 +1300,8 @@ extension DJConnectClient {
     /// Reconcile visible app-alert choices on the original verified Apple pairing.
     @MainActor public func reconcileOrdinaryAlertConsent(askDJ: Bool, moments: Bool, nativeToken: Data?,
         registrationID: String?, installation: String,
-        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryAlertConfirmation {
+        isCurrent: @escaping @MainActor @Sendable () -> Bool,
+        reportPartialFailure: (DJConnectPushChannel, any Error) -> Void = { _, _ in }) async throws -> DJConnectOrdinaryAlertConfirmation {
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
         guard !DJConnectLocalization.isQualificationProcess, let origin = Self.neutralPairedHTTPSOrigin(baseURL),
               let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
@@ -1327,7 +1378,7 @@ extension DJConnectClient {
         let wanted = Set<OrdinaryAlertConsent.Channel>([askDJ ? .askDJ : nil, moments ? .moments : nil].compactMap { $0 })
         let channels = try await OrdinaryAlertConsent.reconcile(wanted: wanted, nativeToken: nativeToken, registrationID: registrationID,
             scope: scope, transport: pairing.operation, pairingGeneration: pairing.generation, environment: environment,
-            storage: .keychain(scope: scope), isCurrent: pairedCurrent) { path, body in
+            storage: .keychain(scope: scope), isCurrent: pairedCurrent, reportPartialFailure: reportPartialFailure) { path, body in
                 try await exchange(path, body)
             }
         guard pairedCurrent() else { throw CancellationError() }

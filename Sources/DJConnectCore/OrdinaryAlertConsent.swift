@@ -182,6 +182,7 @@ enum OrdinaryAlertConsent {
                                     scope: String, transport: String, pairingGeneration: String,
                                     environment: String, storage: Storage,
                                     isCurrent: @escaping @MainActor @Sendable () -> Bool,
+                                    reportPartialFailure: (DJConnectPushChannel, any Error) -> Void = { _, _ in },
                                     exchange: (String, Data) async throws -> Data) async throws -> Set<DJConnectPushChannel> {
         func execute(_ request: Request, expectedRegistrationID: String? = nil) async throws {
             _ = try await perform(request, scope: scope, transport: transport, pairingGeneration: pairingGeneration,
@@ -190,7 +191,7 @@ enum OrdinaryAlertConsent {
         }
 
         // OFF uses its receipt even if the device token or visible recipient is gone.
-        var channelFailure: (any Error)?
+        var channelFailures: [(Channel, any Error)] = []
         for channel in Channel.allCases {
             do {
                 try await execute(.status(.channel(channel)))
@@ -200,7 +201,7 @@ enum OrdinaryAlertConsent {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                channelFailure = channelFailure ?? error
+                channelFailures.append((channel, error))
             }
         }
 
@@ -218,13 +219,17 @@ enum OrdinaryAlertConsent {
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
-                    channelFailure = channelFailure ?? error
+                    channelFailures.append((channel, error))
                 }
             }
         }
-        if let channelFailure { throw channelFailure }
         guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
-        return try storage.load().confirmedChannels(wanted: wanted, registrationID: registrationID)
+        let confirmed = try storage.load().confirmedChannels(wanted: wanted, registrationID: registrationID)
+        if confirmed.isEmpty, let (_, failure) = channelFailures.first { throw failure }
+        for (channel, failure) in channelFailures {
+            reportPartialFailure(channel.pushChannel, failure)
+        }
+        return confirmed
     }
 
     @MainActor static func perform(_ request: Request, scope: String, transport: String, pairingGeneration: String,
