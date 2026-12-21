@@ -4759,6 +4759,10 @@ private struct MusicDNAView: View {
     private var horizontalSizeClass: UserInterfaceSizeClass? { contentSizeClass ?? nativeHorizontalSizeClass }
     @State private var statusToast: DJConnectVisualNotice?
 
+    private var isLoadingInitialProfile: Bool {
+        model.isLoadingMusicDNA && model.musicDNAProfileResponse == nil
+    }
+
     private func shouldUseWideLayout(for size: CGSize) -> Bool {
         #if os(macOS)
         size.width >= 1_000
@@ -4780,9 +4784,15 @@ private struct MusicDNAView: View {
                     ScrollView {
                         let contentWidth = min(maxContentWidth(for: proxy.size), proxy.size.width)
                         VStack(alignment: .leading, spacing: djConnectCardSpacing) {
-                            MusicDNAHeroView(model: model, moodStepIndex: model.askDJMoodStepIndex)
-                            MusicDNAContentView(model: model, refreshAction: { Task { await refreshMusicDNAWithToast() } })
-                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                            MusicDNAHeroView(
+                                model: model,
+                                moodStepIndex: model.askDJMoodStepIndex,
+                                isLoadingInitialProfile: isLoadingInitialProfile
+                            )
+                            if !isLoadingInitialProfile {
+                                MusicDNAContentView(model: model, refreshAction: { Task { await refreshMusicDNAWithToast() } })
+                                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                            }
                             if let updatedSummary {
                                 MusicDNAUpdatedFooter(language: model.language, updatedSummary: updatedSummary)
                                     .frame(maxWidth: .infinity, alignment: .center)
@@ -4902,7 +4912,7 @@ private struct MusicDNARefreshButton: View {
 
     var body: some View {
         Button(action: action) {
-            if model.isLoadingMusicDNA {
+            if model.isLoadingMusicDNA, model.musicDNAProfileResponse != nil {
                 ProgressView()
                     .controlSize(.small)
             } else {
@@ -4919,6 +4929,7 @@ private struct MusicDNARefreshButton: View {
 private struct MusicDNAHeroView: View {
     @ObservedObject var model: DJConnectAppModel
     let moodStepIndex: Int
+    let isLoadingInitialProfile: Bool
 
     var body: some View {
         if model.musicDNAProfileResponse?.enabled == true {
@@ -4962,6 +4973,11 @@ private struct MusicDNAHeroView: View {
                 .foregroundStyle(.white.opacity(0.66))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if isLoadingInitialProfile {
+                ProgressView()
+                    .accessibilityHidden(true)
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, minHeight: 190)
@@ -5064,9 +5080,7 @@ private struct MusicDNAContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("music-dna-error")
             }
-            if model.isLoadingMusicDNA, model.musicDNAProfileResponse == nil {
-                MusicDNALoadingView(model: model)
-            } else if let response = model.musicDNAProfileResponse {
+            if let response = model.musicDNAProfileResponse {
                 if response.enabled {
                     if response.profile.isEmpty {
                         MusicDNANoProfileView(model: model)
@@ -5658,29 +5672,6 @@ private struct MusicDNAUnavailableView: View {
             .disabled(model.isLoadingMusicDNA)
         }
         .padding(24)
-        .djConnectHeroCard()
-    }
-}
-
-private struct MusicDNALoadingView: View {
-    @ObservedObject var model: DJConnectAppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ProgressView()
-                .frame(maxWidth: .infinity, alignment: .center)
-            Text(localizedKey(model.language, "ui.loading.music.dna.from.home.assistant"))
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.white)
-            if let latest = model.currentTrackInsight ?? model.trackInsightHistory.first {
-                Text([latest.title, latest.artist].compactMap { $0 }.joined(separator: " - "))
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.56))
-                    .lineLimit(2)
-            }
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .djConnectHeroCard()
     }
 }
