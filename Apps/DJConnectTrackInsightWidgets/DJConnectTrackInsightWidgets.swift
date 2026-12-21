@@ -347,7 +347,7 @@ struct DJConnectSessionActivityWidget: Widget {
                     .padding(.horizontal, 12).padding(.bottom, 8)
                 }
             } compactLeading: {
-                ActivityArtworkIdentity(snapshot: context.state, stale: context.isStale, side: 22)
+                ActivityArtworkIdentity(snapshot: context.state, stale: context.isStale, side: 22, presentationID: context.attributes.presentationID)
             } compactTrailing: {
                 if context.state.neutralActivityFreshness(at: Date(), systemStale: context.isStale) != nil {
                     Image(systemName: "clock").foregroundStyle(.white)
@@ -361,7 +361,7 @@ struct DJConnectSessionActivityWidget: Widget {
                           (context.isStale ? "arrow.up.forward" : "music.note")).foregroundStyle(.white)
                 }
             } minimal: {
-                ActivityArtworkIdentity(snapshot: context.state, stale: context.isStale, side: 20)
+                ActivityArtworkIdentity(snapshot: context.state, stale: context.isStale, side: 20, presentationID: context.attributes.presentationID)
             }
             .widgetURL(sessionURL)
             .keylineTint(activityTheme(context.state, stale: context.isStale).accent)
@@ -393,13 +393,34 @@ private func activityCacheMatches(_ cache: DJConnectPassiveSurfaceCache, observa
              rich.nowPlaying != nil && rich.contribution == nil)) &&
         cache.projection.now_playing == rich.nowPlaying
 }
+private func localPlaybackImage(_ frame: DJConnectDirectActivityPlayback, presentationID: String,
+                                at now: Date, stale: Bool, side: CGFloat) -> CGImage? {
+    guard !privateSurfaceFieldsSuppressed, !stale,
+          let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
+          frame.presentationID == presentationID else { return nil }
+    if let image = DJConnectActivityPlaybackCover.image(for: frame, in: shared, at: now) {
+        return decodeSurfaceCover(image, side: side)
+    }
+    guard let cache = DJConnectPassiveSurfaceCache.load(surface: .liveActivity, from: shared, at: now),
+          let bytes = cache.playbackCover(for: frame, presentationID: presentationID,
+              permission: DJConnectDirectActivityPlaybackPermission.load(from: shared, at: now),
+              snapshot: DJConnectSessionSurfaceSnapshot.load(from: shared, at: now), at: now, stale: stale)
+    else { return nil }
+    return decodeSurfaceCover(bytes, side: side)
+}
+
 private struct ActivityArtworkIdentity: View {
     let snapshot: DJConnectSessionSurfaceSnapshot
     let stale: Bool
     let side: CGFloat
+    var presentationID: String? = nil
     var body: some View {
         let now = Date()
-        if !stale, let (cache, content) = currentDirectActivityArtwork(snapshot, at: now),
+        if let presentationID, let frame = snapshot.directActivityPlayback,
+           let image = localPlaybackImage(frame, presentationID: presentationID, at: now, stale: stale, side: side) {
+            Image(decorative: image, scale: 3).resizable().scaledToFit()
+                .frame(width: side, height: side).privacySensitive()
+        } else if !stale, let (cache, content) = currentDirectActivityArtwork(snapshot, at: now),
            let pixels = cache.cover(slot: "now_playing", for: content,
                                    language: DJConnectLocalization.defaultDisplayLanguageCode(), at: now),
            let image = decodeSurfaceCover(pixels.bytes, side: side) {
@@ -441,9 +462,12 @@ private struct DirectActivityPlaybackView: View {
     let now: Date
     var body: some View {
         HStack(spacing: 10) {
-            // No trusted matching artwork descriptor is delivered by this v1
-            // lane. Never reuse the previous track's cover or fetch a new one.
-            SessionSurfaceAvatar(theme: .brand, side: 40).accessibilityHidden(true)
+            if let image = localPlaybackImage(frame, presentationID: frame.presentationID, at: now, stale: false, side: 40) {
+                Image(decorative: image, scale: 3).resizable().scaledToFit()
+                    .frame(width: 40, height: 40).privacySensitive()
+            } else {
+                SessionSurfaceAvatar(theme: .brand, side: 40).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(playback.title).font(.headline).lineLimit(2)
                 Text(playback.artist).font(.caption).lineLimit(1).foregroundStyle(.white.opacity(0.7))

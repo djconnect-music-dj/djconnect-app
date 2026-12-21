@@ -38,6 +38,32 @@ enum DJConnectSessionSurfaceActivityController {
             let inventory = Activity<DJConnectSessionLiveActivityAttributes>.activities.filter { $0.id == activity.id }
             return inventory.count == 1 && inventory[0].attributes.presentationID == presentationID
         }
+        var currentPlaybackFrame: DJConnectDirectActivityPlayback? {
+            guard isCurrent, activity.activityState == .active, let deadline = activity.content.staleDate,
+                  Date() < deadline else { return nil }
+            return activity.content.state.directActivityPlayback
+        }
+
+        func observePlayback(_ receive: @MainActor () async -> Void) async {
+            let updates = activity.contentUpdates
+            if currentPlaybackFrame != nil { await receive() }
+            for await _ in updates {
+                guard !Task.isCancelled, isCurrent else { break }
+                if currentPlaybackFrame != nil { await receive() }
+            }
+        }
+
+        func refreshArtwork(for frame: DJConnectDirectActivityPlayback) async {
+            guard #available(iOS 17.2, *), currentPlaybackFrame == frame else { return }
+            let content = activity.content
+            guard content.state.directActivityPlayback == frame else { return }
+            await activity.update(content, timestamp: frame.observedAt)
+        }
+        var canFillInitialPlayback: Bool {
+            let state = activity.content.state
+            return isCurrent && state.directActivityPlayback == nil && state.playbackObservation == nil &&
+                state.rich?.directFrameID == nil && state.neutralActivityFreshness(at: Date(), systemStale: false) == nil
+        }
         var hasCurrentRegisteredPublication: Bool {
             let snapshot = activity.content.state
             return isCurrent && snapshot.rich?.directFrameID != nil && snapshot.isCurrent(at: Date())

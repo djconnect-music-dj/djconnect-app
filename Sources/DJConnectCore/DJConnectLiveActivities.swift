@@ -303,6 +303,7 @@ public struct DJConnectDirectActivityPlaybackPermission: Codable, Equatable, Sen
     }
 
     public static func replace(_ value: Self?, in shared: UserDefaults) {
+        shared.removeObject(forKey: DJConnectActivityPlaybackCover.key)
         if let value, let data = try? JSONEncoder().encode(value) { shared.set(data, forKey: key) }
         else { shared.removeObject(forKey: key) }
     }
@@ -772,5 +773,64 @@ public struct DJConnectActivityPushToken: Codable, Equatable, Sendable {
     public static func withdraw(activityID: String, in defaults: UserDefaults) {
         guard load(from: defaults)?.activityID == activityID else { return }
         defaults.removeObject(forKey: storageKey)
+    }
+}
+
+/// Only the original iPhone host obtains bytes. The extension cannot renew their lease.
+public struct DJConnectActivityPlaybackCover: Codable, Sendable {
+    fileprivate static let key = "DJConnectActivityPlaybackCover.v1"
+    private let presentation, generation, item: String
+    private let revision, expiry: Int64
+    private let received: Date
+    private let uptime: TimeInterval
+    private let bytes: Data
+
+    static func request(_ frame: DJConnectDirectActivityPlayback, activity: String, operation: String) -> [String: DirectRichWireJSON] {
+        ["contract_version": .integer(1), "activity_id": .string(activity), "registration_operation_id": .string(operation),
+         "presentation_id": .string(frame.presentationID), "presentation_generation": .string(frame.presentationGeneration),
+         "revision": .integer(frame.revision), "item_id": .string(frame.playback.itemID)]
+    }
+
+    init(reply: Data, frame: DJConnectDirectActivityPlayback, activity: String, operation: String, now: Date) throws {
+        guard var fields = try DirectRichWireJSON.parse(reply, maximumBytes: 350_000).object,
+              case .string(let encoded)? = fields.removeValue(forKey: "image_b64"),
+              case .string(let mime)? = fields.removeValue(forKey: "mime_type"),
+              case .string(let digest)? = fields.removeValue(forKey: "bytes_sha256"),
+              case .integer(let width)? = fields.removeValue(forKey: "width"),
+              case .integer(let height)? = fields.removeValue(forKey: "height"),
+              case .integer(let end)? = fields.removeValue(forKey: "expires_at_ms"),
+              fields == Self.request(frame, activity: activity, operation: operation),
+              frame.observedAt <= now, now.timeIntervalSince1970 * 1000 < Double(end), end <= frame.expiresAtMS,
+              let data = Data(base64Encoded: encoded), data.base64EncodedString() == encoded,
+              let w = Int(exactly: width), let h = Int(exactly: height) else { throw DJConnectError.invalidResponse }
+        bytes = try DirectRichOriginalArtwork.validate(data, matching: .init(sha256: digest,
+            byteLength: data.count, mimeType: mime, width: w, height: h)).bytes
+        received = now
+        uptime = ProcessInfo.processInfo.systemUptime
+        presentation = frame.presentationID
+        generation = frame.presentationGeneration
+        revision = frame.revision
+        item = frame.playback.itemID
+        expiry = end
+    }
+
+    private func matches(_ frame: DJConnectDirectActivityPlayback, in shared: UserDefaults, at now: Date) -> Bool {
+        let age = ProcessInfo.processInfo.systemUptime - uptime
+        return age >= 0 && received <= now && max(now, received.addingTimeInterval(age)).timeIntervalSince1970 * 1000 < Double(expiry)
+            && generation == frame.presentationGeneration && revision == frame.revision && item == frame.playback.itemID
+            && expiry <= frame.expiresAtMS && frame.render(for: presentation,
+                permission: .load(from: shared, at: now), at: now, systemStale: false) != nil
+    }
+
+    public func store(for frame: DJConnectDirectActivityPlayback, in shared: UserDefaults, at now: Date) throws {
+        guard matches(frame, in: shared, at: now) else { throw CancellationError() }
+        shared.set(try PropertyListEncoder().encode(self), forKey: Self.key)
+    }
+
+    public static func image(for frame: DJConnectDirectActivityPlayback, in shared: UserDefaults, at now: Date) -> Data? {
+        guard let data = shared.data(forKey: key), data.count <= 270_000,
+              let value = try? PropertyListDecoder().decode(Self.self, from: data),
+              value.matches(frame, in: shared, at: now) else { return nil }
+        return value.bytes
     }
 }
