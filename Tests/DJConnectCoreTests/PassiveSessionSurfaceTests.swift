@@ -643,6 +643,45 @@ private func passiveResponseObject(_ response: DJConnectPassiveSurfaceResponse) 
     #expect(after.receivedAt == before.receivedAt && after.receivedUptime == before.receivedUptime)
 }
 
+@Test(.isolatedClientResources) @MainActor func passiveWidgetCoverWithdrawalKeepsTheTrackAndOriginalLease() async throws {
+    let first = try passiveCurrent()
+    var object = try passiveResponseObject(first)
+    var projection = try #require(object["passive_session"] as? [String: Any])
+    projection["artwork"] = []
+    if projection["artwork_status"] != nil {
+        projection["artwork_status"] = ["state": "unavailable", "reason": "not_prepared"]
+    }
+    object["passive_session"] = projection
+    let coverWithdrawn = try passiveDecode(object)
+    #expect(coverWithdrawn.passive_session.delivery_sequence == first.passive_session.delivery_sequence)
+
+    var next = coverWithdrawn
+    let image = try passivePNG()
+    let model = PassiveSessionSurfaceModel()
+    let services = PassiveSessionSurfaceModel.Services(available: { true },
+        authorize: { _, _, _ in first }, read: { _, _, _ in next }, image: { _, _ in image })
+    model.bind(owner: "profile-A", sessionID: first.passive_session.session_id, foreground: true)
+    await model.discover(services)
+    await model.setEnabled(true, surface: .widget, services: services)
+    let original = try #require(model.caches[.widget])
+    #expect(!original.pixels.isEmpty)
+
+    await model.refreshAndWait(services)
+    let withoutCover = try #require(model.caches[.widget])
+    #expect(withoutCover.projection.now_playing == original.projection.now_playing)
+    #expect(withoutCover.projection.artwork.isEmpty && withoutCover.pixels.isEmpty)
+    #expect(withoutCover.receivedAt == original.receivedAt)
+    #expect(withoutCover.receivedUptime == original.receivedUptime)
+    #expect(withoutCover.projection.expires_at == original.projection.expires_at)
+
+    next = first
+    await model.refreshAndWait(services)
+    let restored = try #require(model.caches[.widget])
+    #expect(restored.pixels == original.pixels)
+    #expect(restored.receivedAt == original.receivedAt)
+    #expect(restored.receivedUptime == original.receivedUptime)
+}
+
 @Test(.isolatedClientResources) @MainActor func passiveArtworkCompletionRetainsTheExactOriginalReceivePair() async throws {
     let response = try passiveCurrent(), model = PassiveSessionSurfaceModel(), png = try passivePNG()
     var waiting: CheckedContinuation<Data, Never>?

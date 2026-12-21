@@ -2,7 +2,8 @@ import Foundation
 
 public extension DJConnectPassiveSession {
     /// A read/as_of update is not a new source observation. Compare the whole
-    /// original frame, independently of the read timestamp and expired fields.
+    /// original frame, independently of read time, expired fields and artwork
+    /// that Core prepares or withdraws separately from the publication.
     func hasSameOriginalObservation(as other: Self, at now: Date) -> Bool {
         let a = removingExpiredFields(at: now), b = other.removingExpiredFields(at: now)
         return a.schema_version == b.schema_version && a.surface == b.surface &&
@@ -11,7 +12,7 @@ public extension DJConnectPassiveSession {
             a.playback_state == b.playback_state && a.observed_at == b.observed_at && a.expires_at == b.expires_at &&
             a.cache_policy == b.cache_policy && a.mood == b.mood && a.presence == b.presence &&
             a.persona == b.persona && a.navigation == b.navigation && a.contribution == b.contribution &&
-            a.latest_contribution == b.latest_contribution && a.now_playing == b.now_playing && a.artwork == b.artwork
+            a.latest_contribution == b.latest_contribution && a.now_playing == b.now_playing
     }
 }
 
