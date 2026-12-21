@@ -15423,7 +15423,8 @@ public final class DJConnectAppModel: ObservableObject {
                 let value = surface == .widget ? richWidget :
                     passiveSurfaces.caches[surface].flatMap { $0.isCurrent(at: now) ? $0.removingExpiredFields(at: now) : nil }
                 guard publication.isCurrent else { return nil }
-                try? DJConnectPassiveSurfaceCache.replace(value, surface: surface, in: shared)
+                let published = surface == .liveActivity ? value?.forActivityPresentation(sessionSurfaceIdentity) : value
+                try? DJConnectPassiveSurfaceCache.replace(published, surface: surface, in: shared)
             }
             lastPublishedPassiveRevision = passiveSurfaces.renderingRevision
             lastPublishedWidgetRich = richWidget
@@ -15508,7 +15509,15 @@ public final class DJConnectAppModel: ObservableObject {
                    enrollment.scope.updateScope == .privateExistingActivityPlayback,
                    let registration = enrollment.registration,
                    registration.target.presentationID == identity,
-                   registration.receipt.isCurrent(updateScope: .privateExistingActivityPlayback) { return }
+                   registration.receipt.isCurrent(updateScope: .privateExistingActivityPlayback) {
+                    // Registration alone does not mean ActivityKit has received a frame.
+                    guard self.isAppInForeground, let identity,
+                          let rich = snapshot?.rich, rich.isCurrent(at: Date()),
+                          rich.currentPlayback(at: Date()) != nil,
+                          let target = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: identity),
+                          target.activityID == registration.target.activityID,
+                          target.canFillInitialPlayback else { return }
+                }
                 if enabled, confirmed, !changedSubject, !self.isAppInForeground,
                    let activity = self.directActivityWake, activity.runtime.hasRegisteredHostWakeRead,
                    self.ownsDirectActivityWake(activity.runtime, activity.target),

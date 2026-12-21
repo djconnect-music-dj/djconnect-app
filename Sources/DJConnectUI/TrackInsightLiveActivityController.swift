@@ -38,6 +38,11 @@ enum DJConnectSessionSurfaceActivityController {
             let inventory = Activity<DJConnectSessionLiveActivityAttributes>.activities.filter { $0.id == activity.id }
             return inventory.count == 1 && inventory[0].attributes.presentationID == presentationID
         }
+        var canFillInitialPlayback: Bool {
+            let state = activity.content.state
+            return isCurrent && state.directActivityPlayback == nil && state.playbackObservation == nil &&
+                state.rich?.directFrameID == nil && state.neutralActivityFreshness(at: Date(), systemStale: false) == nil
+        }
         var hasCurrentRegisteredPublication: Bool {
             let snapshot = activity.content.state
             return isCurrent && snapshot.rich?.directFrameID != nil && snapshot.isCurrent(at: Date())

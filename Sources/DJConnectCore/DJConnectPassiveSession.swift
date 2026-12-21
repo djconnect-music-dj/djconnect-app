@@ -353,6 +353,31 @@ public struct DJConnectPassiveSurfaceCache: Codable, Equatable, Sendable {
     public private(set) var projection: DJConnectPassiveSession
     public let receivedAt: Date
     public let receivedUptime: TimeInterval
+    private var activityPresentationID: String?
+
+    /// Tag only the independently authorized Activity cache at publication.
+    /// No artwork crosses from WidgetKit or receives a new lease.
+    public func forActivityPresentation(_ id: String?) -> Self {
+        var copy = self
+        copy.activityPresentationID = projection.surface == .liveActivity ? id : nil
+        return copy
+    }
+
+    public func playbackCover(for frame: DJConnectDirectActivityPlayback,
+        presentationID: String, permission: DJConnectDirectActivityPlaybackPermission?,
+        snapshot: DJConnectSessionSurfaceSnapshot?, at now: Date, stale: Bool) -> Data? {
+        guard activityPresentationID == presentationID,
+              let playing = frame.render(for: presentationID, permission: permission, at: now, systemStale: stale),
+              let snapshot, snapshot.isCurrent(at: now), let rich = snapshot.rich,
+              rich.isCurrent(at: now), rich.hasCachedPlaybackArtwork == true,
+              let local = DJConnectPassiveActivityContent(cache: self, at: now), local == rich,
+              let music = local.currentPlayback(at: now),
+              music.item_id == playing.itemID, music.track == playing.title, music.artist == playing.artist,
+              let asset = projection.currentArtwork(slot: "now_playing", at: now),
+              asset.subject.uri == music.subject_uri else { return nil }
+        return pixels["now_playing"]
+    }
+
     public private(set) var pixels: [String: Data]
     public init(projection: DJConnectPassiveSession, pixels: [String: Data] = [:],
                 at now: Date = Date(), uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) throws {

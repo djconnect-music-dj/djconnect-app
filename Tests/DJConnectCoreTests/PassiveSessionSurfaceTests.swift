@@ -1588,3 +1588,40 @@ func widgetTrackTransitionsPublishFreshContentAndClearOnForbiddenRead() async th
     #expect(grants == 1)
     #expect(cacheError == nil)
 }
+
+@Test(.isolatedClientResources) func passiveActivityArtworkRequiresCurrentMatchingPushAndPresentation() throws {
+    let response = try passiveCurrent(surface: .liveActivity)
+    let id = UUID().uuidString, generation = UUID().uuidString
+    let png = try passivePNG()
+    let cache = try DJConnectPassiveSurfaceCache(projection: response.passive_session,
+        pixels: ["now_playing": png]).forActivityPresentation(id)
+    let now = Date(), ms = Int64(now.timeIntervalSince1970 * 1000)
+    let rich = try #require(DJConnectPassiveActivityContent(cache: cache, at: now))
+    let song = try #require(rich.nowPlaying)
+    let snapshot = DJConnectSessionSurfaceSnapshot(observedAt: now, rich: rich)
+    let receipt = DJConnectOrdinaryLiveActivityRegistration(operationID: "fixture",
+        expiresAtMilliseconds: ms + 90_000, updateScope: .privateExistingActivityPlayback)
+    let permission = try #require(DJConnectDirectActivityPlaybackPermission(presentationID: id,
+        generation: generation, receipt: receipt, at: now))
+    func frame(_ item: String) throws -> DJConnectDirectActivityPlayback {
+        let wire: [String: Any] = ["schema": "djc_activity_playback/1", "presentation_id": id,
+            "presentation_generation": generation, "revision": 1, "source_observed_at_ms": ms - 1,
+            "source_expires_at_ms": ms + 60_000, "playback": ["item_id": item, "title": song.track,
+                "artist": song.artist, "position_ms": 1000, "duration_ms": 180000, "is_playing": true] as [String: Any]]
+        return try JSONDecoder().decode(DJConnectDirectActivityPlayback.self, from: JSONSerialization.data(withJSONObject: wire))
+    }
+    let push = try frame(song.item_id)
+    let other = try frame("aaaaaaaaaaaaaaaaaaaaaaaa")
+    func cover(_ source: DJConnectPassiveSurfaceCache, _ update: DJConnectDirectActivityPlayback,
+               _ grant: DJConnectDirectActivityPlaybackPermission?, stale: Bool = false, time: Date) -> Data? {
+        source.playbackCover(for: update, presentationID: id, permission: grant, snapshot: snapshot, at: time, stale: stale)
+    }
+    let stored = try JSONDecoder().decode(DJConnectPassiveSurfaceCache.self, from: JSONEncoder().encode(cache))
+    #expect(cover(stored, push, permission, time: now) == png)
+    #expect(cover(stored, other, permission, time: now) == nil)
+    #expect(cover(stored, push, nil, time: now) == nil)
+    #expect(cover(stored, push, permission, stale: true, time: now) == nil)
+    #expect(cover(stored, push, permission, time: push.expiresAt) == nil)
+    #expect(cover(stored.forActivityPresentation(UUID().uuidString), push, permission, time: now) == nil)
+    #expect(cover(stored.forActivityPresentation(nil), push, permission, time: now) == nil)
+}
