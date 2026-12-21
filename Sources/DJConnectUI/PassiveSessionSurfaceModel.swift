@@ -115,15 +115,23 @@ import DJConnectCore
     /// extra pop-out. One authorization attempt per owner/Session/OS choice;
     /// uncertain writes and server revocation never become a retry loop.
     public func reconcileAutomatic(surfaces: Set<DJConnectPassiveSurface>, services: Services) async {
+        await reconcileAutomatic(surfaces: surfaces, considering: Set(DJConnectPassiveSurface.allCases), services: services)
+    }
+
+    /// The caller can independently reconcile each OS surface. An unavailable
+    /// inventory for one role says nothing about the other's configuration.
+    func reconcileAutomatic(surfaces: Set<DJConnectPassiveSurface>, considering roles: Set<DJConnectPassiveSurface>,
+                            services: Services) async {
         guard active else { return }
         let captured = epoch
-        if lastDiagnosticConfiguration != surfaces {
-            lastDiagnosticConfiguration = surfaces
-            onDiagnostic?("configuration widget=\(surfaces.contains(.widget)) live_activity=\(surfaces.contains(.liveActivity))")
+        let configuration = (lastDiagnosticConfiguration ?? []).subtracting(roles).union(surfaces.intersection(roles))
+        if lastDiagnosticConfiguration != configuration {
+            lastDiagnosticConfiguration = configuration
+            onDiagnostic?("configuration widget=\(configuration.contains(.widget)) live_activity=\(configuration.contains(.liveActivity))")
         }
         if !available { await discover(services) }
         guard active, captured == epoch, available else { return }
-        for surface in DJConnectPassiveSurface.allCases {
+        for surface in DJConnectPassiveSurface.allCases where roles.contains(surface) {
             guard active, captured == epoch, !Task.isCancelled else { return }
             if !surfaces.contains(surface) || (surface == .widget && !supportsLatestWidgetContribution) {
                 await withdrawAutomaticSurface(surface, services: services)

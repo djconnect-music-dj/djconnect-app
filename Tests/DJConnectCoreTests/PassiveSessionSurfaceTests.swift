@@ -547,6 +547,52 @@ private func passivePNG() throws -> Data {
     #expect(writes.last == "widget:on")
 }
 
+@Test(.isolatedClientResources) @MainActor func passiveLiveActivityPublishesWhileWidgetAuthorizationIsWaiting() async throws {
+    let model = PassiveSessionSurfaceModel()
+    let widget = try passiveCurrentWidgetV4()
+    let sessionID = widget.passive_session.session_id
+    let activity = try passiveCurrent(surface: .liveActivity) {
+        $0["session_id"] = sessionID
+        $0["navigation"] = ["kind": "open_session", "session_id": sessionID]
+        $0["artwork"] = []
+    }
+    let track = try #require(activity.passive_session.now_playing?.track)
+    var widgetEntered: CheckedContinuation<Void, Never>?
+    var releaseWidget: CheckedContinuation<Void, Never>?
+    var writes: [DJConnectPassiveSurface] = []
+    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in nil },
+        read: { _, _, _ in activity }, image: { _, _ in Data() }, negotiate: { (1, 4) },
+        authorizeVersioned: { _, surface, enabled, _ in
+            writes.append(surface)
+            guard enabled else { return nil }
+            if surface == .widget {
+                await withCheckedContinuation { continuation in
+                    releaseWidget = continuation
+                    widgetEntered?.resume()
+                }
+                return widget
+            }
+            return activity
+        })
+    model.bind(owner: "A", sessionID: sessionID, foreground: true)
+    await model.discover(services)
+    let pendingWidget = Task {
+        await model.reconcileAutomatic(surfaces: [.widget], considering: [.widget], services: services)
+    }
+    await withCheckedContinuation { continuation in
+        if releaseWidget == nil { widgetEntered = continuation }
+        else { continuation.resume() }
+    }
+    await model.reconcileAutomatic(surfaces: [.liveActivity], considering: [.liveActivity], services: services)
+    #expect(model.busy(.widget))
+    #expect(model.caches[.liveActivity]?.projection.now_playing?.track == track)
+    releaseWidget?.resume()
+    await pendingWidget.value
+    await model.reconcileAutomatic(surfaces: [], considering: [.widget], services: services)
+    #expect(model.enabled(.liveActivity) && !model.enabled(.widget))
+    #expect(writes == [.widget, .liveActivity, .widget])
+}
+
 @Test(.isolatedClientResources) @MainActor func passiveAutomaticUncertainAuthorizationIsNotReplayedByResumeOrTicks() async throws {
     let model = PassiveSessionSurfaceModel(), response = try passiveCurrentWidgetV4()
     var writes = 0

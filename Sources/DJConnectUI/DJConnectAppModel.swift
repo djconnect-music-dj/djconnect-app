@@ -14565,11 +14565,8 @@ public final class DJConnectAppModel: ObservableObject {
                 confirmedWidgetConsent = pending.operationID
                 bindNativePushOwners()
                 if newlyConfirmed {
-                    // The initial OS inventory can finish before the paired readback.
-                    // Refresh once with the newly bound observation generation.
-                    automaticPassiveTask?.cancel()
-                    automaticPassiveTask = nil
-                    automaticPassiveTaskID = UUID()
+                    // Refresh WidgetKit with its new observation generation.
+                    // A scan already in flight must not cancel the Activity grant.
                     lastAutomaticPassiveQueryAt = nil
                     scheduleAutomaticPassiveSessionSurfaces()
                 }
@@ -15035,14 +15032,24 @@ public final class DJConnectAppModel: ObservableObject {
         let inventoryAttempt = captureNativePushInventoryAttempt()
         automaticPassiveTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { if automaticPassiveTaskID == request { automaticPassiveTask = nil } }
+            defer {
+                if automaticPassiveTaskID == request {
+                    automaticPassiveTask = nil
+                    if lastAutomaticPassiveQueryAt == nil && !Task.isCancelled {
+                        scheduleAutomaticPassiveSessionSurfaces()
+                    }
+                }
+            }
             guard !Task.isCancelled, automaticPassiveTaskID == request else { return }
-            var surfaces: Set<DJConnectPassiveSurface> = []
+            let services = passiveSurfaceServices
+            if !passiveSurfaces.available { await passiveSurfaces.discover(services) }
+            guard !Task.isCancelled, automaticPassiveTaskID == request else { return }
+            let activityInventoryIsCurrent = isCurrentNativePushInventory(inventoryAttempt, role: .liveActivityUpdate)
+            var activityConfigured = false
             #if os(iOS) && canImport(ActivityKit)
-            if isCurrentNativePushInventory(inventoryAttempt, role: .liveActivityUpdate),
-               context.activityUpdatesEnabled {
+            if activityInventoryIsCurrent, context.activityUpdatesEnabled {
                 if ActivityAuthorizationInfo().areActivitiesEnabled {
-                    surfaces.insert(.liveActivity)
+                    activityConfigured = true
                     if let native = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: sessionSurfaceIdentity) {
                         observeActivityPushToken(native, binding: settings.binding, session: sessionID)
                     } else {
@@ -15053,85 +15060,106 @@ public final class DJConnectAppModel: ObservableObject {
                 }
             }
             #endif
-            #if canImport(WidgetKit)
-            if !context.widgetUpdatesEnabled {
-                await passiveSurfaces.withdrawAutomaticSurface(.widget, services: passiveSurfaceServices)
-                guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
+            // A WidgetCenter await or stale widget token cannot delay or
+            // discard the separately confirmed Live Activity configuration.
+            async let widget: Void = reconcileAutomaticWidgetInventory(context, attempt: inventoryAttempt)
+            if activityInventoryIsCurrent {
+                await reconcileAutomaticPassiveSurface(.liveActivity, configured: activityConfigured, services: services)
             }
-            do {
-                let configured = try await WidgetCenter.shared.currentConfigurations()
-                guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
-                let widgetKind = DJConnectSessionSurfaceSnapshot.widgetKind
-                let hasPlacedWidget = configured.contains { $0.kind == widgetKind }
-                if hasPlacedWidget && context.widgetUpdatesEnabled { surfaces.insert(.widget) }
-                if completedFirstSessionPushSetup, let pairing = nativePushConsentPairing,
-                   observedWidgetPlacement?.pairing != pairing || observedWidgetPlacement?.placed != hasPlacedWidget {
-                    observedWidgetPlacement = (pairing, hasPlacedWidget)
-                    log(.debug, hasPlacedWidget ? "WidgetCenter found the DJ session widget" : "WidgetCenter found no DJ session widget")
-                    let wantsWidgetPush = surfaces.contains(.widget)
-                    if wantsWidgetPush != nativePushAllowed(.widget) {
-                        setNativePushAllowed(wantsWidgetPush, for: .widget)
-                    } else if wantsWidgetPush {
-                        // Placement may arrive after the initial Session and consent read.
-                        refreshWidgetConsent(force: true)
-                    }
-                }
-                // Installation-local WidgetKit token, separate from app APNs.
-                // Server registration waits for the owning Core widget contract.
-                if let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) {
-                    if surfaces.contains(.widget) {
-                        let observedBytes = await Self.currentWidgetPushTokenBytes()
-                        guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
-                        if let bytes = observedBytes,
-                           let token = DJConnectWidgetPushToken(token: bytes,
-                               extensionBundleID: {
-                                   #if os(macOS)
-                                   "dev.djconnect.mac.track-insight-widget"
-                                   #else
-                                   "dev.djconnect.ios.track-insight-widget"
-                                   #endif
-                               }(),
-                               widgetKinds: [widgetKind]) {
-                            let callbackEnvironment = DJConnectWidgetPushToken.load(from: shared)?
-                                .environment(matching: bytes, extensionBundleID: token.extensionBundleID)
-                            #if os(macOS) && canImport(Security)
-                            let signedEnvironment = DJConnectWidgetPushToken.reconcileEnvironment(
-                                embedded: Self.embeddedMacWidgetPushEnvironment, callback: callbackEnvironment)
-                            #elseif os(iOS)
-                            let signedEnvironment = DJConnectWidgetPushToken.reconcileEnvironment(
-                                embedded: Self.embeddedIOSWidgetPushEnvironment, callback: callbackEnvironment)
-                            #else
-                            let signedEnvironment = callbackEnvironment
-                            #endif
-                            observeNativePushToken(bytes, role: .widget, target: [
-                                "instance_id": nativeWidgetRegistrationInstance, // Local operation target, NOT a WidgetInfo placement UUID.
-                                "app_bundle_id": identity.clientType == .macos ? "dev.djconnect.mac" : "dev.djconnect.ios",
-                                "extension_bundle_id": token.extensionBundleID,
-                                "widget_kind": DJConnectSessionSurfaceSnapshot.widgetKind], binding: settings.binding,
-                                session: sessionID, signedEnvironment: signedEnvironment)
-                        } else {
-                            observeNativePushToken(nil, role: .widget, target: [:], binding: settings.binding, session: sessionID)
-                        }
-                    } else {
-                        try? DJConnectWidgetPushToken.replace(nil, in: shared)
-                        observeNativePushToken(nil, role: .widget, target: [:], binding: settings.binding, session: sessionID)
-                    }
-                }
-            } catch {
-                guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
-                nativeWidgetPushOwner.withdrawLocally() // Unknown OS state closes local custody, never a remote grant.
-                directSessionSelected[DJConnectPassiveSurface.widget.rawValue]?.suspend()
-                if context.widgetUpdatesEnabled, passiveSurfaces.enabled(.widget) { surfaces.insert(.widget) }
-            }
-            #endif
-            guard !Task.isCancelled, isAppInForeground, !isDemoMode, pairingStatus == .paired,
-                  activeDJSession?.id == sessionID, activeDJSession?.runtimeState == "active",
-                  profileDJSettings.active, profileDJSettings.response?.binding == settings.binding else { return }
-            let removed = retireRemovedDirectSessionSurfaces(configured: surfaces)
-            async let directCleanup: Void = finishDirectSessionWithdrawals(removed)
-            await passiveSurfaces.reconcileAutomatic(surfaces: surfaces, services: passiveSurfaceServices)
-            await directCleanup
+            await widget
         }
+    }
+
+    private func reconcileAutomaticWidgetInventory(_ context: AutomaticPassiveContext,
+                                                    attempt inventoryAttempt: NativePushInventoryAttempt) async {
+        guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
+        let services = passiveSurfaceServices
+        var widgetConfigured = false
+        let sessionID = context.session
+        #if canImport(WidgetKit)
+        if !context.widgetUpdatesEnabled {
+            await passiveSurfaces.withdrawAutomaticSurface(.widget, services: services)
+            guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
+        }
+        do {
+            let configured = try await WidgetCenter.shared.currentConfigurations()
+            guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
+            let widgetKind = DJConnectSessionSurfaceSnapshot.widgetKind
+            let hasPlacedWidget = configured.contains { $0.kind == widgetKind }
+            if hasPlacedWidget && context.widgetUpdatesEnabled { widgetConfigured = true }
+            if completedFirstSessionPushSetup, let pairing = nativePushConsentPairing,
+               observedWidgetPlacement?.pairing != pairing || observedWidgetPlacement?.placed != hasPlacedWidget {
+                observedWidgetPlacement = (pairing, hasPlacedWidget)
+                log(.debug, hasPlacedWidget ? "WidgetCenter found the DJ session widget" : "WidgetCenter found no DJ session widget")
+                let wantsWidgetPush = widgetConfigured
+                if wantsWidgetPush != nativePushAllowed(.widget) {
+                    setNativePushAllowed(wantsWidgetPush, for: .widget)
+                } else if wantsWidgetPush {
+                    // Placement may arrive after the initial Session and consent read.
+                    refreshWidgetConsent(force: true)
+                }
+            }
+            // Installation-local WidgetKit token, separate from app APNs.
+            // Server registration waits for the owning Core widget contract.
+            if let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) {
+                if widgetConfigured {
+                    let observedBytes = await Self.currentWidgetPushTokenBytes()
+                    guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
+                    if let bytes = observedBytes,
+                       let token = DJConnectWidgetPushToken(token: bytes,
+                           extensionBundleID: {
+                               #if os(macOS)
+                               "dev.djconnect.mac.track-insight-widget"
+                               #else
+                               "dev.djconnect.ios.track-insight-widget"
+                               #endif
+                           }(),
+                           widgetKinds: [widgetKind]) {
+                        let callbackEnvironment = DJConnectWidgetPushToken.load(from: shared)?
+                            .environment(matching: bytes, extensionBundleID: token.extensionBundleID)
+                        #if os(macOS) && canImport(Security)
+                        let signedEnvironment = DJConnectWidgetPushToken.reconcileEnvironment(
+                            embedded: Self.embeddedMacWidgetPushEnvironment, callback: callbackEnvironment)
+                        #elseif os(iOS)
+                        let signedEnvironment = DJConnectWidgetPushToken.reconcileEnvironment(
+                            embedded: Self.embeddedIOSWidgetPushEnvironment, callback: callbackEnvironment)
+                        #else
+                        let signedEnvironment = callbackEnvironment
+                        #endif
+                        observeNativePushToken(bytes, role: .widget, target: [
+                            "instance_id": nativeWidgetRegistrationInstance, // Local operation target, NOT a WidgetInfo placement UUID.
+                            "app_bundle_id": identity.clientType == .macos ? "dev.djconnect.mac" : "dev.djconnect.ios",
+                            "extension_bundle_id": token.extensionBundleID,
+                            "widget_kind": DJConnectSessionSurfaceSnapshot.widgetKind], binding: context.binding,
+                            session: sessionID, signedEnvironment: signedEnvironment)
+                    } else {
+                        observeNativePushToken(nil, role: .widget, target: [:], binding: context.binding, session: sessionID)
+                    }
+                } else {
+                    try? DJConnectWidgetPushToken.replace(nil, in: shared)
+                    observeNativePushToken(nil, role: .widget, target: [:], binding: context.binding, session: sessionID)
+                }
+            }
+        } catch {
+            guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
+            nativeWidgetPushOwner.withdrawLocally() // Unknown OS state closes local custody, never a remote grant.
+            directSessionSelected[DJConnectPassiveSurface.widget.rawValue]?.suspend()
+            if context.widgetUpdatesEnabled, passiveSurfaces.enabled(.widget) { widgetConfigured = true }
+        }
+        #endif
+        guard !Task.isCancelled, automaticPassiveTaskID == inventoryAttempt.request, isAppInForeground, !isDemoMode,
+              pairingStatus == .paired, activeDJSession?.id == sessionID, activeDJSession?.runtimeState == "active",
+              profileDJSettings.active, profileDJSettings.response?.binding == context.binding else { return }
+        await reconcileAutomaticPassiveSurface(.widget, configured: widgetConfigured, services: services)
+    }
+
+    private func reconcileAutomaticPassiveSurface(_ surface: DJConnectPassiveSurface, configured: Bool,
+                                                  services: PassiveSessionSurfaceModel.Services) async {
+        let removed = configured ? [] : retireRemovedDirectSessionSurfaces(
+            configured: Set(DJConnectPassiveSurface.allCases.filter { $0 != surface }))
+        async let directCleanup: Void = finishDirectSessionWithdrawals(removed)
+        await passiveSurfaces.reconcileAutomatic(surfaces: configured ? [surface] : [], considering: [surface], services: services)
+        await directCleanup
     }
 
     private struct HorizonMomentReceipt {
