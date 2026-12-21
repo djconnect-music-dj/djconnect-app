@@ -447,7 +447,14 @@ func widgetFirstKeyPreservesUnacknowledgedProofUntilRelayAdmitsExpiredSuccessor(
             assertion:{key,hash in #expect(key == self.key && hash.count == 32);try await self.called(.assertion);return Data("MODEL assertion NOT Apple proof".utf8)},
             register:{_,_,_ in try await self.called(.register)},status:{_ in try await self.called(.status)})
     }
-    func run() async throws { try await WidgetReauthorizationOperation.run(key:key,receipt:producer.receipt,ports:ports()) }
+    var operationTimeMS: Int64 {
+        Int64(producer.operation.prefix(13).filter { $0 != "-" }, radix: 16)!
+    }
+
+    func run(nowMS: Int64? = nil) async throws {
+        try await WidgetReauthorizationOperation.run(key: key, receipt: producer.receipt,
+            nowMS: nowMS ?? operationTimeMS, ports: ports())
+    }
 }
 
 @Test(.isolatedClientResources) @MainActor func widgetReauthorizationReopensConfirmedExpiredOperationWithExistingKey() async throws {
@@ -508,4 +515,26 @@ func widgetFirstKeyPreservesUnacknowledgedProofUntilRelayAdmitsExpiredSuccessor(
     do { try await restarted.run() } catch {}
     #expect(restarted.calls[.challenge] == nil && restarted.calls[.assertion] == nil && restarted.calls[.register] == nil)
     #expect(restarted.calls[.status] == (stage == .register ? 1 : nil))
+}
+
+@Test(.isolatedClientResources)
+@MainActor func widgetReauthorizationRetriesChallengeOnlyAfterReservationExpires() async throws {
+    let original = try WidgetReauthorizationFixture()
+    original.fail = .challenge
+    await #expect(throws: WidgetReauthorizationFixture.Failure.modeled) { try await original.run() }
+    #expect(try original.record()?.phase == .challengeStarted)
+
+    let restarted = try WidgetReauthorizationFixture()
+    restarted.bytes = original.bytes
+    restarted.replacementOperation = "018e1234-5678-7abc-9123-123456789abc"
+    await #expect(throws: WidgetReauthorizationOperation.Failure.unknown) {
+        try await restarted.run(nowMS: original.operationTimeMS + 149_999)
+    }
+    #expect(restarted.calls.isEmpty)
+
+    try await restarted.run(nowMS: original.operationTimeMS + 150_000)
+    #expect(restarted.calls == [.challenge: 1, .assertion: 1, .register: 1])
+    #expect(try restarted.record()?.phase == .ready)
+    #expect(try restarted.record()?.operationID == restarted.replacementOperation)
+    #expect(try restarted.record()?.keyIdentifier == original.key)
 }
