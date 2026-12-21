@@ -304,6 +304,35 @@ import Testing
         #expect(try first.original() == original)
     }
 
+    @Test func enrollmentJournalPersistsTheExpiredEvidencePredecessorWithItsSuccessor() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: support) }
+
+        let now: Int64 = 1_798_000_000_000
+        let (firstChallenge, firstOriginal) = fields(now: now)
+        let first = try parse(challenge: firstChallenge, original: firstOriginal, now: now)
+        let journal = try NeutralPairedTransportJournal(name: "original-pair", supportDirectory: support)
+        try journal.claim(original: first.reply)
+        try journal.retainReceipt(Data("original receipt".utf8))
+        var nextChallenge = firstChallenge
+        var nextOriginal = firstOriginal
+        nextOriginal["operation_id"] = .string("new-operation")
+        nextChallenge["operation_id"] = .string("new-operation")
+        let next = try parse(challenge: nextChallenge, original: nextOriginal, now: now)
+        _ = try journal.claimSuccessor(next, expiredEvidencePredecessor: first.operationID)
+
+        let reopened = try NeutralPairedTransportJournal(name: "original-pair", supportDirectory: support)
+        let selection = try reopened.current()
+        #expect(selection.successor == next.operationID)
+        #expect(try selection.journal.expiredEvidencePredecessor() == first.operationID)
+        #expect(try selection.journal.original() == next.reply && selection.journal.savedReceipt() == nil)
+        #expect(try reopened.savedReceipt() == Data("original receipt".utf8))
+        #expect(throws: DJConnectError.invalidResponse) {
+            _ = try reopened.claimSuccessor(next, expiredEvidencePredecessor: "other-operation")
+        }
+    }
+
     @Test func enrollmentJournalRejectsExistingNonDirectoryAndSymlink() throws {
         let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: false)
@@ -362,6 +391,23 @@ import Testing
                 throw CancellationError()
             })
         }
+    }
+
+    @Test func onlyHardAppleExpiryCanReplaceAnEstablishedPhoneRegistration() throws {
+        for state in ["absent", "pending", "registered", "expired", "expired_unregistered", "stale", "retired", "expired_apple_evidence"] {
+            let status = try NeutralPairedTransportStatus(body: DirectRichWireJSON.object([
+                "version": .integer(1), "state": .string(state),
+                "expires_at_ms": state == "absent" ? .null : .integer(42),
+            ]).canonicalData())
+            #expect(status.permitsExpiredEvidenceRecovery(clientType: "ios", now: 42) == (state == "expired_apple_evidence"))
+            #expect(!status.permitsExpiredEvidenceRecovery(clientType: "ios", now: 41))
+            #expect(!status.permitsExpiredEvidenceRecovery(clientType: "macos", now: 42))
+            #expect(!status.permitsNewChallenge(predecessorExpiry: 42, submitted: true,
+                                               hasReceipt: true, hasEstablishedKey: true))
+        }
+        let selector = NeutralPairedTransportAttestationProfile.selector(apnsEnvironment: "sandbox",
+            profile: nil, expiredPredecessorID: "previous-op")
+        #expect(try selector.canonicalData() == Data(#"{"apns_environment":"sandbox","expired_predecessor_id":"previous-op","version":1}"#.utf8))
     }
 
     @Test func onlyExactExpiryWithoutRegistrationCanRequestAnotherChallenge() throws {

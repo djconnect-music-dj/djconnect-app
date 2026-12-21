@@ -54,12 +54,14 @@ enum NeutralPairedTransportAttestationProfile: String {
         profile == nil ? base : base.union(["attestation_profile"])
     }
 
-    static func selector(apnsEnvironment: String, profile: Self?, operationID: String? = nil) -> DirectRichWireJSON {
+    static func selector(apnsEnvironment: String, profile: Self?, operationID: String? = nil,
+                         expiredPredecessorID: String? = nil) -> DirectRichWireJSON {
         var fields: [String: DirectRichWireJSON] = [
             "version": .integer(1), "apns_environment": .string(apnsEnvironment),
         ]
         if let profile { fields["attestation_profile"] = .string(profile.rawValue) }
         if let operationID { fields["operation_id"] = .string(operationID) }
+        if let expiredPredecessorID { fields["expired_predecessor_id"] = .string(expiredPredecessorID) }
         return .object(fields)
     }
 }
@@ -242,6 +244,7 @@ struct NeutralPairedTransportStatus {
     enum State: String {
         case absent, pending, registered, expired, stale, retired
         case expiredUnregistered = "expired_unregistered"
+        case expiredAppleEvidence = "expired_apple_evidence"
     }
     let state: State
     let expiry: Int64?
@@ -263,6 +266,11 @@ struct NeutralPairedTransportStatus {
             self.expiry = expiry
         }
         self.state = state
+    }
+
+    func permitsExpiredEvidenceRecovery(clientType: String, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Bool {
+        guard clientType == "ios", state == .expiredAppleEvidence, let expiry else { return false }
+        return expiry <= now
     }
 
     func needsLostReceiptRecovery(clientType: String, hasSavedReceipt: Bool) -> Bool {
@@ -511,17 +519,36 @@ struct NeutralPairedTransportJournal {
         try persist(original, at: "original.json")
     }
 
-    func claimSuccessor(_ challenge: NeutralPairedTransportChallenge) throws -> Self {
+    func claimSuccessor(_ challenge: NeutralPairedTransportChallenge, expiredEvidencePredecessor: String? = nil) throws -> Self {
         let candidate = journal(for: challenge.operationID)
         if try candidate.isOccupied() {
             guard try candidate.original() == challenge.reply else { throw DJConnectError.invalidResponse }
         } else {
             try candidate.claim(original: challenge.reply)
         }
+        if let expiredEvidencePredecessor {
+            guard challenge.operationID != expiredEvidencePredecessor,
+                  DirectRichRequest.matches(expiredEvidencePredecessor, "[A-Za-z0-9_-]{1,128}")
+            else { throw DJConnectError.invalidResponse }
+            if let existing = try candidate.expiredEvidencePredecessor() {
+                guard existing == expiredEvidencePredecessor else { throw DJConnectError.invalidResponse }
+            } else {
+                try candidate.persist(Data(expiredEvidencePredecessor.utf8), at: "expired-evidence-predecessor")
+            }
+        } else if try candidate.expiredEvidencePredecessor() != nil {
+            throw DJConnectError.invalidResponse
+        }
         // The verified original and exclusive claim are durable before this
         // exact SDK operation becomes the current one for the local pair.
         try persist(Data(challenge.operationID.utf8), at: "current-operation")
         return candidate
+    }
+
+    func expiredEvidencePredecessor() throws -> String? {
+        guard let raw = try read("expired-evidence-predecessor", maximum: 128) else { return nil }
+        guard let operation = String(data: raw, encoding: .utf8),
+              DirectRichRequest.matches(operation, "[A-Za-z0-9_-]{1,128}") else { throw DJConnectError.invalidResponse }
+        return operation
     }
 
     func original() throws -> Data {
@@ -643,10 +670,18 @@ private struct NeutralPairedTransportEstablishedKey {
         return reference
     }
 
-    func retain(operation: String, key: String, attestation: Data) throws {
+    func retain(operation: String, key: String, attestation: Data, replacing: Reference? = nil) throws {
         let publicSPKI = try? NeutralAppAttestPublicEvidence.publicKey(attestation: attestation, keyID: key)
         let reference = Reference(operation: operation, key: key, publicSPKI: publicSPKI)
         if let original = try load() {
+            if let replacing, original == replacing, original.operation != operation, original.key != key,
+               publicSPKI != nil {
+                let updated = [kSecValueData as String: try JSONEncoder().encode(reference)]
+                guard SecItemUpdate(query as CFDictionary, updated as CFDictionary) == errSecSuccess else {
+                    throw DJConnectError.invalidResponse
+                }
+                return
+            }
             guard original.operation == operation, original.key == key else { throw DJConnectError.invalidResponse }
             if original.publicSPKI == nil, publicSPKI != nil {
                 let updated = [kSecValueData as String: try JSONEncoder().encode(reference)]
@@ -739,8 +774,8 @@ public extension DJConnectClient {
                       environment: environment, profile: profile, started: started, metadataOnly: metadataOnly)
         }
 
-        func exchange(_ action: String, payload: Data,
-                      requestsRestoreReceipt: Bool = false) async throws -> DJConnectBoundedHTTPTransport.Response {
+        func exchange(_ action: String, payload: Data, requestsRestoreReceipt: Bool = false,
+                      requestsExpiredEvidenceStatus: Bool = false) async throws -> DJConnectBoundedHTTPTransport.Response {
             try Task.checkCancellation()
             guard current(), var origin = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
                   ["", "/"].contains(origin.percentEncodedPath) else { throw CancellationError() }
@@ -754,7 +789,7 @@ public extension DJConnectClient {
             request.setValue(identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
             request.setValue(clientType, forHTTPHeaderField: "X-DJConnect-Client-Type")
             if action == "status" {
-                request.setValue("2", forHTTPHeaderField: "X-DJConnect-Paired-Transport-Status")
+                request.setValue(requestsExpiredEvidenceStatus ? "3" : "2", forHTTPHeaderField: "X-DJConnect-Paired-Transport-Status")
             }
             if requestsRestoreReceipt, action == "restore-evidence", clientType == "ios" {
                 request.setValue("1", forHTTPHeaderField: "X-DJConnect-Paired-Transport-Restore-Receipt")
@@ -792,90 +827,125 @@ public extension DJConnectClient {
         }
 
         func submit(_ challenge: NeutralPairedTransportChallenge, key: String, proof: Data,
-                    to journal: NeutralPairedTransportJournal) async throws {
+                    to journal: NeutralPairedTransportJournal,
+                    replacing: NeutralPairedTransportEstablishedKey.Reference? = nil) async throws {
             guard challenge.isCurrent, current() else { throw CancellationError() }
             let receipt = try await exchange("register", payload: challenge.registration(key: key, proof: proof))
             reportPhase("registration receipt")
             try challenge.validateReceipt(receipt.data)
             guard current() else { throw CancellationError() }
-            try custody.retain(operation: challenge.operationID, key: key, attestation: proof)
+            try custody.retain(operation: challenge.operationID, key: key, attestation: proof, replacing: replacing)
             try journal.retainReceipt(receipt.data)
+        }
+
+        func requestChallenge(recovering expiredOperation: String?) async throws -> NeutralPairedTransportChallenge {
+            let payload = try NeutralPairedTransportAttestationProfile.selector(apnsEnvironment: environment,
+                profile: profile, expiredPredecessorID: expiredOperation).canonicalData()
+            let started = ContinuousClock.now
+            let reply = try await exchange("challenge", payload: payload)
+            return try readChallenge(reply.data, started: started)
         }
 
         var selected = journal
         var predecessor: NeutralPairedTransportChallenge?
+        var expiredEvidencePredecessor: String?
+        var replacing: NeutralPairedTransportEstablishedKey.Reference?
         if try journal.isOccupied() {
             let selection = try journal.current()
             selected = selection.journal
             let original = try selected.original()
             let statusSent = ContinuousClock.now
             let prior = try readChallenge(original, started: statusSent, metadataOnly: true)
+            let recoveredFrom = try selected.expiredEvidencePredecessor()
+            if let established, clientType == "ios", established.operation == recoveredFrom {
+                replacing = established
+            }
             guard selection.successor == nil || selection.successor == prior.operationID,
-                  established == nil || established?.operation == prior.operationID else {
+                  established == nil || established?.operation == prior.operationID || replacing != nil else {
                 throw DJConnectError.invalidResponse
             }
             let selector = NeutralPairedTransportAttestationProfile.selector(apnsEnvironment: environment,
                 profile: profile, operationID: prior.operationID)
-            let reply = try await exchange("status", payload: selector.canonicalData())
+            let reply = try await exchange("status", payload: selector.canonicalData(),
+                                           requestsExpiredEvidenceStatus: clientType == "ios" && established != nil)
             let status = try NeutralPairedTransportStatus(body: reply.data, profile: profile)
             let pending = try selected.pending()
             let saved = try selected.savedReceipt()
-            if status.needsLostReceiptRecovery(clientType: clientType, hasSavedReceipt: saved != nil) {
+            if status.state == .expiredAppleEvidence {
+                guard status.permitsExpiredEvidenceRecovery(clientType: clientType),
+                      let established, established.operation == prior.operationID,
+                      let saved, let pending, pending.key == established.key
+                else { throw DJConnectError.invalidResponse }
+                try prior.validateReceipt(saved, forCustodyOnly: true)
+                predecessor = prior
+                expiredEvidencePredecessor = prior.operationID
+                replacing = established
+            } else if status.needsLostReceiptRecovery(clientType: clientType, hasSavedReceipt: saved != nil) {
                 // The original was accepted remotely. Recover its receipt using
                 // the staged key and proof, without submitting registration again.
                 guard let pending else { throw DJConnectError.invalidResponse }
                 let payload = try prior.receiptRecoveryRegistration(key: pending.key, proof: pending.proof,
-                    established: established.map { ($0.operation, $0.key) })
+                    established: replacing == nil ? established.map { ($0.operation, $0.key) } : nil)
                 let reply = try await exchange("restore-evidence", payload: payload, requestsRestoreReceipt: true)
                 reportPhase("restore registration receipt")
                 let receipt = try prior.recoveredReceipt(reply.data)
                 guard current() else { throw CancellationError() }
-                try custody.retain(operation: prior.operationID, key: pending.key, attestation: pending.proof)
+                try custody.retain(operation: prior.operationID, key: pending.key, attestation: pending.proof,
+                                   replacing: replacing)
                 try selected.retainReceipt(receipt)
                 try selected.retainRenewalEvidenceConfirmation()
                 return
             }
-            if status.state == .stale, saved == nil || pending == nil {
-                throw DJConnectError.invalidResponse
-            }
-            if let saved, let pending, status.state == .registered || status.state == .stale {
-                try prior.validateReceipt(saved, forCustodyOnly: true)
-                let payload = try prior.registration(key: pending.key, proof: pending.proof)
-                guard current() else { throw CancellationError() }
-                try custody.retain(operation: prior.operationID, key: pending.key, attestation: pending.proof)
-                if clientType == "ios" {
-                    var observedExpiry = status.state == .registered ? status.expiry : nil
-                    let restoredReply = try await status.restoreEvidenceReply(
-                        hasRetainedEvidence: selected.hasRetainedRenewalEvidence(),
-                        exchange: { try await exchange("restore-evidence", payload: payload) })
-                    if let reply = restoredReply {
-                        guard let restored = try DirectRichWireJSON.parse(reply.data, maximumBytes: 512).object,
-                              Set(restored.keys) == ["version", "state", "expires_at_ms"],
-                              restored["version"] == .integer(1), restored["state"] == .string("retained"),
-                              let expiry = restored["expires_at_ms"]?.integer, current()
-                        else { throw DJConnectError.invalidResponse }
-                        observedExpiry = expiry
-                        try selected.retainRenewalEvidenceConfirmation()
-                    }
+            if predecessor == nil {
+                if status.state == .stale, saved == nil || pending == nil {
+                    throw DJConnectError.invalidResponse
+                }
+                if let saved, let pending, status.state == .registered || status.state == .stale {
+                    try prior.validateReceipt(saved, forCustodyOnly: true)
+                    let payload = try prior.registration(key: pending.key, proof: pending.proof)
                     guard current() else { throw CancellationError() }
-                    if let observedExpiry {
-                        let refreshed = try prior.refreshedReceipt(saved, expiresAt: observedExpiry)
-                        if refreshed != saved {
-                            try selected.retainRefreshedReceipt(refreshed)
+                    try custody.retain(operation: prior.operationID, key: pending.key, attestation: pending.proof)
+                    if clientType == "ios" {
+                        var observedExpiry = status.state == .registered ? status.expiry : nil
+                        let restoredReply = try await status.restoreEvidenceReply(
+                            hasRetainedEvidence: selected.hasRetainedRenewalEvidence(),
+                            exchange: { try await exchange("restore-evidence", payload: payload) })
+                        if let reply = restoredReply {
+                            guard let restored = try DirectRichWireJSON.parse(reply.data, maximumBytes: 512).object,
+                                  Set(restored.keys) == ["version", "state", "expires_at_ms"],
+                                  restored["version"] == .integer(1), restored["state"] == .string("retained"),
+                                  let expiry = restored["expires_at_ms"]?.integer, current()
+                            else { throw DJConnectError.invalidResponse }
+                            observedExpiry = expiry
+                            try selected.retainRenewalEvidenceConfirmation()
+                        }
+                        guard current() else { throw CancellationError() }
+                        if let observedExpiry {
+                            let refreshed = try prior.refreshedReceipt(saved, expiresAt: observedExpiry)
+                            if refreshed != saved {
+                                try selected.retainRefreshedReceipt(refreshed)
+                            }
                         }
                     }
                 }
+                guard established == nil || replacing != nil, saved == nil else { return }
+                if let pending, status.state == .pending || status.state == .registered {
+                    let fresh: NeutralPairedTransportChallenge
+                    if let recoveredFrom, replacing != nil {
+                        fresh = try await requestChallenge(recovering: recoveredFrom)
+                        guard fresh.reply == original else { throw DJConnectError.invalidResponse }
+                    } else {
+                        fresh = try readChallenge(original, started: statusSent)
+                    }
+                    try await submit(fresh, key: pending.key, proof: pending.proof, to: selected, replacing: replacing)
+                    return
+                }
+                guard status.permitsNewChallenge(predecessorExpiry: prior.expiresAt, submitted: pending != nil,
+                                                 hasReceipt: saved != nil, hasEstablishedKey: established != nil && replacing == nil),
+                      current() else { return }
+                predecessor = prior
+                expiredEvidencePredecessor = recoveredFrom
             }
-            guard established == nil, saved == nil else { return }
-            if let pending, status.state == .pending || status.state == .registered {
-                let fresh = try readChallenge(original, started: statusSent)
-                try await submit(fresh, key: pending.key, proof: pending.proof, to: selected)
-                return
-            }
-            guard status.permitsNewChallenge(predecessorExpiry: prior.expiresAt, submitted: pending != nil,
-                                             hasReceipt: saved != nil, hasEstablishedKey: established != nil),
-                  current() else { return }
-            predecessor = prior
         } else {
             guard established == nil else { return }
             var installation = try await bootstrap()
@@ -890,12 +960,8 @@ public extension DJConnectClient {
             }
             guard installation == .ready, current() else { throw CancellationError() }
         }
-        let challengeSent = ContinuousClock.now
         try await NeutralPairedTransportOperation.run(challenge: {
-            let payload = try NeutralPairedTransportAttestationProfile.selector(
-                apnsEnvironment: environment, profile: profile).canonicalData()
-            let response = try await exchange("challenge", payload: payload)
-            let challenge = try readChallenge(response.data, started: challengeSent)
+            let challenge = try await requestChallenge(recovering: expiredEvidencePredecessor)
             if let predecessor, !challenge.isSuccessor(of: predecessor) {
                 throw DJConnectError.invalidResponse
             }
@@ -908,7 +974,7 @@ public extension DJConnectClient {
             return challenge
         }, claim: { challenge in
             if predecessor != nil {
-                selected = try journal.claimSuccessor(challenge)
+                selected = try journal.claimSuccessor(challenge, expiredEvidencePredecessor: expiredEvidencePredecessor)
             } else {
                 try selected.claim(original: challenge.reply)
             }
@@ -930,7 +996,7 @@ public extension DJConnectClient {
             // The original proof is retained only inside the protected host
             // journal for exact status recovery and future public-key readback.
             try selected.stage(.init(original: challenge.reply, key: key, proof: proof))
-            try await submit(challenge, key: key, proof: proof, to: selected)
+            try await submit(challenge, key: key, proof: proof, to: selected, replacing: replacing)
         }, isCurrent: current)
         #else
         throw DJConnectError.invalidResponse
