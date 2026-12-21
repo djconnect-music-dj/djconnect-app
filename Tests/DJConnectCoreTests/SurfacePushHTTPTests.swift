@@ -669,6 +669,7 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
         }
         if scenario.hasPrefix("widgetReleaseOffer") {
             if scenario == "widgetReleaseOfferRecovering", count == 1 { return (503, Data()) }
+            if scenario == "widgetReleaseOfferConnectionLost" { throw URLError(.networkConnectionLost) }
             if scenario == "widgetReleaseOfferForbidden" { return (403, Data()) }
             if scenario == "widgetReleaseOfferLegacy" {
                 return (200, Data(#"{"contract_version":1,"ready":true}"#.utf8))
@@ -1069,6 +1070,17 @@ extension SurfacePushHTTPTests {
     await #expect(throws: DJConnectError.profile(code: .profileAccessDenied, statusCode: 403, message: nil)) {
         try await fixture.client().prepareWidgetFirstKey(
             installationProof: { throw DJConnectError.invalidResponse }, isCurrent: { true })
+    }
+    #expect(fixture.requests.count == 1)
+}
+
+@Test(.isolatedClientResources)
+@MainActor func widgetBootstrapPreservesAnInterruptedConnection() async {
+    let fixture = OrdinaryWidgetConsentFixture("widgetReleaseOfferConnectionLost")
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    await #expect(throws: URLError(.networkConnectionLost)) {
+        try await fixture.client().prepareWidgetFirstKey(negotiatingProjectRelease: true, isCurrent: { true })
     }
     #expect(fixture.requests.count == 1)
 }
