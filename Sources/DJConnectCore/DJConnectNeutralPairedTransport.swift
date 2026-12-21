@@ -1646,6 +1646,31 @@ extension DJConnectClient {
         #endif
     }
 
+    @MainActor public func currentActivityCover(_ frame: DJConnectDirectActivityPlayback, activity: String,
+        operation: String, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectActivityPlaybackCover {
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard isCurrent(), !DJConnectLocalization.isQualificationProcess, DJConnectHybridTransport.trustedOrigin(baseURL),
+              UIDevice.current.userInterfaceIdiom == .phone, let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
+              let token = try tokenStore.loadToken(), !token.isEmpty else { throw CancellationError() }
+        let current: @MainActor @Sendable () -> Bool = {
+            isCurrent() && Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment &&
+                (try? self.tokenStore.loadToken()) == token
+        }
+        let transport = Self.ordinaryActivitySession()
+        defer { transport.invalidateAndCancel() }
+        let request = DJConnectActivityPlaybackCover.request(frame, activity: activity, operation: operation)
+        let reply = try await ordinaryActivityExchange("cover-v1", body: DirectRichWireJSON.object(request).canonicalData(),
+            token: token, transport: transport, current: current)
+        let cover = try await Task.detached {
+            try DJConnectActivityPlaybackCover(reply: reply, frame: frame, activity: activity, operation: operation, now: Date())
+        }.value
+        guard current() else { throw CancellationError() }
+        return cover
+        #else
+        throw CancellationError()
+        #endif
+    }
+
     #if os(iOS) && !targetEnvironment(simulator)
     @MainActor private func ordinaryHostWakePairingMaterial(scope: String, installation: String, environment: String) throws
         -> (NeutralPairedTransportEstablishedKey, NeutralPairedTransportEstablishedKey.Reference, Data, OrdinaryHostWakeWire.Pairing) {
@@ -1713,7 +1738,7 @@ extension DJConnectClient {
         request.setValue(identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
         request.setValue(identity.clientType.rawValue, forHTTPHeaderField: "X-DJConnect-Client-Type")
         let response = try await DJConnectBoundedHTTPTransport.send(
-            request, using: transport, maximumBytes: 4096,
+            request, using: transport, maximumBytes: action == "cover-v1" ? 350_000 : 4096,
             beforeDispatch: { guard current() else { throw CancellationError() } },
             validateResponse: { response in
                 guard response.statusCode == 200 else {

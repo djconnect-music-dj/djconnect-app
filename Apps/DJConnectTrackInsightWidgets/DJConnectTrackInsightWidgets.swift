@@ -397,7 +397,11 @@ private func localPlaybackImage(_ frame: DJConnectDirectActivityPlayback, presen
                                 at now: Date, stale: Bool, side: CGFloat) -> CGImage? {
     guard !privateSurfaceFieldsSuppressed, !stale,
           let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
-          let cache = DJConnectPassiveSurfaceCache.load(surface: .liveActivity, from: shared, at: now),
+          frame.presentationID == presentationID else { return nil }
+    if let image = DJConnectActivityPlaybackCover.image(for: frame, in: shared, at: now) {
+        return decodeSurfaceCover(image, side: side)
+    }
+    guard let cache = DJConnectPassiveSurfaceCache.load(surface: .liveActivity, from: shared, at: now),
           let bytes = cache.playbackCover(for: frame, presentationID: presentationID,
               permission: DJConnectDirectActivityPlaybackPermission.load(from: shared, at: now),
               snapshot: DJConnectSessionSurfaceSnapshot.load(from: shared, at: now), at: now, stale: stale)
