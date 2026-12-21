@@ -1426,6 +1426,10 @@ private func passiveProgressV3Response(at now: Date? = nil) throws -> DJConnectP
     #expect(preparation.isAcknowledged(source: preparation.source, on: replacement))
     #expect(!preparation.isAcknowledged(source: preparation.source, on: previous))
     #expect(!preparation.isAcknowledged(source: "different-session-consent", on: replacement))
+
+    preparation.firstKeyEvidence = .init(operationID: "previous-key", expiresAtMS: 1)
+    #expect(!preparation.isAcknowledged(source: preparation.source, on: replacement))
+    #expect(preparation.work(source: preparation.source, on: replacement) == .enroll)
 }
 
 @Test func widgetConsentCoalescesSessionAndPlacementDuringRead() {

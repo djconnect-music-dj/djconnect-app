@@ -90,6 +90,38 @@ import Testing
         })
     }
 }
+@Test(.isolatedClientResources) @MainActor
+func widgetFirstKeyPreservesUnacknowledgedProofUntilRelayAdmitsExpiredSuccessor() async throws {
+    let fixture = WidgetFirstKeyFixture()
+    fixture.failure = .register
+    await #expect(throws: WidgetFirstKeyFixture.Injected.unavailable) {
+        try await WidgetFirstKeyOperation.run(fixture.ports())
+    }
+    let previous = try #require(try fixture.record())
+    #expect(previous.phase == .registrationStarted)
+
+    fixture.currentWall = previous.challenge.expiresAtMS + 1
+    fixture.challengeWall = fixture.currentWall
+    fixture.operationID = "12345678-1234-4234-8234-123456789abd"
+    fixture.failure = .challenge
+    var ports = fixture.ports()
+    ports.canReplaceExpiredSubmittedAttempt = { record, retryAfter in
+        record.challenge.operationID == previous.challenge.operationID && fixture.currentWall >= retryAfter
+    }
+    await #expect(throws: WidgetFirstKeyFixture.Injected.unavailable) {
+        try await WidgetFirstKeyOperation.run(ports)
+    }
+    #expect(try fixture.record()?.challenge.operationID == previous.challenge.operationID)
+    #expect(fixture.calls[.attest] == 1 && fixture.calls[.register] == 1)
+
+    fixture.failure = nil
+    try await WidgetFirstKeyOperation.run(ports)
+    #expect(try fixture.record()?.phase == .registered)
+    #expect(try fixture.record()?.challenge.operationID == fixture.operationID)
+    #expect(fixture.calls[.attest] == 2 && fixture.calls[.register] == 2)
+    #expect(fixture.calls[.status] == nil)
+}
+
 @Test(.isolatedClientResources) @MainActor func widgetFirstKeyPersistsEachOriginalPhaseBeforeSDKOrRegistration() async throws {
     let fixture = WidgetFirstKeyFixture()
     try await WidgetFirstKeyOperation.run(fixture.ports())
