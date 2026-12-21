@@ -87,24 +87,35 @@ import CryptoKit
         try Task.checkCancellation()
         guard ports.ownerCurrent(), challenge.map(ports.current) ?? true else { throw Failure.closed }
     }
-    static func run(key: String, receipt: Data, priorProjectPublication: String? = nil, ports: Ports) async throws {
+    static func run(key: String, receipt: Data, priorProjectPublication: String? = nil,
+                    nowMS: Int64 = Int64(Date().timeIntervalSince1970 * 1000), ports: Ports) async throws {
         try check(ports)
-        guard let bytes = Data(base64Encoded:key), bytes.count == 32,
+        guard let bytes = Data(base64Encoded: key), bytes.count == 32,
               bytes.base64EncodedString() == key, (1...4096).contains(receipt.count) else { throw Failure.invalidRecord }
         let previous = try ports.load()
         if var old = previous {
-            guard uuidV7(old.operationID), old.keyIdentifier == key, old.receipt == receipt,
-                  let challenge = old.challenge, challenge.operationID == old.operationID,
-                  [.registrationStarted,.ready].contains(old.phase) else { throw Failure.unknown }
-            if old.phase == .registrationStarted || ports.current(challenge) {
-                try check(ports,challenge)
-                try await ports.status(challenge)
-                try check(ports,challenge)
-                old.phase = .ready; old.proof = nil; try ports.save(old)
-                return
+            guard uuidV7(old.operationID), old.keyIdentifier == key, old.receipt == receipt else {
+                throw Failure.unknown
             }
-            // A confirmed operation may open a fresh challenge once its
-            // original window closes. An uncertain submission never takes this path.
+            if old.phase == .challengeStarted {
+                // A nonce request alone cannot submit an assertion. Wait out
+                // Core's 120s reservation plus its 30s clock-skew allowance.
+                let timestamp = old.operationID.prefix(13).filter { $0 != "-" }
+                guard old.challenge == nil, old.proof == nil,
+                      old.priorProjectPublication == priorProjectPublication,
+                      let createdMS = Int64(timestamp, radix: 16),
+                      nowMS >= createdMS + 150_000 else { throw Failure.unknown }
+            } else {
+                guard let challenge = old.challenge, challenge.operationID == old.operationID,
+                      [.registrationStarted, .ready].contains(old.phase) else { throw Failure.unknown }
+                if old.phase == .registrationStarted || ports.current(challenge) {
+                    try check(ports, challenge)
+                    try await ports.status(challenge)
+                    try check(ports, challenge)
+                    old.phase = .ready; old.proof = nil; try ports.save(old)
+                    return
+                }
+            }
             try check(ports)
         }
         let operationID = ports.newOperationID()
