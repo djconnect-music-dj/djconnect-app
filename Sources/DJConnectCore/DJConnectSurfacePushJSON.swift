@@ -4,8 +4,8 @@ import Foundation
 /// Rejects duplicate decoded keys, invalid Unicode and unsafe numeric tokens at
 /// every depth. No normalized dictionary can erase conflicting authority fields.
 enum DJConnectSurfacePushJSON {
-    static func validate(_ data: Data) throws {
-        guard !data.isEmpty, data.count <= 65536, String(data:data,encoding:.utf8) != nil else { throw DJConnectError.invalidResponse }
+    static func validate(_ data: Data, maximumBytes: Int = 65_536) throws {
+        guard !data.isEmpty, data.count <= maximumBytes, String(data:data,encoding:.utf8) != nil else { throw DJConnectError.invalidResponse }
         let b = Array(data); var i = 0
         func fail() -> DJConnectError { .invalidResponse }
         func space() { while i < b.count && [9,10,13,32].contains(b[i]) { i += 1 } }

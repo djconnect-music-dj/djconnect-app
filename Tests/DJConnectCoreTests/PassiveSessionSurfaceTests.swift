@@ -1071,6 +1071,33 @@ private func passiveCurrentWidgetV4(
     ], mutation: mutation)
 }
 
+@Test(.isolatedClientResources) func onlineWidgetCoverMatchesTheExactTrackAndKeepsItsOwnDeadline() throws {
+    var descriptor: [String: Any] = [:]
+    let response = try passiveCurrentWidgetV4 { projection in
+        descriptor = (projection["artwork"] as? [[String: Any]])?.first ?? [:]
+        descriptor["image_path"] = "/api/djconnect/v1/push/surface/widget/read-cover-v1"
+        projection["artwork"] = []
+        projection["artwork_status"] = ["state": "unavailable", "reason": "not_prepared"]
+    }
+    let frame = response.passive_session
+    let now = Date()
+    func decode(_ value: [String: Any]) throws -> DJConnectPassiveSession.Artwork {
+        try JSONDecoder().decode(DJConnectPassiveSession.Artwork.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+    let cover = try decode(descriptor)
+    let staged = try frame.admittingOnlineWidgetCover(cover, at: now)
+    #expect(staged.currentArtwork(slot: "now_playing", at: now)?.asset_id == cover.asset_id)
+    #expect(staged.now_playing == frame.now_playing && staged.latest_contribution == frame.latest_contribution)
+    #expect(staged.expires_at == frame.expires_at)
+
+    var subject = try #require(descriptor["subject"] as? [String: Any])
+    subject["uri"] = "spotify:track:BBBBBBBBBBBBBBBBBBBBBB"
+    let otherTrack = try decode(descriptor.merging(["subject": subject]) { _, new in new })
+    #expect(throws: DJConnectError.self) { try frame.admittingOnlineWidgetCover(otherTrack, at: now) }
+    let expired = try #require(DJConnectHistoryEntry.date(cover.expires_at)).addingTimeInterval(1)
+    #expect(throws: DJConnectError.self) { try frame.admittingOnlineWidgetCover(cover, at: expired) }
+}
+
 @Test(.isolatedClientResources) func passiveV3ActivityTrackOutlivesOnlyTheShorterContributionWithinItsOwnLease() throws {
     let fixture = try passiveProgressV3Fixture()
     let examples = try #require(fixture["examples"] as? [[String: Any]])

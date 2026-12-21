@@ -663,29 +663,39 @@ private struct PassiveSessionContentView: View {
             VStack(alignment: .leading, spacing: 12) {
                 widgetTrackRow(size: CGSize(width: size.width, height: half))
                     .frame(height: half)
-                VStack(alignment: .leading, spacing: 6) {
-                    if let contribution {
-                        if contribution.usage_basis == "public_artist_narration_v1" {
-                            ViewThatFits(in: .vertical) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(contribution.text).font(.subheadline)
-                                    passiveResearchCredit(contribution)
-                                }.fixedSize(horizontal: false, vertical: true)
-                                Color.clear
-                            }
-                        } else {
-                            Text(contribution.text).font(.subheadline)
-                                .lineLimit(max(1, Int((half - 24) / 17))).truncationMode(.tail)
-                                .accessibilityLabel(contribution.text)
-                            credit(contribution.source_attribution)
-                        }
-                    }
-                    Spacer(minLength: 0)
+                if let contribution {
+                    widgetContribution(contribution, lines: max(1, Int((half - 24) / 17)))
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else if let contribution, size.height >= 115 {
+            let trackHeight = max(68, size.height * 0.62)
+            VStack(alignment: .leading, spacing: 6) {
+                widgetTrackRow(size: CGSize(width: size.width, height: trackHeight))
+                    .frame(height: trackHeight)
+                widgetContribution(contribution, lines: 2)
             }
         } else {
             widgetTrackRow(size: size)
+        }
+    }
+    @ViewBuilder private func widgetContribution(_ contribution: DJConnectPassiveSession.Contribution, lines: Int) -> some View {
+        if contribution.usage_basis == "public_artist_narration_v1" {
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(contribution.text).font(.subheadline)
+                    passiveResearchCredit(contribution)
+                }.fixedSize(horizontal: false, vertical: true)
+                Color.clear
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(contribution.text).font(.subheadline)
+                    .lineLimit(lines).truncationMode(.tail)
+                    .accessibilityLabel(contribution.text)
+                credit(contribution.source_attribution)
+            }
         }
     }
     @ViewBuilder private func widgetTrackRow(size: CGSize) -> some View {

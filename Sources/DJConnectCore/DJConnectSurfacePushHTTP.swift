@@ -97,14 +97,15 @@ public struct DJConnectSurfacePushStatus: Decodable, Sendable {
         session = URLSession(configuration: configuration)
     }
     deinit { session.invalidateAndCancel() }
-    func send(_ request: URLRequest, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
+    func send(_ request: URLRequest, maximumBytes: Int = 65_536,
+              isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
         guard budget.active < 2, request.httpMethod == "POST", let bytes = request.httpBody, bytes.count <= 16384,
               let url = request.url, let c = URLComponents(url:url,resolvingAgainstBaseURL:false),
               ["https","http"].contains(c.scheme), c.host?.isEmpty == false,
               c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
               isCurrent(), !Task.isCancelled else { throw DJConnectError.invalidResponse }
         budget.active += 1; defer { budget.active -= 1 }
-        let result = try await DJConnectBoundedHTTPTransport.send(request,using:session,maximumBytes:65536,
+        let result = try await DJConnectBoundedHTTPTransport.send(request,using:session,maximumBytes:maximumBytes,
             beforeDispatch:{ guard isCurrent() else { throw CancellationError() } },validateResponse:{ response in
                 switch response.statusCode {
                 case 200: break
@@ -122,7 +123,7 @@ public struct DJConnectSurfacePushStatus: Decodable, Sendable {
                 return "application/json"
             })
         guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
-        try DJConnectSurfacePushJSON.validate(result.data)
+        try DJConnectSurfacePushJSON.validate(result.data, maximumBytes: maximumBytes)
         return result.data
     }
 }
@@ -195,6 +196,24 @@ private struct DJConnectOnlineWidgetBackgroundFrame: Decodable {
     let registration: DJConnectSurfacePushReceipt
     let passive_session: DJConnectPassiveSession
     let cache_policy: String
+    let cover: DJConnectPassiveSession.Artwork?
+    let cover_authorization: String?
+}
+
+private struct DJConnectOnlineWidgetCover: Decodable {
+    let success: Bool
+    let contract_version: Int
+    let cover_authorization: String
+    let image_b64: String
+
+    func image(matching authorization: String) throws -> Data {
+        guard success, contract_version == 1, cover_authorization == authorization,
+              image_b64.utf8.count <= 256_000, let bytes = Data(base64Encoded: image_b64),
+              !bytes.isEmpty, bytes.base64EncodedString() == image_b64 else {
+            throw DJConnectError.invalidResponse
+        }
+        return bytes
+    }
 }
 
 private struct DJConnectWatchWidgetBackgroundRead: Decodable {
@@ -330,11 +349,23 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
     func readOnlineWidget(_ record: DJConnectWidgetOnlineRead.Record,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectWidgetOnlineRead.Result {
         let auth = record.authorization
-        let data = try await sendRead(path: "widget/read-online", registrationID: auth.registration.registration_id,
-                                      credential: auth.credential, isCurrent: isCurrent)
-        let now = Date()
         let remoteExpiry = Date(timeIntervalSince1970: Double(auth.registration.expires_at_ms) / 1000)
-        guard isCurrent(), now < remoteExpiry else { throw CancellationError() }
+        let current: @MainActor @Sendable () -> Bool = { isCurrent() && Date() < remoteExpiry }
+        let data: Data
+        if auth.registration.platform == "ios" {
+            do {
+                data = try await sendRead(path: "widget/read-rendering-v1", registrationID: auth.registration.registration_id,
+                                          credential: auth.credential, isCurrent: current)
+            } catch DJConnectError.server(statusCode: 404, message: _) {
+                data = try await sendRead(path: "widget/read-online", registrationID: auth.registration.registration_id,
+                                          credential: auth.credential, isCurrent: current)
+            }
+        } else {
+            data = try await sendRead(path: "widget/read-online", registrationID: auth.registration.registration_id,
+                                      credential: auth.credential, isCurrent: current)
+        }
+        let now = Date()
+        guard current() else { throw CancellationError() }
         if auth.registration.platform == "watchos" {
             let frame = try DJConnectWatchWidgetBackgroundRead.decode(data)
             guard frame.success && frame.contract_version == 1 && frame.cache_policy == "private,no-store",
@@ -360,10 +391,35 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
               let expires = DJConnectHistoryEntry.date(frame.passive_session.expires_at), expires <= remoteExpiry,
               frame.passive_session.surface == .widget, frame.passive_session.isCurrent(at: now)
         else { throw DJConnectError.invalidResponse }
-        return .widget(try .init(projection: frame.passive_session, at: now))
+        let cache = try DJConnectPassiveSurfaceCache(projection: frame.passive_session, at: now)
+        guard auth.registration.platform == "ios", let authorization = frame.cover_authorization,
+              authorization.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+              let artwork = frame.cover, let artworkExpiry = DJConnectHistoryEntry.date(artwork.expires_at),
+              let qualifiedProjection = try? frame.passive_session.admittingOnlineWidgetCover(artwork, at: now)
+        else { return .widget(cache) }
+        let coveredCache = try DJConnectPassiveSurfaceCache(projection: qualifiedProjection, at: now)
+        let coverCurrent: @MainActor @Sendable () -> Bool = {
+            let time = Date()
+            return current() && time < artworkExpiry && cache.isCurrent(at: time)
+        }
+        do {
+            let body = try await sendRead(path: "widget/read-cover-v1", registrationID: auth.registration.registration_id,
+                credential: auth.credential, coverAuthorization: authorization, isCurrent: coverCurrent)
+            let cover = try JSONDecoder().decode(DJConnectOnlineWidgetCover.self, from: body)
+            let pixels = try cover.image(matching: authorization)
+            guard coverCurrent() else { throw CancellationError() }
+            return .widget(try coveredCache.staging(pixels: ["now_playing": pixels], at: Date()))
+        } catch DJConnectError.authStale {
+            throw CancellationError()
+        } catch DJConnectError.profile {
+            throw CancellationError()
+        } catch {
+            guard current(), cache.isCurrent(at: Date()) else { throw CancellationError() }
+            return .widget(cache)
+        }
     }
 
-    private func sendRead(path: String, registrationID: String, credential: String,
+    private func sendRead(path: String, registrationID: String, credential: String, coverAuthorization: String? = nil,
                           isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
         var request = URLRequest(url: url.appendingPathComponent(path))
         request.httpMethod = "POST"; request.timeoutInterval = 10
@@ -373,7 +429,10 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
         request.setValue("application/json",forHTTPHeaderField:"Accept")
         request.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
         request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["contract_version": 1, "registration_id": registrationID])
-        return try await transport.send(request, isCurrent: isCurrent)
+        var payload: [String: Any] = ["contract_version": 1, "registration_id": registrationID]
+        if let coverAuthorization { payload["cover_authorization"] = coverAuthorization }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        return try await transport.send(request, maximumBytes: coverAuthorization == nil ? 65_536 : 260_000,
+                                        isCurrent: isCurrent)
     }
 }
