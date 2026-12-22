@@ -60,6 +60,17 @@ import DJConnectCore
         // the genuine original source and actual OS Activity/cache choice.
         var canStartStatus: Bool { isCurrent && owner?.foreground == true && owner?.awaitingForegroundConfirmation == false && dispatchCapture != nil }
         var privateFieldsSuppressed: Bool { owner?.privateFieldsSuppressed != false }
+        /// Negative-only guard against retiring a newer OS update when an older
+        /// local timer fires. This never renews a frame or creates a native owner.
+        func retainsNewerPlayback(_ frame: DJConnectDirectActivityPlayback,
+            permission: DJConnectDirectActivityPlaybackPermission?, after observation: Date,
+            staleDate: Date?, at now: Date) -> Bool {
+            guard isCurrent, !privateFieldsSuppressed, let owner, owner.scope != nil,
+                  let id = owner.presentationID, frame.presentationGeneration == originalPresentationGeneration,
+                  observation < frame.observedAt, let staleDate, now < staleDate else { return false }
+            return frame.render(for: id, permission: permission, at: now, systemStale: false) != nil
+        }
+
         func currentSnapshot(at now: Date = Date(), uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> DJConnectSessionSurfaceSnapshot? {
             canPublish(at: now, uptime: uptime) ? owner?.snapshot : nil
         }
@@ -115,5 +126,15 @@ import DJConnectCore
     func withdraw() {
         ownerGeneration = UUID(); frameGeneration = UUID(); scope = nil; presentationID = nil; snapshot = nil; foreground = false
         awaitingForegroundConfirmation = true
+    }
+}
+
+/// The foreground settings view is suspended on lock. A previously registered
+/// background wake can continue only for the same retained valid session.
+enum ActivityArtworkReadPolicy {
+    static func allows(foreground: Bool, settingsActive: Bool, registeredWake: Bool,
+                       paired: Bool, consentCurrent: Bool, sessionBound: Bool) -> Bool {
+        paired && consentCurrent && sessionBound &&
+            (foreground ? settingsActive : registeredWake)
     }
 }

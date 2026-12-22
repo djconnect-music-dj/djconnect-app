@@ -53,11 +53,12 @@ enum DJConnectSessionSurfaceActivityController {
             }
         }
 
-        func refreshArtwork(for frame: DJConnectDirectActivityPlayback) async {
-            guard #available(iOS 17.2, *), currentPlaybackFrame == frame else { return }
+        func refreshArtwork(for frame: DJConnectDirectActivityPlayback) async -> Bool {
+            guard #available(iOS 17.2, *), currentPlaybackFrame == frame else { return false }
             let content = activity.content
-            guard content.state.directActivityPlayback == frame else { return }
+            guard content.state.directActivityPlayback == frame else { return false }
             await activity.update(content, timestamp: frame.observedAt)
+            return true
         }
         var canFillInitialPlayback: Bool {
             let state = activity.content.state
@@ -67,6 +68,17 @@ enum DJConnectSessionSurfaceActivityController {
         var hasCurrentRegisteredPublication: Bool {
             let snapshot = activity.content.state
             return isCurrent && snapshot.rich?.directFrameID != nil && snapshot.isCurrent(at: Date())
+        }
+        func hasNewerPlayback(than observation: Date, publication: SessionSurfaceNativeCustody.Ticket,
+                              at now: Date) -> Bool {
+            guard isCurrent, activity.activityState == .active,
+                  let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
+                  !DJConnectSessionSurfaceSnapshot.privateCacheFallbackSuppressed(in: shared) else { return false }
+            let content = activity.content
+            guard let frame = content.state.directActivityPlayback,
+                  frame.presentationID == presentationID else { return false }
+            return publication.retainsNewerPlayback(frame,
+                permission: .load(from: shared, at: now), after: observation, staleDate: content.staleDate, at: now)
         }
         func hasNewerNeutralStatus(than priorObservation: Date, at now: Date) -> Bool {
             guard isCurrent, activity.activityState == .active else { return false }
@@ -185,20 +197,28 @@ enum DJConnectSessionSurfaceActivityController {
                   activityID: activity.id, in: .standard) else { return nil }
         return DJConnectActivityPushToken(token: token, activityID: activity.id, presentationID: presentationID)
     }
-    private static func endCurrentActivities(publication: SessionSurfaceNativeCustody.Ticket, reason: String) async -> String? {
+    private static func endCurrentActivities(publication: SessionSurfaceNativeCustody.Ticket, reason: String,
+        preservePlayback: @MainActor (String) -> Bool) async -> String? {
         // Negative current-owner work does not require a positive content lease.
         let activities = Activity<DJConnectSessionLiveActivityAttributes>.activities
+        var retained = false
         for activity in activities {
             guard publication.isCurrent else { return nil }
+            if reason == "snapshot_expired", preservePlayback(activity.id) {
+                retained = true
+                continue
+            }
             DJConnectSessionSurfacePresentation.applicationEnded(activity.attributes.presentationID,
                 wasDismissed: activity.activityState == .dismissed, activityID: activity.id, in: .standard)
             withdrawPush(activity)
             await activity.end(nil, dismissalPolicy: .immediate)
         }
+        if retained { return "Session Live Activity retained; reason=newer_registered_playback" }
         return activities.isEmpty ? nil : "Session Live Activity ended by app; reason=\(reason)"
     }
     static func sync(snapshot: DJConnectSessionSurfaceSnapshot?, presentationID: String?,
                      canStart: Bool, publication: SessionSurfaceNativeCustody.Ticket, endReason: String,
+                     preservePlayback: @MainActor (String) -> Bool,
                      nativePushChanged: (@MainActor (DJConnectActivityPushToken?, String) -> Void)? = nil) async -> String? {
         guard publication.isCurrent, !publication.privateFieldsSuppressed else { return nil }
         self.nativePushChanged = nativePushChanged
@@ -212,7 +232,7 @@ enum DJConnectSessionSurfaceActivityController {
         var activities = Activity<DJConnectSessionLiveActivityAttributes>.activities
         for activity in activities { observe(activity) }
         guard let snapshot, snapshot.isCurrent(at: Date()), publication.canPublish(), let presentationID else {
-            return await endCurrentActivities(publication: publication, reason: endReason)
+            return await endCurrentActivities(publication: publication, reason: endReason, preservePlayback: preservePlayback)
         }
         // Existing pre-push instances cannot acquire an ActivityKit update token.
         // Migrate only a still-visible, admitted presentation in foreground;
@@ -235,7 +255,7 @@ enum DJConnectSessionSurfaceActivityController {
             withdrawPush(activity)
             await activity.end(nil, dismissalPolicy: .immediate)
         }
-        guard publication.canPublish() else { return await endCurrentActivities(publication: publication, reason: "snapshot_expired") }
+        guard publication.canPublish() else { return await endCurrentActivities(publication: publication, reason: "snapshot_expired", preservePlayback: preservePlayback) }
         let content = ActivityContent(state: snapshot, staleDate: snapshot.expiresAt)
         let matching = activities.filter { $0.attributes.presentationID == presentationID && $0.activityState != .ended && $0.activityState != .dismissed }
         guard matching.count <= 1 else { return nil } // Ambiguous inventory is never first-match adoption.
@@ -248,7 +268,7 @@ enum DJConnectSessionSurfaceActivityController {
                 await target.update(content, publication: publication)
                 return nil
             }
-            guard publication.canPublish() else { return await endCurrentActivities(publication: publication, reason: "snapshot_expired") }
+            guard publication.canPublish() else { return await endCurrentActivities(publication: publication, reason: "snapshot_expired", preservePlayback: preservePlayback) }
             await current.update(content)
         } else if canStart, publication.canStart, ActivityAuthorizationInfo().areActivitiesEnabled,
                   DJConnectSessionSurfacePresentation.canRequest(presentationID,
@@ -258,7 +278,7 @@ enum DJConnectSessionSurfaceActivityController {
             do {
                 let attributes = DJConnectSessionLiveActivityAttributes(presentationID: presentationID)
                 let attributesBytes = try JSONEncoder().encode(attributes)
-                guard publication.canPublish() else { return await endCurrentActivities(publication: publication, reason: "snapshot_expired") }
+                guard publication.canPublish() else { return await endCurrentActivities(publication: publication, reason: "snapshot_expired", preservePlayback: preservePlayback) }
                 guard nativeTargets.hasCapacity, publication.canStart, let capture = publication.dispatchCapture else { return nil }
                 let activity = try Activity.request(attributes: attributes,
                                          content: content, pushType: .token)
