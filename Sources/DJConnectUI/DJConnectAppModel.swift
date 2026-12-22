@@ -4824,7 +4824,7 @@ public final class DJConnectAppModel: ObservableObject {
         #if os(iOS) && canImport(WatchConnectivity)
         invalidateWatchProxyPairingWork()
         #endif
-        nativeWidgetPushOwner.withdrawLocally(); nativeActivityPushOwner.withdrawLocally()
+        nativeWidgetPushOwner.suspendOnlineWidget(); nativeActivityPushOwner.withdrawLocally()
         passiveSurfaces.suspend()
         automaticPassiveTask?.cancel(); automaticPassiveTask = nil
         automaticPassiveTaskID = UUID(); lastAutomaticPassiveQueryAt = nil
@@ -14569,6 +14569,11 @@ public final class DJConnectAppModel: ObservableObject {
                 let newlyConfirmed = confirmedWidgetConsent != pending.operationID
                 confirmedWidgetConsent = pending.operationID
                 bindNativePushOwners()
+                if nativeWidgetPushOwner.retireExpiredOnlineRegistration() {
+                    retireWidgetFirstKeyTask()
+                    widgetPreparation = nil
+                    withdrawOnlineWidgetCustody()
+                }
                 if newlyConfirmed {
                     // Refresh WidgetKit with its new observation generation.
                     // A scan already in flight must not cancel the Activity grant.
@@ -14812,7 +14817,10 @@ public final class DJConnectAppModel: ObservableObject {
             let source = widgetTrustSourceReference(intent)
             guard widgetPreparation?.isAcknowledged(source: source, on: origin) == true else { return }
             let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
-            owner.registerOnline(using: client, observationGeneration: generation, lockedDisplay: false) { [weak self] in
+            owner.registerOnline(using: client, observationGeneration: generation, lockedDisplay: false,
+                reportPhase: { [weak self] phase in
+                    self?.log(.info, "WidgetKit online registration phase=\(phase)")
+                }) { [weak self] in
                 guard let self, let current = self.widgetConsentIntent else { return false }
                 return self.isAppInForeground && self.nativePushConsentGeneration(.widget) == intent.operationID &&
                     self.neutralHTTPSOrigin(pairing: intent.pairing) == origin &&

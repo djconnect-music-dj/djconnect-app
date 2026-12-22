@@ -1532,6 +1532,12 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 let source = fields.map { "\($0.utf8.count):\($0)" }.joined()
                 let reference = SHA256.hash(data: Data(source.utf8))
                     .map { String(format: "%02x", $0) }.joined()
+                if self.watchWidgetOnlinePushOwner.retireExpiredOnlineRegistration() {
+                    self.watchWidgetPreparation = nil
+                    self.preparedWatchWidgetEvidence = nil
+                    self.preparedWatchWidgetSource = nil
+                    DJConnectWidgetOnlineRead.withdraw()
+                }
                 if self.preparedWatchWidgetSource != reference || self.preparedWatchWidgetEvidence?.expired == true {
                     if choice.firstKeyRenewalOperationID != nil {
                         let renewed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)

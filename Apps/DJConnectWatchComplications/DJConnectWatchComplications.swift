@@ -48,7 +48,7 @@ private struct SessionProvider: TimelineProvider {
         local: () -> DJConnectWatchWidgetCache?) async -> DJConnectWatchWidgetCache? {
         switch await online() {
         case .watch(let playback): return playback.isCurrent(at: Date()) ? playback : nil
-        case .unconfirmed, .widget: return nil
+        case .unconfirmed, .temporarilyUnavailable, .widget: return nil
         case .unavailable: break
         }
         switch await retained() {

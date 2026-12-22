@@ -156,6 +156,9 @@ def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=
             require(qualified_watch_artifact is not None and d.get("platform") == "watchos")
         activity = require_playback_role and not (is_widget or is_watch)
         expected_keys = DESCRIPTOR_KEYS | (extension_fields if is_widget or is_watch else set())
+        if is_mac_widget:
+            expected_keys |= {"mac_cdhash_sha256"}
+            require(valid(DIGEST, d.get("mac_cdhash_sha256")))
         if activity:
             expected_keys |= {PLAYBACK_FIELD}
         require(set(d) == expected_keys
@@ -192,7 +195,7 @@ def _descriptors(app, context, profile="ios_internal", qualified_watch_artifact=
         else:
             host_rows[d["platform"]] = d["signed_executable_sha256"]
         if values:
-            ignored = {"platform", "profile", "roles", "bundle_id", "signed_executable_sha256", PLAYBACK_FIELD} | extension_fields
+            ignored = {"platform", "profile", "roles", "bundle_id", "signed_executable_sha256", PLAYBACK_FIELD, "mac_cdhash_sha256"} | extension_fields
             require({key: value for key, value in d.items() if key not in ignored} ==
                     {key: value for key, value in json.loads(values[0]).items() if key not in ignored})
         values.append(raw.decode("ascii"))

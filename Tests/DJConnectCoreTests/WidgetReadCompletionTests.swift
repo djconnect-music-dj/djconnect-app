@@ -31,6 +31,23 @@ struct WidgetReadCompletionTests {
         #expect(!authorization(for: receipt(expires: 0)).isValid)
     }
 
+    @Test func onlyCurrentOrTemporaryOnlineResultsRequestEarlyRefresh() throws {
+        let now = Date()
+        typealias Outcome = DJConnectWidgetOnlineRead.Result
+        #expect(Outcome.unconfirmed.refreshDate(at: now) == nil)
+        #expect(Outcome.unavailable.refreshDate(at: now) == nil)
+        #expect(Outcome.temporarilyUnavailable.refreshDate(at: now) == now.addingTimeInterval(60))
+        let projection = try passiveCurrentWidgetV4().passive_session
+        let date = Date()
+        let cache = try DJConnectPassiveSurfaceCache(projection: projection, at: date)
+        let first = try #require(projection.deadlines.first)
+        let refresh = try #require(Outcome.widget(cache).refreshDate(at: date))
+        #expect(refresh > date && refresh < first)
+        #expect(first.timeIntervalSince(refresh) <= 15)
+        let last = try #require(projection.deadlines.last)
+        #expect(Outcome.widget(cache).refreshDate(at: last) == nil)
+    }
+
     @Test func storedWidgetReadRequiresPairedHTTPSRoot() throws {
         let https = try #require(URL(string: "https://example.test"))
         let path = try #require(URL(string: "https://example.test/subpath"))
