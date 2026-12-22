@@ -1062,7 +1062,7 @@ private func passiveRetainedV4Fixture() throws -> [String: Any] {
     #expect(legacy.passive_session.currentWidgetContribution(at: Date()) == nil)
 }
 
-private func passiveCurrentWidgetV4(
+func passiveCurrentWidgetV4(
     mutation: (inout [String: Any]) -> Void = { _ in }
 ) throws -> DJConnectPassiveSurfaceResponse {
     let fixture = try passiveRetainedV4Fixture()

@@ -9,8 +9,9 @@ private final class SurfacePushHTTPWire: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static private var response = Data()
     nonisolated(unsafe) static private var code = 200
     nonisolated(unsafe) static private var headerPatch: [String:String] = [:]
-    static func setup(_ data: Data, code: Int = 200, headers: [String:String] = [:]) {
-        lock.withLock { requests = [];response = data;Self.code = code;headerPatch = headers }
+    nonisolated(unsafe) static private var initialCodes: [Int] = []
+    static func setup(_ data: Data, code: Int = 200, headers: [String:String] = [:], initial: [Int] = []) {
+        lock.withLock { requests = [];response = data;Self.code = code;headerPatch = headers;initialCodes = initial }
     }
     static var captured: [URLRequest] { lock.withLock { requests } }
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -26,7 +27,11 @@ private final class SurfacePushHTTPWire: URLProtocol, @unchecked Sendable {
             }
             captured.httpBody = bytes
         }
-        let (body,code,patch) = Self.lock.withLock { Self.requests.append(captured);return (Self.response,Self.code,Self.headerPatch) }
+        let (body,code,patch) = Self.lock.withLock {
+            Self.requests.append(captured)
+            let next = Self.initialCodes.isEmpty ? Self.code : Self.initialCodes.removeFirst()
+            return (Self.response, next, Self.headerPatch)
+        }
         var headers = ["Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"]
         headers.merge(patch) { _, new in new }
         client?.urlProtocol(self,didReceive:HTTPURLResponse(url:request.url!,statusCode:code,httpVersion:nil,headerFields:headers)!,cacheStoragePolicy:.notAllowed)
@@ -1110,4 +1115,70 @@ extension SurfacePushHTTPTests {
         environment: .sandbox, negotiated: false) == nil)
     #expect(DJConnectWidgetProjectReleaseLocator(build: "812345", client: .ios, mobilePlatform: "ipados",
         environment: .production, negotiated: true) == nil)
+}
+
+extension SurfacePushHTTPTests {
+    @Test(.isolatedClientResources) func widgetRereadIsPureBoundedAndNeverOutlivesItsRegistration() async throws {
+        let origin = try #require(URL(string: "https://example.test"))
+        let wire = try DJConnectSurfaceBackgroundHTTP(baseURL: origin, configuration: pushHTTPConfig())
+        let receipt = DJConnectSurfacePushReceipt(registration_id: "widget-registration", generation: "generation-A",
+            revision: 1, state: "registered", expires_at_ms: Int64(Date().timeIntervalSince1970 * 1000) + 3600000,
+            token_role: "widget", platform: "ios", cache_policy: "private,no-store")
+        let grant = DJConnectOnlineWidgetReadAuthorization(contract_version: 1, success: true,
+            registration: receipt, credential: "djcwread_" + String(repeating: "a", count: 43),
+            scope: "online_widget_read_only", cache_policy: "private,no-store")
+        var cover: [String: Any] = [:]
+        let projection = try passiveCurrentWidgetV4 { projection in
+            cover = (projection["artwork"] as? [[String: Any]])?.first ?? [:]
+            cover["image_path"] = "/api/djconnect/v1/push/surface/widget/read-cover-v1"
+            projection["artwork"] = []
+            projection["artwork_status"] = ["state": "unavailable", "reason": "not_prepared"]
+        }.passive_session
+        let record = DJConnectWidgetOnlineRead.Record(origin: origin, sessionID: projection.session_id,
+            environment: .sandbox, authorization: grant)
+        #expect(record.valid)
+        var payload: [String: Any] = ["success": true, "contract_version": 1, "cache_policy": "private,no-store",
+            "registration": try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)),
+            "passive_session": try JSONSerialization.jsonObject(with: JSONEncoder().encode(projection))]
+        let metadata = try JSONSerialization.data(withJSONObject: payload)
+        SurfacePushHTTPWire.setup(metadata, initial: [503])
+        guard case .widget(let cache) = try await wire.readOnlineWidget(record, isCurrent: { true }) else {
+            Issue.record("Expected a newly confirmed widget frame"); return
+        }
+        #expect(cache.projection == projection)
+        let sent = SurfacePushHTTPWire.captured
+        #expect(sent.count == 2)
+        #expect(sent.first?.httpBody == sent.last?.httpBody)
+        #expect(sent.allSatisfy {
+            $0.url?.path.hasSuffix("/widget/read-rendering-v1") == true &&
+                $0.value(forHTTPHeaderField: "Authorization") == "Bearer " + grant.credential
+        })
+        for code in [401, 403, 410, 429, 503] {
+            SurfacePushHTTPWire.setup(metadata, code: code)
+            await #expect(throws: (any Error).self) { try await wire.readOnlineWidget(record, isCurrent: { true }) }
+            #expect(SurfacePushHTTPWire.captured.count == (code == 503 ? 2 : 1))
+        }
+        SurfacePushHTTPWire.setup(metadata, initial: [503])
+        await #expect(throws: (any Error).self) {
+            try await wire.readOnlineWidget(record, isCurrent: { SurfacePushHTTPWire.captured.isEmpty })
+        }
+        #expect(SurfacePushHTTPWire.captured.count == 1)
+        payload["cover"] = cover
+        payload["cover_authorization"] = String(repeating: "a", count: 64)
+        let withCover = try JSONSerialization.data(withJSONObject: payload)
+        for code in [401, 403, 410] {
+            SurfacePushHTTPWire.setup(withCover, code: code, initial: [200])
+            await #expect(throws: (any Error).self) { try await wire.readOnlineWidget(record, isCurrent: { true }) }
+            #expect(SurfacePushHTTPWire.captured.count == 2)
+            #expect(SurfacePushHTTPWire.captured.last?.url?.path.hasSuffix("/widget/read-cover-v1") == true)
+        }
+        SurfacePushHTTPWire.setup(withCover, code: 503, initial: [503, 200])
+        guard case .widget(let noCover) = try await wire.readOnlineWidget(record, isCurrent: { true }) else {
+            Issue.record("Expected independently authorized metadata"); return
+        }
+        #expect(noCover.pixels.isEmpty && SurfacePushHTTPWire.captured.count == 3)
+        #expect(DJConnectSurfaceBackgroundHTTP.transientWidgetReadFailure(URLError(.timedOut)))
+        #expect(!DJConnectSurfaceBackgroundHTTP.transientWidgetReadFailure(URLError(.serverCertificateUntrusted)))
+        #expect(!DJConnectSurfaceBackgroundHTTP.transientWidgetReadFailure(CancellationError()))
+    }
 }
