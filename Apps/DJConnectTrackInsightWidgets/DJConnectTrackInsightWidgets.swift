@@ -15,9 +15,17 @@ private var privateSurfaceFieldsSuppressed: Bool {
     UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier)
         .map { DJConnectSessionSurfaceSnapshot.privateCacheFallbackSuppressed(in: $0) } ?? false
 }
-private func activityTheme(_ snapshot: DJConnectSessionSurfaceSnapshot, stale: Bool) -> DJConnectSessionMoodTheme {
-    privateSurfaceFieldsSuppressed || snapshot.playbackObservation != nil || stale ? .brand : snapshot.renderingTheme(at: Date())
+#if os(iOS) && canImport(ActivityKit)
+private func activityTheme(_ snapshot: DJConnectSessionSurfaceSnapshot, stale: Bool,
+                           presentationID: String) -> DJConnectSessionMoodTheme {
+    let now = Date()
+    if snapshot.directActivityPlayback != nil {
+        return permittedDirectActivityPlayback(snapshot, presentationID: presentationID,
+                                                stale: stale, at: now)?.1.mood ?? .brand
+    }
+    return privateSurfaceFieldsSuppressed || snapshot.playbackObservation != nil || stale ? .brand : snapshot.renderingTheme(at: now)
 }
+#endif
 
 private extension DJConnectSessionMoodTheme {
     var colors: [Color] {
@@ -308,14 +316,14 @@ struct DJConnectSessionActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DJConnectSessionLiveActivityAttributes.self) { context in
             SessionActivityPresentation(snapshot: context.state, stale: context.isStale, presentationID: context.attributes.presentationID)
-                .activityBackgroundTint(activityTheme(context.state, stale: context.isStale).darkTint)
+                .activityBackgroundTint(activityTheme(context.state, stale: context.isStale, presentationID: context.attributes.presentationID).darkTint)
                 .activitySystemActionForegroundColor(.white)
                 .widgetURL(sessionURL)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 8) {
-                        SessionSurfaceAvatar(theme: activityTheme(context.state, stale: context.isStale), side: 28)
+                        SessionSurfaceAvatar(theme: activityTheme(context.state, stale: context.isStale, presentationID: context.attributes.presentationID), side: 28)
                         Text("DJConnect")
                             .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
                             .lineLimit(1).minimumScaleFactor(0.8)
@@ -364,7 +372,7 @@ struct DJConnectSessionActivityWidget: Widget {
                 ActivityArtworkIdentity(snapshot: context.state, stale: context.isStale, side: 20, presentationID: context.attributes.presentationID)
             }
             .widgetURL(sessionURL)
-            .keylineTint(activityTheme(context.state, stale: context.isStale).accent)
+            .keylineTint(activityTheme(context.state, stale: context.isStale, presentationID: context.attributes.presentationID).accent)
         }
         .supplementalActivityFamilies([.small, .medium])
     }
@@ -413,10 +421,10 @@ private struct ActivityArtworkIdentity: View {
     let snapshot: DJConnectSessionSurfaceSnapshot
     let stale: Bool
     let side: CGFloat
-    var presentationID: String? = nil
+    let presentationID: String
     var body: some View {
         let now = Date()
-        if let presentationID, let frame = snapshot.directActivityPlayback,
+        if let frame = snapshot.directActivityPlayback,
            let image = localPlaybackImage(frame, presentationID: presentationID, at: now, stale: stale, side: side) {
             Image(decorative: image, scale: 3).resizable().scaledToFit()
                 .frame(width: side, height: side).privacySensitive()
@@ -434,7 +442,7 @@ private struct ActivityArtworkIdentity: View {
                 compact: true, theme: snapshot.renderingTheme(at: now), date: now)
                 .frame(width: side, height: side)
         } else {
-            SessionSurfaceAvatar(theme: activityTheme(snapshot, stale: stale), side: side)
+            SessionSurfaceAvatar(theme: activityTheme(snapshot, stale: stale, presentationID: presentationID), side: side)
         }
     }
 }
@@ -526,7 +534,7 @@ private struct SessionActivityPresentation: View {
                     DJConnectSessionWatchObservationView(observation: observation)
                 } else if let playback {
                     HStack(spacing: 8) {
-                        ActivityArtworkIdentity(snapshot: snapshot, stale: stale, side: 44)
+                        ActivityArtworkIdentity(snapshot: snapshot, stale: stale, side: 44, presentationID: presentationID)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(playback.track).font(.headline).foregroundStyle(.white)
                                 .lineLimit(2).minimumScaleFactor(0.8)
@@ -560,7 +568,7 @@ private struct SessionActivityPresentation: View {
         .padding(12)
         .background {
             if family != .small || snapshot.playbackObservation != nil || playback != nil {
-                SessionSurfaceBackground(theme: activityTheme(snapshot, stale: stale),
+                SessionSurfaceBackground(theme: activityTheme(snapshot, stale: stale, presentationID: presentationID),
                     trackID: privateSurfaceFieldsSuppressed ? nil : snapshot.rich?.currentPlayback(at: now)?.item_id,
                     artworkOpacity: 0.75,
                     permitsTransition: !privateSurfaceFieldsSuppressed && !stale && snapshot.isCurrent(at: now))
