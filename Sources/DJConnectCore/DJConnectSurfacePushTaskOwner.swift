@@ -118,6 +118,7 @@ import WidgetKit
     private var attemptedCandidate: Candidate?
     private var registered: Registered?
     private var onlineTarget: [String: String]?
+    private var onlineExpiryMS: Int64?
     private var pendingOnlineRead: (request: DJConnectSurfacePushRequest, receipt: DJConnectSurfacePushReceipt)?
     private var pins: [String: Pin] = [:] // Retained minima, including withdrawn/ABA contexts.
 
@@ -137,6 +138,7 @@ import WidgetKit
         if role == .widget, scope?.clientType == "watchos" { DJConnectWatchWidgetRetainedRead.withdraw() }
         epoch = UUID(); registered = nil; coordinate = nil
         onlineTarget = nil
+        onlineExpiryMS = nil
         pendingOnlineRead = nil
         watchReadFloor = nil
         admissionInUse?.withdraw(); admissionInUse = nil
@@ -197,6 +199,31 @@ import WidgetKit
                                       request: request, operation: operation, started: started, captured: captured, expected: expected)
         }
     }
+    /// Suspension fences every queued callback. Keep only the expiry marker
+    /// of an acknowledged online registration so an unchanged scope can retire
+    /// its old preparation after resume. An explicit withdrawal clears it.
+    public func suspendOnlineWidget() {
+        let expiry = role == .widget && task == nil && uncertainOperationID == nil ? onlineExpiryMS : nil
+        withdrawLocally()
+        onlineExpiryMS = expiry
+    }
+
+    /// Called only after new consent readback. Core removes expired rows, so a
+    /// fresh preparation must not rotate the old coordinate. Expiry itself is
+    /// never admission: leave the owner withdrawn until new inventory arrives.
+    public func retireExpiredOnlineRegistration() -> Bool {
+        retireExpiredOnlineRegistration(atMS: Int64(Date().timeIntervalSince1970 * 1000))
+    }
+
+    func retireExpiredOnlineRegistration(atMS now: Int64) -> Bool {
+        guard role == .widget, !Task.isCancelled, task == nil, uncertainOperationID == nil,
+              phase == .registered || phase == .registeredWithoutReadCustody || phase == .withdrawn,
+              let onlineExpiryMS, now >= onlineExpiryMS else { return false }
+        withdrawLocally()
+        attemptedCandidate = nil
+        return true
+    }
+
     /// Core acknowledges registration independently of issuing the extension's
     /// read credential. Only installed local custody may authorize a timeline.
     public func registerOnline(using client: DJConnectClient, observationGeneration: UUID, lockedDisplay: Bool,
@@ -248,6 +275,7 @@ import WidgetKit
                     receipt = try await client.registerPreparedWidgetOnline(request, isCurrent: current)
                     guard current() else { throw CancellationError() }
                     coordinate = receipt.coordinate; onlineTarget = candidate.target
+                    onlineExpiryMS = receipt.expires_at_ms
                     uncertainOperationID = nil; phase = .registeredWithoutReadCustody
                     pendingOnlineRead = (request, receipt)
                 }
@@ -263,7 +291,17 @@ import WidgetKit
                 }
                 #endif
             } catch {
-                guard epoch == captured, phase != .registeredWithoutReadCustody else { return }
+                guard epoch == captured else { return }
+                if phase == .registeredWithoutReadCustody {
+                    switch error as? DJConnectError {
+                    case .authStale?, .profile?, .server(statusCode: 410, message: _)?:
+                        // A denied read is not a transient failure or an expiry.
+                        // Keep the candidate fenced until the scope changes.
+                        withdrawLocally()
+                    default: break
+                    }
+                    return
+                }
                 // A failed registration can include a committed Core write.
                 // Keep the original operation and wait for an explicit new scope.
                 phase = .uncertain

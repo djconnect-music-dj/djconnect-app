@@ -665,9 +665,11 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
         if scenario == "widgetRegisterDenied" { return (403, Data()) }
         if scenario == "widgetRegisterOwnerLost" { lock.withLock { live = false }; throw URLError(.networkConnectionLost) }
         if scenario == "widgetRegisterUnavailable" { return (503, Data()) }
-        if scenario == "widgetReadRecovery" || scenario == "widgetRegistrationRecovery" {
+        if ["widgetReadRecovery", "widgetRegistrationRecovery", "widgetReadDenied"].contains(scenario) {
             if scenario == "widgetRegistrationRecovery", count == 1 { throw URLError(.networkConnectionLost) }
-            if request.url?.lastPathComponent != "register-online" { return (503, Data()) }
+            if request.url?.lastPathComponent != "register-online" {
+                return (scenario == "widgetReadDenied" ? 403 : 503, Data())
+            }
             let bytes = try #require(request.httpBody)
             let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
             let operation = try #require(body["operation_id"] as? String)
@@ -1056,6 +1058,61 @@ extension SurfacePushHTTPTests {
         let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         #expect(body["registration_id"] as? String == "surface-A")
     }
+}
+
+@Test(.isolatedClientResources, arguments: ["expired", "suspended", "withdrawn", "widgetReadDenied", "widgetRegisterDenied"])
+@MainActor func widgetRegistrationExpiryRequiresNewInventoryAndNeverRevivesDenial(_ scenario: String) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario.hasPrefix("widget") ? scenario : "widgetReadRecovery")
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let client = fixture.client(clientType: .macos)
+    let owner = DJConnectSurfacePushTaskOwner(role: .widget)
+    owner.bind(DJConnectSurfacePushTaskOwner.Scope(installation: "fixture-install",
+        binding: "fixture-binding", sessionID: "fixture-session", origin: client.baseURL,
+        deviceID: client.identity.deviceID, clientType: "macos", consentGeneration: UUID()))
+    let candidate = try #require(DJConnectSurfacePushTaskOwner.Candidate(role: .widget,
+        token: Data(repeating: 1, count: 32), platform: "macos", osVersion: "27.0", environment: "production",
+        target: ["instance_id": "widget-A", "app_bundle_id": "dev.djconnect.mac",
+                 "extension_bundle_id": "dev.djconnect.mac.track-insight-widget",
+                 "widget_kind": "DJConnectSessionWidget"]))
+    func submit(_ generation: UUID) async throws {
+        owner.registerOnline(using: client, observationGeneration: generation,
+            lockedDisplay: false, authorityIsCurrent: { true })
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while owner.hasOwnedTask, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(!owner.hasOwnedTask)
+    }
+    owner.observe(candidate)
+    let original = owner.observationGeneration
+    try await submit(original)
+    let priorCount = fixture.requests.count
+    #expect(priorCount == (scenario == "widgetRegisterDenied" ? 1 : 2))
+    if scenario == "withdrawn" || scenario == "suspended" { owner.suspendOnlineWidget() }
+    if scenario == "withdrawn" { owner.withdrawLocally() }
+    let shouldExpire = scenario == "expired" || scenario == "suspended"
+    let expiry: Int64 = 2_000_000_000_000
+    #expect(!owner.retireExpiredOnlineRegistration(atMS: expiry - 1))
+    #expect(owner.retireExpiredOnlineRegistration(atMS: expiry) == shouldExpire)
+    #expect(!owner.retireExpiredOnlineRegistration(atMS: expiry + 1))
+    owner.observe(candidate)
+    try await submit(original)
+    #expect(fixture.requests.count == priorCount)
+    try await submit(owner.observationGeneration)
+    if !shouldExpire {
+        #expect(fixture.requests.count == priorCount)
+        return
+    }
+    let writes = fixture.requests.filter { $0.url?.lastPathComponent == "register-online" }
+    try #require(writes.count == 2)
+    let operations = try writes.map { request in
+        let bytes = try #require(request.httpBody)
+        let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        #expect(body["expected_registration"] is NSNull)
+        return try #require(body["operation_id"] as? String)
+    }
+    #expect(operations[0] != operations[1])
 }
 
 @Test(.isolatedClientResources)
