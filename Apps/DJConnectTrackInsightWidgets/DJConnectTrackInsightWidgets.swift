@@ -336,7 +336,8 @@ struct DJConnectSessionActivityWidget: Widget {
                             NeutralActivityFreshnessView(updated: updated)
                         } else {
                             PassiveActivityBody(snapshot: context.state, stale: context.isStale,
-                                                presentationID: context.attributes.presentationID, showsSpotifyCredit: false, showsHeader: false)
+                                                presentationID: context.attributes.presentationID, showsSpotifyCredit: false,
+                                                showsHeader: false, scrollsTrackTitle: true)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if !privateSurfaceFieldsSuppressed, context.state.playbackObservation == nil, context.state.directActivityPlayback == nil, updated == nil,
@@ -463,11 +464,98 @@ private struct NeutralActivityFreshnessView: View {
     }
 }
 
+private struct ActivityPlaybackTimeRow: View {
+    let elapsed: Text
+    let duration: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            elapsed.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Text("/ " + duration).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.white.opacity(0.7))
+    }
+}
+
+private struct ActivityScrollingTrackTitle: View {
+    let title: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.isLuminanceReduced) private var luminanceReduced
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var availableWidth: CGFloat = 0
+    @State private var textWidth: CGFloat = 0
+    @State private var startedAt = Date.now
+
+    private var overflow: CGFloat { max(0, textWidth - availableWidth) }
+    private var canScroll: Bool {
+        !reduceMotion && !voiceOver && !dynamicTypeSize.isAccessibilitySize && !luminanceReduced
+    }
+
+    var body: some View {
+        Group {
+            if canScroll && availableWidth > 0 && overflow > 1 {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                    let elapsed = timeline.date.timeIntervalSince(startedAt)
+                    if timeline.cadence == .live && elapsed > 0.1 {
+                        Text(title)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .offset(x: scrollOffset(at: elapsed))
+                            .frame(width: availableWidth, alignment: .leading)
+                            .clipped()
+                    } else {
+                        wrappedTitle
+                    }
+                }
+            } else {
+                wrappedTitle
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
+        .background(alignment: .leading) {
+            if canScroll {
+                Text(title)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title))
+        .onChange(of: title) { startedAt = .now }
+        .onChange(of: overflow) { startedAt = .now }
+        .onChange(of: canScroll) { startedAt = .now }
+    }
+
+    private var wrappedTitle: some View {
+        Text(title)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func scrollOffset(at elapsed: TimeInterval) -> CGFloat {
+        let speed: CGFloat = 24
+        let pause: TimeInterval = 1.4
+        let leg = pause + TimeInterval(overflow / speed)
+        let phase = elapsed.truncatingRemainder(dividingBy: 2 * leg)
+        let distance = phase < leg
+            ? CGFloat(max(0, phase - pause)) * speed
+            : overflow - CGFloat(max(0, phase - leg - pause)) * speed
+        return layoutDirection == .leftToRight ? -distance : distance
+    }
+}
+
 private struct DirectActivityPlaybackView: View {
     @Environment(\.isLuminanceReduced) private var luminanceReduced
     let frame: DJConnectDirectActivityPlayback
     let playback: DJConnectDirectActivityPlayback.Playback
     let now: Date
+    var scrollsTrackTitle = false
     var body: some View {
         HStack(spacing: 10) {
             if let image = localPlaybackImage(frame, presentationID: frame.presentationID, at: now, stale: false, side: 40) {
@@ -477,21 +565,26 @@ private struct DirectActivityPlaybackView: View {
                 SessionSurfaceAvatar(theme: .brand, side: 40).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(playback.title).font(.headline).lineLimit(2)
+                Group {
+                    if scrollsTrackTitle {
+                        ActivityScrollingTrackTitle(title: playback.title)
+                    } else {
+                        Text(playback.title).lineLimit(2)
+                    }
+                }.font(.headline)
                 Text(playback.artist).font(.caption).lineLimit(1).foregroundStyle(.white.opacity(0.7))
                 if !luminanceReduced, let timer = frame.trackTimer, timer.upperBound > now {
                     ProgressView(timerInterval: timer, countsDown: false).labelsHidden().tint(.white)
-                    HStack {
-                        Text(timerInterval: timer, countsDown: false, showsHours: false)
-                        Text("/ " + elapsed(playback.durationMS))
-                    }.font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
+                    ActivityPlaybackTimeRow(
+                        elapsed: Text(timerInterval: timer, countsDown: false, showsHours: false),
+                        duration: elapsed(playback.durationMS)
+                    )
                 } else {
                     // In reduced luminance the system can render timers at a projected
                     // date. Show the authoritative sample until it allows live updates again.
                     let position = !luminanceReduced && playback.isPlaying ? playback.durationMS : playback.positionMS
                     ProgressView(value: Double(position) / Double(playback.durationMS)).labelsHidden().tint(.white)
-                    Text(elapsed(position) + " / " + elapsed(playback.durationMS))
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
+                    ActivityPlaybackTimeRow(elapsed: Text(elapsed(position)), duration: elapsed(playback.durationMS))
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -646,6 +739,7 @@ private struct PassiveSessionContentView: View {
     var directArtwork: (DJConnectDirectActivityArtworkCache, DJConnectPassiveActivityContent)? = nil
     var showsDirectContribution = false
     var watchActivity = false
+    var scrollsTrackTitle = false
     let date: Date
     private var hasResearchCredit: Bool {
         researchAttribution != nil || contribution?.usage_basis == "public_artist_narration_v1"
@@ -767,14 +861,12 @@ private struct PassiveSessionContentView: View {
                 } else {
                     ProgressView(value: displayedFraction).labelsHidden().tint(.white)
                 }
-                HStack {
-                    if showsTimer {
-                        Text(timerInterval: start...end, countsDown: false, showsHours: false)
-                    } else {
-                        Text(progressTime(progress.position_ms))
-                    }
-                    Text("/ " + progressTime(progress.duration_ms))
-                }.font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
+                ActivityPlaybackTimeRow(
+                    elapsed: showsTimer
+                        ? Text(timerInterval: start...end, countsDown: false, showsHours: false)
+                        : Text(progressTime(progress.position_ms)),
+                    duration: progressTime(progress.duration_ms)
+                )
             }
         }
     }
@@ -864,7 +956,13 @@ private struct PassiveSessionContentView: View {
                         .minimumScaleFactor(0.75)
                 }
             } else {
-                Text(playback.track).font(typography.titleFont.weight(.semibold)).lineLimit(typography.titleLines)
+                Group {
+                    if scrollsTrackTitle {
+                        ActivityScrollingTrackTitle(title: playback.track)
+                    } else {
+                        Text(playback.track).lineLimit(typography.titleLines)
+                    }
+                }.font(typography.titleFont.weight(.semibold))
                 Text(playback.artist).font(typography.artistFont).foregroundStyle(.white.opacity(0.85)).lineLimit(typography.artistLines)
             }
             if (large || activity) && !playback.album.isEmpty {
@@ -1022,12 +1120,14 @@ private struct PassiveActivityBody: View {
     let presentationID: String
     var showsSpotifyCredit = true
     var showsHeader = true
+    var scrollsTrackTitle = false
     var body: some View {
         let now = Date()
         if snapshot.directActivityPlayback != nil {
             if let (frame, playback) = permittedDirectActivityPlayback(snapshot, presentationID: presentationID,
                                                                       stale: stale, at: now) {
-                DirectActivityPlaybackView(frame: frame, playback: playback, now: now)
+                DirectActivityPlaybackView(frame: frame, playback: playback, now: now,
+                                           scrollsTrackTitle: scrollsTrackTitle)
             } else {
                 DJConnectSessionSurfaceView(isActive: false, compact: !showsHeader, theme: .brand)
             }
@@ -1044,7 +1144,7 @@ private struct PassiveActivityBody: View {
                                       showsSpotifyCredit: showsSpotifyCredit, showsHeader: showsHeader && playback == nil,
                                       theme: snapshot.renderingTheme(at: now), researchAttribution: rich.currentResearchAttribution(at: now),
                                       directArtwork: currentDirectActivityArtwork(snapshot, at: now), showsDirectContribution: rich.directFrameID != nil,
-                                      date: now)
+                                      scrollsTrackTitle: scrollsTrackTitle, date: now)
         } else if !showsHeader {
             // The expanded Island already supplies its small leading header.
             // Keep the fallback within its bottom region instead of inserting
