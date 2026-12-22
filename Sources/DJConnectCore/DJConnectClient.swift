@@ -65,6 +65,7 @@ final class DJConnectTransportResources: Sendable {
     static let shared = DJConnectTransportResources()
     @TaskLocal static var current = shared
     let artwork = SessionArtworkBudget()
+    let passiveAuthorization = SessionArtworkBudget()
     let widgetEnrollment = SessionArtworkBudget()
     let pairedPushVerification = SessionArtworkBudget()
     let speech = SpeechTransferBudget()
@@ -4028,7 +4029,7 @@ public extension DJConnectClient {
         if projectionVersion != 1 { body["projection_version"] = projectionVersion }
         if projectionVersion == 4 { body["retained_latest"] = retainedLatest }
         let request = try passiveSurfacePOST(path: "authorize", body: body)
-        let data = try await sessionArtworkTransport.prepare(request)
+        let data = try await sessionArtworkTransport.prepare(request, budget: .passiveAuthorization)
         if !enabled {
             struct Disabled: Decodable { let success: Bool; let contract_version: Int; let state: String }
             let r = try decoder.decode(Disabled.self, from: data)

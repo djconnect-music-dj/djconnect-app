@@ -223,6 +223,11 @@ import DJConnectCore
                 } else { phases[surface] = .idle }
             } catch {
                 guard current(captured, version, surface) else { return }
+                if enabled, error is DJConnectPassiveAuthorizationDeferred {
+                    // Only the next normal reconciliation may try again. A transport
+                    // error can follow a committed write and must keep the fence.
+                    automaticAttempts.remove(surface)
+                }
                 onDiagnostic?("authorize_failed surface=\(surface.rawValue) reason=\(Self.diagnosticCode(error))")
                 grants[surface] = nil; caches[surface] = nil; nativeCaptures[surface] = nil; phases[surface] = .unavailable; notify()
             }
@@ -343,6 +348,7 @@ import DJConnectCore
         active && epoch == captured && versions[surface] == version
     }
     private static func diagnosticCode(_ error: Error) -> String {
+        if error is DJConnectPassiveAuthorizationDeferred { return "local_capacity_before_dispatch" }
         guard let value = error as? DJConnectError else {
             if error is CancellationError { return "cancelled" }
             if let url = error as? URLError { return "network_\(url.code.rawValue)" }
