@@ -311,6 +311,92 @@ struct DJConnectSessionWidgetPushHandler: WidgetPushHandler {
 struct DJConnectSessionWidget: Widget {
     var body: some WidgetConfiguration { sessionConfiguration(kind: DJConnectSessionSurfaceSnapshot.widgetKind) }
 }
+private struct ActivityPlaybackTimeRow: View {
+    let elapsed: Text
+    let duration: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            elapsed.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Text("/ " + duration).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.white.opacity(0.7))
+    }
+}
+
+private struct ActivityScrollingTrackTitle: View {
+    let title: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.isLuminanceReduced) private var luminanceReduced
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var availableWidth: CGFloat = 0
+    @State private var textWidth: CGFloat = 0
+    @State private var startedAt = Date.now
+
+    private var overflow: CGFloat { max(0, textWidth - availableWidth) }
+    private var canScroll: Bool {
+        !reduceMotion && !voiceOver && !dynamicTypeSize.isAccessibilitySize && !luminanceReduced
+    }
+
+    var body: some View {
+        Group {
+            if canScroll && availableWidth > 0 && overflow > 1 {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                    let elapsed = timeline.date.timeIntervalSince(startedAt)
+                    if timeline.cadence == .live && elapsed > 0.1 {
+                        Text(title)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .offset(x: scrollOffset(at: elapsed))
+                            .frame(width: availableWidth, alignment: .leading)
+                            .clipped()
+                    } else {
+                        wrappedTitle
+                    }
+                }
+            } else {
+                wrappedTitle
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
+        .background(alignment: .leading) {
+            if canScroll {
+                Text(title)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title))
+        .onChange(of: title) { startedAt = .now }
+        .onChange(of: overflow) { startedAt = .now }
+        .onChange(of: canScroll) { startedAt = .now }
+    }
+
+    private var wrappedTitle: some View {
+        Text(title)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func scrollOffset(at elapsed: TimeInterval) -> CGFloat {
+        let speed: CGFloat = 24
+        let pause: TimeInterval = 1.4
+        let leg = pause + TimeInterval(overflow / speed)
+        let phase = elapsed.truncatingRemainder(dividingBy: 2 * leg)
+        let distance = phase < leg
+            ? CGFloat(max(0, phase - pause)) * speed
+            : overflow - CGFloat(max(0, phase - leg - pause)) * speed
+        return layoutDirection == .leftToRight ? -distance : distance
+    }
+}
+
 #if os(iOS) && canImport(ActivityKit)
 struct DJConnectSessionActivityWidget: Widget {
     var body: some WidgetConfiguration {
@@ -461,92 +547,6 @@ private struct NeutralActivityFreshnessView: View {
         } icon: { Image(systemName: "clock") }
         .foregroundStyle(.white)
         .accessibilityElement(children: .combine)
-    }
-}
-
-private struct ActivityPlaybackTimeRow: View {
-    let elapsed: Text
-    let duration: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            elapsed.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            Text("/ " + duration).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-        }
-        .font(.caption2.monospacedDigit())
-        .foregroundStyle(.white.opacity(0.7))
-    }
-}
-
-private struct ActivityScrollingTrackTitle: View {
-    let title: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.isLuminanceReduced) private var luminanceReduced
-    @Environment(\.layoutDirection) private var layoutDirection
-    @State private var availableWidth: CGFloat = 0
-    @State private var textWidth: CGFloat = 0
-    @State private var startedAt = Date.now
-
-    private var overflow: CGFloat { max(0, textWidth - availableWidth) }
-    private var canScroll: Bool {
-        !reduceMotion && !voiceOver && !dynamicTypeSize.isAccessibilitySize && !luminanceReduced
-    }
-
-    var body: some View {
-        Group {
-            if canScroll && availableWidth > 0 && overflow > 1 {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                    let elapsed = timeline.date.timeIntervalSince(startedAt)
-                    if timeline.cadence == .live && elapsed > 0.1 {
-                        Text(title)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .offset(x: scrollOffset(at: elapsed))
-                            .frame(width: availableWidth, alignment: .leading)
-                            .clipped()
-                    } else {
-                        wrappedTitle
-                    }
-                }
-            } else {
-                wrappedTitle
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
-        .background(alignment: .leading) {
-            if canScroll {
-                Text(title)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .hidden()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(title))
-        .onChange(of: title) { startedAt = .now }
-        .onChange(of: overflow) { startedAt = .now }
-        .onChange(of: canScroll) { startedAt = .now }
-    }
-
-    private var wrappedTitle: some View {
-        Text(title)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func scrollOffset(at elapsed: TimeInterval) -> CGFloat {
-        let speed: CGFloat = 24
-        let pause: TimeInterval = 1.4
-        let leg = pause + TimeInterval(overflow / speed)
-        let phase = elapsed.truncatingRemainder(dividingBy: 2 * leg)
-        let distance = phase < leg
-            ? CGFloat(max(0, phase - pause)) * speed
-            : overflow - CGFloat(max(0, phase - leg - pause)) * speed
-        return layoutDirection == .leftToRight ? -distance : distance
     }
 }
 
