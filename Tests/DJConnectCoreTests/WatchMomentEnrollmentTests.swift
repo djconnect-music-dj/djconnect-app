@@ -478,3 +478,27 @@ import Testing
         Issue.record("A different scope registration was accepted")
     } catch { #expect(error as? Enrollment.Failure == .closed) }
 }
+
+@Test @MainActor func watchMomentPreflightCanRecoverButUncertainDispatchCannotReplay() async throws {
+    typealias Enrollment = DJConnectWatchMomentEnrollment
+    var claims = Set<String>()
+    var sends = 0
+    for current in [false, true, true] {
+        do {
+            let _: Int = try await Enrollment.withCurrentNativeRegistration(
+                expectedEnvironment: .sandbox, isCurrent: { current },
+                claimDispatch: { claims.insert("operation").inserted }
+            ) {
+                sends += 1
+                throw URLError(.timedOut)
+            } scope: { _ in
+                Issue.record("Missing registration acknowledgement")
+                return ("unavailable", 0)
+            }
+            Issue.record("Unexpected success")
+        } catch {
+            if !current { #expect(claims.isEmpty) }
+        }
+    }
+    #expect(sends == 1)
+}

@@ -594,12 +594,13 @@ private func passivePNG() throws -> Data {
     #expect(writes == [.widget, .liveActivity, .widget])
 }
 
-@Test(.isolatedClientResources) @MainActor func passiveAutomaticUncertainAuthorizationIsNotReplayedByResumeOrTicks() async throws {
+@Test(.isolatedClientResources, arguments: [URLError.Code.timedOut, .resourceUnavailable])
+@MainActor func passiveAutomaticUncertainAuthorizationIsNotReplayedByResumeOrTicks(_ code: URLError.Code) async throws {
     let model = PassiveSessionSurfaceModel(), response = try passiveCurrentWidgetV4()
     var writes = 0
     let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in nil },
         read: { _, _, _ in response }, image: { _, _ in Data() }, negotiate: { (1, 4) },
-        authorizeVersioned: { _, _, _, _ in writes += 1; throw URLError(.timedOut) })
+        authorizeVersioned: { _, _, _, _ in writes += 1; throw URLError(code) })
     model.bind(owner: "A", sessionID: response.passive_session.session_id, foreground: true)
     for _ in 0..<5 { await model.reconcileAutomatic(surfaces: [.widget], services: services) }
     model.suspend(); model.bind(owner: "A", sessionID: response.passive_session.session_id, foreground: true)
@@ -1061,7 +1062,7 @@ private func passiveRetainedV4Fixture() throws -> [String: Any] {
     #expect(legacy.passive_session.currentWidgetContribution(at: Date()) == nil)
 }
 
-private func passiveCurrentWidgetV4(
+func passiveCurrentWidgetV4(
     mutation: (inout [String: Any]) -> Void = { _ in }
 ) throws -> DJConnectPassiveSurfaceResponse {
     let fixture = try passiveRetainedV4Fixture()
@@ -1649,4 +1650,33 @@ func widgetTrackTransitionsPublishFreshContentAndClearOnForbiddenRead() async th
     #expect(cover(stored, push, permission, time: push.expiresAt) == nil)
     #expect(cover(stored.forActivityPresentation(UUID().uuidString), push, permission, time: now) == nil)
     #expect(cover(stored.forActivityPresentation(nil), push, permission, time: now) == nil)
+}
+
+@Test(.isolatedClientResources) @MainActor func passiveAutomaticAuthorizationRecoversOnlyLocalContention() async throws {
+    let model = PassiveSessionSurfaceModel(), response = try passiveCurrentWidgetV4()
+    let payload = try JSONSerialization.data(withJSONObject: passiveResponseObject(response))
+    let wire = PassiveWire { _ in (200, "application/json", payload) }
+    defer { wire.close() }
+    let client = wire.client()
+    let resources = DJConnectTransportResources.current
+    for _ in 0..<2 {
+        try await resources.artwork.acquire()
+        try await resources.passiveAuthorization.acquire()
+    }
+    var events = [String]()
+    model.onDiagnostic = { events.append($0) }
+    let services = PassiveSessionSurfaceModel.Services(available: { true }, authorize: { _, _, _ in nil },
+        read: { _, _, _ in response }, image: { _, _ in Data() }, negotiate: { (1, 4) },
+        authorizeVersioned: { session, surface, enabled, version in
+            try await client.authorizePassiveSurface(sessionID: session, surface: surface, enabled: enabled,
+                projectionVersion: version, retainedLatest: true)
+        })
+    model.bind(owner: "A", sessionID: response.passive_session.session_id, foreground: true)
+    await model.reconcileAutomatic(surfaces: [.widget], services: services)
+    #expect(events.contains("authorize_failed surface=widget reason=local_capacity_before_dispatch"))
+    #expect(!model.enabled(.widget))
+    for _ in 0..<2 { await resources.passiveAuthorization.release() }
+    await model.reconcileAutomatic(surfaces: [.widget], services: services)
+    for _ in 0..<2 { await resources.artwork.release() }
+    #expect(model.enabled(.widget))
 }

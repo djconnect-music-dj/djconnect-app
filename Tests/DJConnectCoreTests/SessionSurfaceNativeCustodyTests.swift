@@ -717,3 +717,57 @@ private final class NativeSurfaceObservationWire: URLProtocol, @unchecked Sendab
     }
     override func stopLoading() { selectedServer?.remove(self) }
 }
+
+extension SessionSurfaceNativeCustodyTests {
+    @Test func suspendedProfileNeedsAnExistingAuthorizedWakeForActivityArtwork() {
+        func allowed(_ foreground: Bool, active: Bool, wake: Bool,
+                     paired: Bool = true, consent: Bool = true, bound: Bool = true) -> Bool {
+            ActivityArtworkReadPolicy.allows(foreground: foreground, settingsActive: active,
+                registeredWake: wake, paired: paired, consentCurrent: consent, sessionBound: bound)
+        }
+        #expect(allowed(true, active: true, wake: false))
+        #expect(!allowed(true, active: false, wake: true))
+        #expect(allowed(false, active: false, wake: true))
+        #expect(!allowed(false, active: false, wake: false))
+        #expect(!allowed(false, active: false, wake: true, paired: false))
+        #expect(!allowed(false, active: false, wake: true, consent: false))
+        #expect(!allowed(false, active: false, wake: true, bound: false))
+    }
+
+    @Test func olderLocalExpiryCannotRetireAnAuthorizedNewerPlaybackFrame() throws {
+        let custody = SessionSurfaceNativeCustody()
+        let scope = SessionSurfaceNativeCustody.Scope(installation: "install", binding: "profile",
+            session: "session", settingsGeneration: "generation", settingsRevision: 1)
+        let id = UUID().uuidString, now = Date(timeIntervalSince1970: 1_800_000_000)
+        let local = DJConnectSessionSurfaceSnapshot(observedAt: now.addingTimeInterval(-125), theme: .party)
+        custody.bind(scope: scope, presentationID: id, snapshot: local, confirmedForeground: true)
+        let generation = try #require(custody.capture().originalPresentationGeneration)
+        custody.suspend()
+        custody.bind(scope: scope, presentationID: id, snapshot: nil, foreground: false)
+        let publication = custody.capture()
+        #expect(!publication.canPublish(at: now))
+        let wire: [String: Any] = ["schema": "djc_activity_playback/1", "presentation_id": id,
+            "presentation_generation": generation, "revision": 14, "source_observed_at_ms": 1_799_999_990_000,
+            "source_expires_at_ms": 1_800_000_050_000, "playback": ["item_id": "aabbccddeeffaabbccddeeff",
+                "title": "Track", "artist": "Artist", "position_ms": 300, "duration_ms": 90000, "is_playing": true] as [String: Any]]
+        let frame = try JSONDecoder().decode(DJConnectDirectActivityPlayback.self,
+            from: JSONSerialization.data(withJSONObject: wire))
+        let receipt = DJConnectOrdinaryLiveActivityRegistration(operationID: "test",
+            expiresAtMilliseconds: 1_800_000_060_000, updateScope: .privateExistingActivityPlayback)
+        let permission = try #require(DJConnectDirectActivityPlaybackPermission(presentationID: id,
+            generation: generation, receipt: receipt, at: now))
+        func retained(_ grant: DJConnectDirectActivityPlaybackPermission?, after: Date? = nil,
+                      stale: Date? = nil, at date: Date? = nil) -> Bool {
+            publication.retainsNewerPlayback(frame, permission: grant, after: after ?? local.observedAt,
+                staleDate: stale ?? frame.expiresAt, at: date ?? now)
+        }
+        #expect(retained(permission))
+        #expect(!retained(nil))
+        #expect(!retained(permission, after: frame.observedAt))
+        #expect(!retained(permission, stale: now))
+        #expect(!retained(permission, stale: frame.expiresAt.addingTimeInterval(10), at: frame.expiresAt))
+        #expect(!retained(.init(presentationID: id, generation: UUID().uuidString, receipt: receipt, at: now)))
+        custody.withdraw()
+        #expect(!retained(permission))
+    }
+}

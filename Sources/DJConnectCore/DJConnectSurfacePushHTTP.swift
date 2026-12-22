@@ -351,18 +351,38 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
         let auth = record.authorization
         let remoteExpiry = Date(timeIntervalSince1970: Double(auth.registration.expires_at_ms) / 1000)
         let current: @MainActor @Sendable () -> Bool = { isCurrent() && Date() < remoteExpiry }
+        // A single short retry is shared by the pure rendering and cover
+        // reads. Never replay registration or fall back to private app data.
+        // The first request may consume its full ten-second timeout. Allow
+        // the delay to finish, then cap the one additional request at 3s.
+        let retryUntil = ContinuousClock.now.advanced(by: .seconds(11))
+        var retried = false
+        func fetch(_ path: String, cover: String? = nil,
+                   whileValid valid: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
+            guard valid(), !Task.isCancelled else { throw CancellationError() }
+            do {
+                return try await sendRead(path: path, registrationID: auth.registration.registration_id,
+                    credential: auth.credential, coverAuthorization: cover, isCurrent: valid)
+            } catch {
+                guard !retried, Self.transientWidgetReadFailure(error),
+                      ContinuousClock.now < retryUntil, valid(), !Task.isCancelled else { throw error }
+                retried = true
+                try await Task.sleep(for: .milliseconds(250))
+                guard valid(), !Task.isCancelled else { throw CancellationError() }
+                guard ContinuousClock.now < retryUntil else { throw error }
+                return try await sendRead(path: path, registrationID: auth.registration.registration_id,
+                    credential: auth.credential, coverAuthorization: cover, timeout: 3, isCurrent: valid)
+            }
+        }
         let data: Data
         if auth.registration.platform == "ios" {
             do {
-                data = try await sendRead(path: "widget/read-rendering-v1", registrationID: auth.registration.registration_id,
-                                          credential: auth.credential, isCurrent: current)
+                data = try await fetch("widget/read-rendering-v1", whileValid: current)
             } catch DJConnectError.server(statusCode: 404, message: _) {
-                data = try await sendRead(path: "widget/read-online", registrationID: auth.registration.registration_id,
-                                          credential: auth.credential, isCurrent: current)
+                data = try await fetch("widget/read-online", whileValid: current)
             }
         } else {
-            data = try await sendRead(path: "widget/read-online", registrationID: auth.registration.registration_id,
-                                      credential: auth.credential, isCurrent: current)
+            data = try await fetch("widget/read-online", whileValid: current)
         }
         let now = Date()
         guard current() else { throw CancellationError() }
@@ -403,8 +423,7 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
             return current() && time < artworkExpiry && cache.isCurrent(at: time)
         }
         do {
-            let body = try await sendRead(path: "widget/read-cover-v1", registrationID: auth.registration.registration_id,
-                credential: auth.credential, coverAuthorization: authorization, isCurrent: coverCurrent)
+            let body = try await fetch("widget/read-cover-v1", cover: authorization, whileValid: coverCurrent)
             let cover = try JSONDecoder().decode(DJConnectOnlineWidgetCover.self, from: body)
             let pixels = try cover.image(matching: authorization)
             guard coverCurrent() else { throw CancellationError() }
@@ -413,16 +432,28 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
             throw CancellationError()
         } catch DJConnectError.profile {
             throw CancellationError()
+        } catch DJConnectError.server(statusCode: 410, message: _) {
+            throw CancellationError()
         } catch {
-            guard current(), cache.isCurrent(at: Date()) else { throw CancellationError() }
+            guard !Task.isCancelled, current(), cache.isCurrent(at: Date()) else { throw CancellationError() }
             return .widget(cache)
         }
     }
 
+    static func transientWidgetReadFailure(_ error: Error) -> Bool {
+        switch error {
+        case let DJConnectError.server(status, _): return [500, 502, 503, 504].contains(status)
+        case let network as URLError:
+            return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed,
+                    .notConnectedToInternet].contains(network.code)
+        default: return false
+        }
+    }
+
     private func sendRead(path: String, registrationID: String, credential: String, coverAuthorization: String? = nil,
-                          isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
+                          timeout: TimeInterval = 10, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
         var request = URLRequest(url: url.appendingPathComponent(path))
-        request.httpMethod = "POST"; request.timeoutInterval = 10
+        request.httpMethod = "POST"; request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer " + credential,forHTTPHeaderField:"Authorization")
         request.setValue("application/json",forHTTPHeaderField:"Content-Type")

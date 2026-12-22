@@ -183,13 +183,19 @@ public struct DJConnectDirectActivityPlayback: Codable, Equatable, Hashable, Sen
         public let positionMS: Int64
         public let durationMS: Int64
         public let isPlaying: Bool
+        public let mood: DJConnectSessionMoodTheme?
         private enum CodingKeys: String, CodingKey {
-            case itemID = "item_id", title, artist, positionMS = "position_ms", durationMS = "duration_ms", isPlaying = "is_playing"
+            case itemID = "item_id", title, artist, positionMS = "position_ms", durationMS = "duration_ms", isPlaying = "is_playing", mood
         }
         public init(from decoder: any Decoder) throws {
-            try DJConnectDirectActivityPlayback.requireKeys(decoder,
-                ["item_id","title","artist","position_ms","duration_ms","is_playing"])
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            var keys: Set<String> = ["item_id","title","artist","position_ms","duration_ms","is_playing"]
+            if c.contains(.mood) {
+                keys.insert("mood")
+                mood = try c.decode(DJConnectSessionMoodTheme.self, forKey: .mood)
+                guard mood != .brand else { throw DJConnectError.invalidResponse }
+            } else { mood = nil }
+            try DJConnectDirectActivityPlayback.requireKeys(decoder, keys)
             itemID = try c.decode(String.self, forKey: .itemID)
             title = try c.decode(String.self, forKey: .title); artist = try c.decode(String.self, forKey: .artist)
             positionMS = try c.decode(Int64.self, forKey: .positionMS)

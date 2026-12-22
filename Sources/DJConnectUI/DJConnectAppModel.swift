@@ -15506,6 +15506,18 @@ public final class DJConnectAppModel: ObservableObject {
                 canStart: isAppInForeground && allowNewActivity) { [weak self] snapshot, identity, canStart, publication in
                 guard let self else { return }
                 let enabled = self.nativePushAllowed(.liveActivityUpdate)
+                let preservePlayback: @MainActor (String) -> Bool = { [weak self] activityID in
+                    guard let self, enabled, confirmed, !changedSubject, let identity,
+                          let observed = snapshot?.observedAt ?? priorLocalObservation,
+                          self.sessionSurfaceIdentity == identity, !self.isPresentingLiveGuest,
+                          self.desiredOrdinaryActivityUpdateScope == .privateExistingActivityPlayback,
+                          let intent = self.liveActivityConsentIntent, intent.enabled,
+                          intent.pairing == self.nativePushConsentPairing, (intent.confirmedRevision ?? 0) > 0,
+                          intent.operationID == self.nativePushConsentGeneration(.liveActivityUpdate),
+                          let target = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: identity),
+                          target.activityID == activityID else { return false }
+                    return target.hasNewerPlayback(than: observed, publication: publication, at: Date())
+                }
                 // An older foreground snapshot or its expiry cannot overwrite
                 // a separately current registered update on the same Activity.
                 if enabled, confirmed, !changedSubject, let enrollment = self.ordinaryActivityEnrollment,
@@ -15513,6 +15525,10 @@ public final class DJConnectAppModel: ObservableObject {
                    let registration = enrollment.registration,
                    registration.target.presentationID == identity,
                    registration.receipt.isCurrent(updateScope: .privateExistingActivityPlayback) {
+                    if snapshot == nil, preservePlayback(registration.target.activityID) {
+                        self.log(.info, "Session Live Activity retained; reason=newer_registered_playback")
+                        return
+                    }
                     // Registration alone does not mean ActivityKit has received a frame.
                     guard self.isAppInForeground, let identity,
                           let rich = snapshot?.rich, rich.isCurrent(at: Date()),
@@ -15529,11 +15545,15 @@ public final class DJConnectAppModel: ObservableObject {
                 // OS-applied neutral status on the same registered Activity.
                 if enabled, confirmed, !changedSubject, !self.isAppInForeground, snapshot == nil,
                    let identity, let priorLocalObservation,
-                   self.hasNewerRegisteredNeutralActivityStatus(identity: identity, after: priorLocalObservation) { return }
+                   self.hasNewerRegisteredNeutralActivityStatus(identity: identity, after: priorLocalObservation) {
+                    self.log(.info, "Session Live Activity retained; reason=newer_registered_status")
+                    return
+                }
                 if let status = await DJConnectSessionSurfaceActivityController.sync(
                     snapshot: enabled ? snapshot : nil, presentationID: identity,
                     canStart: enabled && canStart, publication: publication,
                     endReason: !enabled ? "disabled" : (changedSubject ? "subject_changed" : (!confirmed ? "session_inactive" : "snapshot_expired")),
+                    preservePlayback: preservePlayback,
                     nativePushChanged: { [weak self] token, activityID in
                         self?.acceptSessionSurfaceNativePush(token, activityID: activityID, publication: publication)
                     }) {
@@ -18098,6 +18118,8 @@ public final class DJConnectAppModel: ObservableObject {
                     reads.append { [weak self] in
                         await self?.readCurrentActivityArtwork(wake: activity.runtime) ?? false
                     }
+                } else {
+                    log(.debug, "Live Activity artwork skipped; reason=registered_wake_unavailable")
                 }
             } else if let activity = directActivityWake, activity.runtime.hasRegisteredHostWakeRead,
                ownsDirectActivityWake(activity.runtime, activity.target) {
@@ -18157,24 +18179,35 @@ public final class DJConnectAppModel: ObservableObject {
     /// The wake can fill only an existing, separately authorized APNs frame.
     private func readCurrentActivityArtwork(wake: DJConnectDirectSessionRuntime? = nil) async -> Bool {
         guard let enrollment = ordinaryActivityEnrollment, let registration = enrollment.registration,
-              !enrollment.readingArtwork, let owner = profileDJSettingsBoundOwner,
+              let owner = profileDJSettingsBoundOwner,
               let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
               let target = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: enrollment.scope.presentationID)
-        else { return false }
+        else {
+            log(.debug, "Live Activity artwork skipped; reason=missing_registered_target")
+            return false
+        }
+        guard !enrollment.readingArtwork else {
+            log(.debug, "Live Activity artwork skipped; reason=read_in_progress")
+            return false
+        }
         let scope = enrollment.scope
         let live: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self, !Task.isCancelled, self.ordinaryActivityEnrollment === enrollment,
-                  self.pairingStatus == .paired, self.nativePushConsentPairing == scope.pairing,
+                  self.nativePushConsentPairing == scope.pairing,
                   self.neutralHTTPSOrigin(pairing: scope.pairing) == scope.origin,
-                  self.profileDJSettings.active, self.profileDJSettingsBoundOwner == owner,
-                  self.profileDJSettings.response?.binding == scope.binding,
+                  self.profileDJSettingsBoundOwner == owner,
+                  let settings = self.profileDJSettings.response, settings.isValid, settings.binding == scope.binding,
+                  ActivityArtworkReadPolicy.allows(foreground: self.isAppInForeground,
+                      settingsActive: self.profileDJSettings.active, registeredWake: wake != nil && wake?.hasRegisteredHostWakeRead == true,
+                      paired: self.pairingStatus == .paired,
+                      consentCurrent: self.nativePushConsentGeneration(.liveActivityUpdate) == scope.consent,
+                      sessionBound: settings.snapshot.session?.session_id == scope.session),
                   self.activeDJSession?.id == scope.session, self.activeDJSession?.runtimeState == "active",
                   self.sessionSurfaceIdentity == scope.presentationID, target.activityID == scope.activityID,
                   target.originalPresentationGeneration == scope.presentationGeneration,
                   self.desiredOrdinaryActivityUpdateScope == .privateExistingActivityPlayback,
                   scope.updateScope == .privateExistingActivityPlayback,
                   !self.isPresentingLiveGuest, !self.privateSurfaceFallbackSuppressed,
-                  self.nativePushConsentGeneration(.liveActivityUpdate) == scope.consent,
                   let intent = self.liveActivityConsentIntent, intent.enabled, intent.pairing == scope.pairing,
                   intent.confirmedRevision == scope.revision, intent.operationID == scope.consent,
                   enrollment.registration?.receipt.operationID == registration.receipt.operationID,
@@ -18192,12 +18225,18 @@ public final class DJConnectAppModel: ObservableObject {
         let client = DJConnectClient(baseURL: scope.origin, identity: identity, tokenStore: tokenStore)
         for delay in [0, 400, 1000, 2000] {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
-            guard live() else { return false }
+            guard live() else {
+                self.log(.debug, "Live Activity artwork skipped; reason=scope_unavailable")
+                return false
+            }
             guard let frame = target.currentPlaybackFrame,
                   frame.render(for: scope.presentationID, permission: .load(from: shared), at: Date(), systemStale: false) != nil
             else { continue }
             if DJConnectActivityPlaybackCover.image(for: frame, in: shared, at: Date()) != nil {
-                if wake == nil { return false }
+                if wake == nil {
+                    self.log(.debug, "Live Activity artwork already cached")
+                    return false
+                }
                 continue
             }
             let current: @MainActor @Sendable () -> Bool = { live() && target.currentPlaybackFrame == frame }
@@ -18206,11 +18245,29 @@ public final class DJConnectAppModel: ObservableObject {
                     operation: registration.receipt.operationID, isCurrent: current)
                 guard current() else { continue }
                 try cover.store(for: frame, in: shared, at: Date())
-                await target.refreshArtwork(for: frame)
-                if current() { return true }
-            } catch DJConnectError.server(statusCode: 404, message: _) { continue }
-              catch { if current() { return false } }
+                let requested = await target.refreshArtwork(for: frame)
+                if current() {
+                    self.log(.info, "Live Activity artwork stored; refresh_requested=\(requested)")
+                    return true
+                }
+            } catch DJConnectError.server(statusCode: 404, message: _) {
+                self.log(.debug, "Live Activity artwork unavailable; http=404")
+                continue
+            } catch {
+                if current() {
+                    let reason: String
+                    switch error {
+                    case let DJConnectError.server(statusCode, _): reason = "http_\(statusCode)"
+                    case let network as URLError: reason = "network_\(network.code.rawValue)"
+                    case is CancellationError: reason = "cancelled"
+                    default: reason = "invalid_response"
+                    }
+                    self.log(.debug, "Live Activity artwork failed; reason=\(reason)")
+                    return false
+                }
+            }
         }
+        self.log(.debug, "Live Activity artwork unchanged; bounded_read_finished")
         return false
     }
 

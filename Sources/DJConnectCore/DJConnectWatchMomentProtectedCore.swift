@@ -75,11 +75,14 @@ extension DJConnectWatchMomentEnrollment {
     /// must return the same registration ID before the first-key path starts.
     @MainActor static func withCurrentNativeRegistration<Result>(
         expectedEnvironment: DJConnectPushEnvironment, isCurrent: @MainActor () -> Bool,
+        claimDispatch: @MainActor () -> Bool = { true },
         register: @MainActor () async throws -> DJConnectCommandResponse,
         scope: @MainActor (String) async throws -> (registrationID: String, evidence: Result)
     ) async throws -> Result {
         try Task.checkCancellation()
-        guard isCurrent() else { throw Failure.closed }
+        // Consume the presenter attempt only at the first possible write.
+        // A missing acknowledgement must never permit a second dispatch.
+        guard isCurrent(), claimDispatch() else { throw Failure.closed }
         let receipt = try await register()
         try Task.checkCancellation()
         guard isCurrent(), receipt.hasExplicitSuccess, receipt.success, receipt.pushRegistered == true,
@@ -127,12 +130,13 @@ extension DJConnectWatchMomentEnrollment {
     @MainActor public static func presentProtectedFirstKey(on client: DJConnectClient,
         currentNativeToken: Data, currentConfirmedConsent: DJConnectWatchMomentPreference.Receipt,
         ordinaryAskDJEnabled: Bool, locale: String, replacesRevokedRegistrationID: String?,
+        claimDispatch: @MainActor () -> Bool,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard isCurrent(), currentAvailability == .needsProtectedCoreOwner else { throw Failure.closed }
         let consent = try ConfirmedConsent(currentConfirmedConsent)
         _ = try await enrollViaPairedCore(on:client,currentNativeToken:currentNativeToken,
             observedReceipt:currentConfirmedConsent,consent:consent,ordinaryAskDJEnabled:ordinaryAskDJEnabled,
-            locale:locale,replacesRevokedRegistrationID:replacesRevokedRegistrationID,isCurrent:isCurrent)
+            locale:locale,replacesRevokedRegistrationID:replacesRevokedRegistrationID,claimDispatch:claimDispatch,isCurrent:isCurrent)
     }
 
     /// Internal protected-only composition point. The product loader must
@@ -140,7 +144,8 @@ extension DJConnectWatchMomentEnrollment {
     /// token for the whole call. No public caller, opt-in, or fallback.
     @MainActor private static func enrollViaPairedCore(on client: DJConnectClient, currentNativeToken: Data,
         observedReceipt: DJConnectWatchMomentPreference.Receipt, consent: ConfirmedConsent, ordinaryAskDJEnabled: Bool,
-        locale: String, replacesRevokedRegistrationID: String?, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Retained {
+        locale: String, replacesRevokedRegistrationID: String?, claimDispatch: @MainActor () -> Bool,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Retained {
         guard !preKeyExchangeInFlight, currentAvailability == .needsProtectedCoreOwner,
               let release = liveRelease, let digest = nativeTokenDigest(currentNativeToken), isCurrent(),
               WKApplication.shared().applicationState == .active else { throw Failure.closed }
@@ -169,7 +174,7 @@ extension DJConnectWatchMomentEnrollment {
             locale:locale, notificationCategories:ordinaryAskDJEnabled ? ["ask_dj"] : [],
             privateReplyReadback:ordinaryAskDJEnabled ? true : nil,
             replacesRevokedRegistrationID:replacesRevokedRegistrationID)
-        let freshness = try await withCurrentNativeRegistration(expectedEnvironment:release.apns,isCurrent:current) {
+        let freshness = try await withCurrentNativeRegistration(expectedEnvironment:release.apns,isCurrent:current,claimDispatch:claimDispatch) {
             try await client.registerPushNotifications(registration)
         } scope: { _ in
             let evidence = try await PreKeyScope.read(nonce:nonce,local:local,clock:{.now()},isCurrent:current) { value in

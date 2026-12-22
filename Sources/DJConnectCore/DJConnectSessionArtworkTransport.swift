@@ -16,6 +16,10 @@ private final class SessionArtworkRedirectGuard: NSObject, URLSessionTaskDelegat
     }
 }
 
+/// Only thrown before a passive authorization request exists on URLSession.
+/// A URL loading error with the same underlying code is never proof of non-dispatch.
+public struct DJConnectPassiveAuthorizationDeferred: Error {}
+
 actor SessionArtworkBudget {
     private var active = 0
     func acquire() throws {
@@ -30,9 +34,10 @@ actor SessionArtworkBudget {
 /// Separate credentialed owner transport: redirects, cookies and URLCache are
 /// disabled. Bounded streaming precedes static-image validation and decoding.
 final class DJConnectSessionArtworkTransport: Sendable {
-    enum PreparationBudget { case artwork, widgetEnrollment, pairedPushVerification }
+    enum PreparationBudget { case artwork, widgetEnrollment, pairedPushVerification, passiveAuthorization }
 
     private let budget: SessionArtworkBudget
+    private let passiveAuthorizationBudget: SessionArtworkBudget
     private let widgetEnrollmentBudget: SessionArtworkBudget
     private let pairedPushVerificationBudget: SessionArtworkBudget
     private let session: URLSession
@@ -46,6 +51,7 @@ final class DJConnectSessionArtworkTransport: Sendable {
          preparationTaskResumed:(@MainActor @Sendable (URLSessionDataTask)->Void)? = nil) {
         let resources = DJConnectTransportResources.current
         budget = resources.artwork
+        passiveAuthorizationBudget = resources.passiveAuthorization
         widgetEnrollmentBudget = resources.widgetEnrollment
         pairedPushVerificationBudget = resources.pairedPushVerification
         self.preparationTaskCreated = preparationTaskCreated
@@ -99,8 +105,12 @@ final class DJConnectSessionArtworkTransport: Sendable {
         case .artwork: self.budget
         case .widgetEnrollment: widgetEnrollmentBudget
         case .pairedPushVerification: pairedPushVerificationBudget
+        case .passiveAuthorization: passiveAuthorizationBudget
         }
-        try await budget.acquire()
+        do { try await budget.acquire() }
+        catch let error as URLError where selection == .passiveAuthorization && error.code == .resourceUnavailable {
+            throw DJConnectPassiveAuthorizationDeferred()
+        }
         let transport: URLSession
         if forCastLaunch {
             let configuration = preparationSession.configuration

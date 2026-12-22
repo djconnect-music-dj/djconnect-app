@@ -533,6 +533,29 @@ private func decodeDirectActivityWire(_ wire: [String:Any]) throws -> DJConnectS
     try JSONDecoder().decode(DJConnectSessionSurfaceSnapshot.self, from:JSONSerialization.data(withJSONObject:wire))
 }
 
+@Test func directActivityPlaybackMoodIsOptionalAndBoundToTheSameFrame() throws {
+    var wire = directActivityWire()
+    var fields = try #require(wire["playback"] as? [String:Any])
+    let original = try #require(decodeDirectActivityWire(wire).directActivityPlayback)
+    #expect(original.playback.mood == nil)
+    for mood in [DJConnectSessionMoodTheme.chill, .groove, .energy, .party] {
+        fields["mood"] = mood.rawValue
+        wire["playback"] = fields
+        let snapshot = try decodeDirectActivityWire(wire)
+        let frame = try #require(snapshot.directActivityPlayback)
+        #expect(frame.playback.mood == mood)
+        #expect(frame.trackTimer == original.trackTimer)
+        #expect(frame.expiresAt == original.expiresAt)
+        #expect(snapshot.theme == nil)
+        #expect(try JSONDecoder().decode(DJConnectSessionSurfaceSnapshot.self, from: JSONEncoder().encode(snapshot)) == snapshot)
+    }
+    for invalid: Any in ["brand", "unknown", NSNull(), 1] {
+        fields["mood"] = invalid
+        wire["playback"] = fields
+        #expect(throws: (any Error).self) { try decodeDirectActivityWire(wire) }
+    }
+}
+
 @Test func directActivityPlaybackOnlyRendersExactStatusPermissionAndOriginalWindow() throws {
     let snapshot = try decodeDirectActivityWire(directActivityWire())
     let frame = try #require(snapshot.directActivityPlayback)
