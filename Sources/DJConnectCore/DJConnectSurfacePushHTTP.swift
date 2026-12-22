@@ -463,7 +463,7 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
         request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
         var payload: [String: Any] = ["contract_version": 1, "registration_id": registrationID]
         if let coverAuthorization { payload["cover_authorization"] = coverAuthorization }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         return try await transport.send(request, maximumBytes: coverAuthorization == nil ? 65_536 : 260_000,
                                         isCurrent: isCurrent)
     }
