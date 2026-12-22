@@ -38,7 +38,17 @@ def _read_mac_role(app):
     entitlements = plistlib.loads(raw_entitlements)
     profile = verified_cms(_read_regular(contents / "embedded.provisionprofile", 1_048_576))
     leaf = read_macos_signing_leaf(app)
-    return info, entitlements, profile, leaf
+    return info, entitlements, profile, leaf, signature.stderr
+
+
+def _host_cdhash(signature):
+    """App Attest identifies the signed host's full SHA256 CodeDirectory."""
+    lines = signature.splitlines()
+    hashes = [line for line in lines if line.startswith("CandidateCDHashFull sha256=")]
+    require(len(hashes) == 1 and "Hash type=sha256 size=32" in lines)
+    digest = hashes[0].split("=", 1)[1]
+    require(valid(r"[a-f0-9]{64}", digest) and "CDHash=" + digest[:40] in lines)
+    return digest
 
 
 def _read_mac_widget_role(widget):
@@ -102,7 +112,7 @@ def signed_macos_release_expiry(app: Path, *, now_ms: int) -> int:
     plugin = app / "Contents" / "PlugIns"
     widget = plugin / "DJConnectWidget.appex"
     require(plugin.is_dir() and not plugin.is_symlink() and widget.is_dir() and not widget.is_symlink())
-    _, _, host_profile, host_leaf = _read_mac_role(app)
+    _, _, host_profile, host_leaf, _ = _read_mac_role(app)
     _, _, widget_profile, widget_leaf = _read_mac_widget_role(widget)
     require(type(host_leaf) is bytes and bool(host_leaf) and host_leaf == widget_leaf)
     deadline = min(profile_and_leaf_expiry_ms(host_profile, host_leaf),
@@ -124,7 +134,7 @@ def inspect_development_macos_tree(app: Path, *, source_sha, workflow_sha, run_i
             and type(now_ms) is int and type(expires_at_ms) is int
             and 0 < now_ms < expires_at_ms <= MAX_SAFE_INTEGER)
     before = signed_tree_sha256(app)
-    info, grants, profile, leaf = _read_mac_role(app)
+    info, grants, profile, leaf, signature = _read_mac_role(app)
     require(all(type(value) is dict for value in (info, grants, profile)) and type(leaf) is bytes and bool(leaf))
     build = info.get("CFBundleVersion")
     require(valid(r"[1-9][0-9]{0,15}", build))
@@ -169,5 +179,6 @@ def inspect_development_macos_tree(app: Path, *, source_sha, workflow_sha, run_i
         return (canonical(row),)
     return (canonical(row), canonical(row | {
         "profile": "macos_widget_internal", "roles": ["widgetkit"],
+        "mac_cdhash_sha256": _host_cdhash(signature),
         "extension_bundle_id": MAC_WIDGET, "extension_executable_sha256": widget,
     }))

@@ -95,6 +95,9 @@ class ProtectedAppleRedactedHandoff:
                 mobile = profile == "ios_internal" or mobile_widget or watch or moments
                 activity = mobile and not (widget or moments) and self.require_playback_role
                 expected = DESCRIPTOR_KEYS | ({"extension_bundle_id", "extension_executable_sha256"} if widget else set())
+                if profile == "macos_widget_internal":
+                    expected |= {"mac_cdhash_sha256"}
+                    require(valid(DIGEST, descriptor.get("mac_cdhash_sha256")))
                 if activity:
                     expected |= {PLAYBACK_FIELD}
                 if moments:
