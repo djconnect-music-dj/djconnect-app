@@ -19,6 +19,10 @@ import test_apple_redacted_push_evidence as redacted_fixture
 import json
 
 
+def host_signature(digest):
+    return f"Hash type=sha256 size=32\nCandidateCDHashFull sha256={digest}\nCDHash={digest[:40]}"
+
+
 class MacReleaseDescriptorFixtures(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -55,7 +59,7 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
         out = []
         for label, build in (("first", "40590"), ("second", "41099")):
             app, info, grants, profile, leaf, exe = self.inputs(label, build)
-            with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)):
+            with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf, host_signature("a" * 64))):
                 row = self.inspect(app)
             self.assertEqual(row["build"], build)
             self.assertEqual(row["profile"], "macos_internal")
@@ -86,7 +90,7 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
             (info, grants, profile | {"ExpirationDate":datetime.fromtimestamp(5, timezone.utc)}, leaf),
         ]
         for n, fixture in enumerate(bad):
-            with self.subTest(case=n), patch.object(mac, "_read_mac_role", return_value=fixture), self.assertRaises(InvalidReceipt):
+            with self.subTest(case=n), patch.object(mac, "_read_mac_role", return_value=(*fixture, "")), self.assertRaises(InvalidReceipt):
                 self.inspect(app)
 
     def test_signed_mac_deadline_uses_both_profiles_and_same_leaf(self):
@@ -95,13 +99,13 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
         widget.mkdir(parents=True)
         for widget_seconds, expected in ((7, 7000), (9, 8000)):
             widget_profile = profile | {"ExpirationDate": datetime.fromtimestamp(widget_seconds, timezone.utc)}
-            with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)), \
+            with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf, host_signature("a" * 64))), \
                  patch.object(mac, "_read_mac_widget_role", return_value=({}, {}, widget_profile, leaf)), \
                  patch("subprocess.check_output", return_value=b"notAfter=Jan  1 00:00:08 1970 GMT"):
                 self.assertEqual(mac.signed_macos_release_expiry(app, now_ms=1000), expected)
                 with self.assertRaises(InvalidReceipt):
                     mac.signed_macos_release_expiry(app, now_ms=expected)
-        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)), \
+        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf, host_signature("a" * 64))), \
              patch.object(mac, "_read_mac_widget_role", return_value=({}, {}, profile, b"wrong signed leaf")), \
              self.assertRaises(InvalidReceipt):
             mac.signed_macos_release_expiry(app, now_ms=1000)
@@ -113,7 +117,7 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
         (extra / "Data.json").write_bytes(b"original")
         def read(_):
             (extra / "Data.json").write_bytes(b"changed")
-            return info, grants, profile, leaf
+            return info, grants, profile, leaf, ""
         with patch.object(mac, "_read_mac_role", side_effect=read), self.assertRaises(InvalidReceipt):
             self.inspect(app)
 
@@ -132,7 +136,7 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
         bridge = redacted_fixture.RedactedEvidenceFixture()
         bridge.setUp()
         self.addCleanup(bridge.doCleanups)
-        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)):
+        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf, host_signature("a" * 64))):
             self.assertEqual(producer.emit_development_macos_reference(app, bridge.context, bridge.publish), ("91","92"))
         evidence = json.loads(bridge.calls[0][2])
         self.assertEqual(len(evidence["descriptors"]), 1)
@@ -159,21 +163,41 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
                    "ExpirationDate": datetime.fromtimestamp(10, timezone.utc)}
         return widget, wi, grants, profile, binary
 
+    def test_code_directory_requires_unique_full_selected_host_sha256(self):
+        digest = "a" * 64
+        details = host_signature(digest)
+        for malformed in ("", details + "\n" + details, details.replace(digest, digest[:40]),
+                          details.replace("sha256", "sha1"), details.replace("CDHash=", "CDHash=f"),
+                          details.replace("CandidateCDHashFull", "CandidateCDHash")):
+            with self.assertRaises(InvalidReceipt):
+                mac._host_cdhash(malformed)
+
     def test_explicit_mac_widget_and_alerts_bound_to_same_signed_host_across_builds(self):
         for label, build in (("one", "40591"), ("two", "48050")):
             app, info, grants, profile, leaf, executable = self.inputs(label, build)
             info["CFBundleSupportedPlatforms"] = ["MacOSX"]
             _, wi, widget_rights, widget_profile, binary = self.add_widget(app, info, leaf, label)
-            bridge = redacted_fixture.RedactedEvidenceFixture()
-            bridge.setUp()
-            self.addCleanup(bridge.doCleanups)
-            with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)), \
+            from test_protected_apple_redacted_handoff import ProtectedAppleRedactedHandoffFixture
+            from protected_apple_redacted_handoff import ProtectedAppleRedactedHandoff
+            custody = ProtectedAppleRedactedHandoffFixture()
+            custody.setUp()
+            self.addCleanup(custody.doCleanups)
+            bridge = custody.fixture
+            port = ProtectedAppleRedactedHandoff(coordinates=bridge.context,
+                exclusive_job_is_current=lambda c: c == bridge.context,
+                upload_exact_member=custody.upload, read_by_id=custody.read, allow_mac_release_expiry=True)
+            digest = hashlib.sha256(b"directory" + executable).hexdigest()
+            details = host_signature(digest)
+            with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf, details)), \
                  patch.object(mac, "_read_mac_widget_role", return_value=(wi, widget_rights, widget_profile, leaf)):
-                producer.emit_development_macos_reference(app, bridge.context, bridge.publish, require_widget_role=True)
+                producer.emit_development_macos_reference(app, bridge.context, port, require_widget_role=True)
+            self.assertTrue(port.complete)
             rows = {row["profile"]: row for row in map(json.loads, json.loads(bridge.calls[0][2])["descriptors"])}
             self.assertEqual(set(rows), {"macos_internal", "macos_widget_internal"})
             host, widget = rows["macos_internal"], rows["macos_widget_internal"]
             self.assertEqual(widget["roles"], ["widgetkit"])
+            self.assertNotIn("mac_cdhash_sha256", host)
+            self.assertEqual(widget["mac_cdhash_sha256"], digest)
             self.assertEqual(widget["extension_bundle_id"], shape.MAC_WIDGET)
             self.assertEqual(widget["extension_executable_sha256"], hashlib.sha256(binary.read_bytes()).hexdigest())
             for key in ("source_sha", "signed_artifact_sha256", "signed_executable_sha256", "build", "expires_at_ms"):
@@ -195,7 +219,7 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
             with patch.object(mac, "_read_mac_widget_role", return_value=widget):
                 self.inspect(app, require_widget_role=True)
 
-        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)):
+        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf, host_signature("a" * 64))):
             for allowed in ([group, team], [team, group]):
                 inspect([group], allowed)
             for invalid in ([team], [group, "OTHER.*"], [group, group], [group, team, team], []):
@@ -207,7 +231,7 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
     def test_no_dual_mac_evidence_on_missing_entitlement_wrong_realm_wrong_build_or_leaf(self):
         app, info, grants, profile, leaf, executable = self.inputs()
         info["CFBundleSupportedPlatforms"] = ["MacOSX"]
-        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)), self.assertRaises(InvalidReceipt):
+        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf, host_signature("a" * 64))), self.assertRaises(InvalidReceipt):
             self.inspect(app, require_widget_role=True)
         _, wi, wr, wp, binary = self.add_widget(app, info, leaf, "widget")
         variants = (
@@ -221,7 +245,7 @@ class MacReleaseDescriptorFixtures(unittest.TestCase):
             (wi, wr, wp | {"ExpirationDate": datetime.fromtimestamp(8, timezone.utc)}, leaf),
             (wi, wr, wp, b"other leaf"),
         )
-        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)):
+        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf, host_signature("a" * 64))):
             for candidate in variants:
                 with patch.object(mac, "_read_mac_widget_role", return_value=candidate), self.assertRaises(InvalidReceipt):
                     self.inspect(app, require_widget_role=True)
