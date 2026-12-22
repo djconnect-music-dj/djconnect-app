@@ -380,7 +380,7 @@ private func passiveBody(_ request: URLRequest) throws -> [String: Any] {
     }
     return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
 }
-private func passivePNG() throws -> Data {
+func passivePNG() throws -> Data {
     let context = try #require(CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
     context.setFillColor(CGColor(red: 0.2, green: 0.6, blue: 0.8, alpha: 1)); context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
     let bytes = NSMutableData(), image = try #require(context.makeImage())

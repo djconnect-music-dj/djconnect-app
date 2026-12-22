@@ -113,19 +113,19 @@ struct DJConnectSessionWidgetProvider: TimelineProvider {
             switch online {
             case .unavailable: entry = current()
             case .widget(let cache): entry = .init(date: Date(), snapshot: nil, rich: cache)
-            case .unconfirmed, .watch: entry = .init(date: Date(), snapshot: nil)
+            case .unconfirmed, .temporarilyUnavailable, .watch: entry = .init(date: Date(), snapshot: nil)
             }
-            completion(timeline(entry))
+            completion(timeline(entry, refresh: online.refreshDate(at: entry.date)))
         }
     }
-    private func timeline(_ entry: DJConnectSessionWidgetEntry) -> Timeline<DJConnectSessionWidgetEntry> {
+    private func timeline(_ entry: DJConnectSessionWidgetEntry, refresh: Date? = nil) -> Timeline<DJConnectSessionWidgetEntry> {
         var entries = [entry]
         let deadlines: [Date] = entry.snapshot?.playbackObservation != nil ? [] :
             Set([entry.snapshot?.expiresAt, entry.palette?.expiresAt, entry.demo?.expiresAt].compactMap { $0 } + (entry.rich?.projection.deadlines ?? [])).sorted()
         for expiry in deadlines where expiry > entry.date {
             entries.append(.init(date: expiry, snapshot: entry.snapshot, palette: entry.palette, rich: entry.rich, demoMode: entry.demoMode, demo: entry.demo))
         }
-        return Timeline(entries: entries, policy: .after(deadlines.first ?? Date().addingTimeInterval(15 * 60)))
+        return Timeline(entries: entries, policy: .after(refresh ?? deadlines.first ?? Date().addingTimeInterval(15 * 60)))
     }
     private func current() -> DJConnectSessionWidgetEntry {
         let now = Date()

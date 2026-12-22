@@ -375,7 +375,8 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
             }
         }
         let data: Data
-        if auth.registration.platform == "ios" {
+        let supportsCover = ["ios", "ipados", "macos"].contains(auth.registration.platform)
+        if supportsCover {
             do {
                 data = try await fetch("widget/read-rendering-v1", whileValid: current)
             } catch DJConnectError.server(statusCode: 404, message: _) {
@@ -412,7 +413,7 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
               frame.passive_session.surface == .widget, frame.passive_session.isCurrent(at: now)
         else { throw DJConnectError.invalidResponse }
         let cache = try DJConnectPassiveSurfaceCache(projection: frame.passive_session, at: now)
-        guard auth.registration.platform == "ios", let authorization = frame.cover_authorization,
+        guard supportsCover, let authorization = frame.cover_authorization,
               authorization.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
               let artwork = frame.cover, let artworkExpiry = DJConnectHistoryEntry.date(artwork.expires_at),
               let qualifiedProjection = try? frame.passive_session.admittingOnlineWidgetCover(artwork, at: now)

@@ -429,7 +429,7 @@ import DJConnectCore
         guard current(captured, version, surface), !Task.isCancelled, grants[surface]?.id == result.grant_id else { return }
         caches[surface] = originalCache
         if previous == nil {
-            onDiagnostic?("cache_ready surface=\(surface.rawValue) playback=\(p.currentPlayback(at: now) != nil) contribution=\(p.currentContribution(at: now) != nil) artwork=\(p.artwork.count)")
+            onDiagnostic?("cache_ready surface=\(surface.rawValue) playback=\(p.currentPlayback(at: now) != nil) contribution=\((surface == .widget ? p.currentWidgetContribution(at: now) : p.currentContribution(at: now)) != nil) artwork=\(p.artwork.count)")
         }
         phases[surface] = .ready; notify(); scheduleExpiry()
         for a in p.artwork where pixels[a.slot] == nil && p.currentArtwork(slot: a.slot, at: publicationTime()) != nil {

@@ -14812,7 +14812,10 @@ public final class DJConnectAppModel: ObservableObject {
             let source = widgetTrustSourceReference(intent)
             guard widgetPreparation?.isAcknowledged(source: source, on: origin) == true else { return }
             let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
-            owner.registerOnline(using: client, observationGeneration: generation, lockedDisplay: false) { [weak self] in
+            owner.registerOnline(using: client, observationGeneration: generation, lockedDisplay: false,
+                reportPhase: { [weak self] phase in
+                    self?.log(.info, "WidgetKit online registration phase=\(phase)")
+                }) { [weak self] in
                 guard let self, let current = self.widgetConsentIntent else { return false }
                 return self.isAppInForeground && self.nativePushConsentGeneration(.widget) == intent.operationID &&
                     self.neutralHTTPSOrigin(pairing: intent.pairing) == origin &&

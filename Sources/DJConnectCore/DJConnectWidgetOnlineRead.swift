@@ -30,8 +30,22 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
     public enum Result: Sendable {
         case unavailable
         case unconfirmed
+        case temporarilyUnavailable
         case widget(DJConnectPassiveSurfaceCache)
         case watch(DJConnectWatchWidgetCache)
+
+        /// Ask for new authorization before expiry. This is a scheduling hint
+        /// only. The timeline still redacts every field at its own deadline.
+        public func refreshDate(at now: Date) -> Date? {
+            switch self {
+            case .temporarilyUnavailable: return now.addingTimeInterval(60)
+            case .widget(let cache):
+                guard let first = cache.projection.deadlines.first(where: { $0 > now }) else { return nil }
+                let lead = min(15, first.timeIntervalSince(now) / 4)
+                return first.addingTimeInterval(-lead)
+            default: return nil
+            }
+        }
     }
 
     struct Record: Codable, Sendable {
@@ -71,9 +85,13 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
             let current: @MainActor @Sendable () -> Bool = {
                 !Task.isCancelled && (try? load()) == bytes
             }
-            let result = try await DJConnectSurfaceBackgroundHTTP(baseURL: record.origin)
-                .readOnlineWidget(record, isCurrent: current)
-            return current() ? result : .unconfirmed
+            do {
+                let result = try await DJConnectSurfaceBackgroundHTTP(baseURL: record.origin)
+                    .readOnlineWidget(record, isCurrent: current)
+                return current() ? result : .unconfirmed
+            } catch where current() && DJConnectSurfaceBackgroundHTTP.transientWidgetReadFailure(error) {
+                return .temporarilyUnavailable
+            }
         } catch { return .unconfirmed }
     }
 

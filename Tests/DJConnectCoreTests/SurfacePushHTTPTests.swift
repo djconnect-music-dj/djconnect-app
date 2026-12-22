@@ -7,11 +7,12 @@ private final class SurfacePushHTTPWire: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) static private var requests: [URLRequest] = []
     nonisolated(unsafe) static private var response = Data()
+    nonisolated(unsafe) static private var coverResponse: Data?
     nonisolated(unsafe) static private var code = 200
     nonisolated(unsafe) static private var headerPatch: [String:String] = [:]
     nonisolated(unsafe) static private var initialCodes: [Int] = []
-    static func setup(_ data: Data, code: Int = 200, headers: [String:String] = [:], initial: [Int] = []) {
-        lock.withLock { requests = [];response = data;Self.code = code;headerPatch = headers;initialCodes = initial }
+    static func setup(_ data: Data, code: Int = 200, headers: [String:String] = [:], initial: [Int] = [], cover: Data? = nil) {
+        lock.withLock { requests = [];response = data;coverResponse = cover;Self.code = code;headerPatch = headers;initialCodes = initial }
     }
     static var captured: [URLRequest] { lock.withLock { requests } }
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -30,7 +31,8 @@ private final class SurfacePushHTTPWire: URLProtocol, @unchecked Sendable {
         let (body,code,patch) = Self.lock.withLock {
             Self.requests.append(captured)
             let next = Self.initialCodes.isEmpty ? Self.code : Self.initialCodes.removeFirst()
-            return (Self.response, next, Self.headerPatch)
+            let data = captured.url?.lastPathComponent == "read-cover-v1" ? Self.coverResponse ?? Self.response : Self.response
+            return (data, next, Self.headerPatch)
         }
         var headers = ["Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"]
         headers.merge(patch) { _, new in new }
@@ -660,8 +662,12 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             if post { response["operation_id"] = operation.uuidString.lowercased() }
             return (200, try JSONSerialization.data(withJSONObject: response))
         }
-        if scenario == "widgetReadRecovery" {
-            if count > 1 { return (503, Data()) }
+        if scenario == "widgetRegisterDenied" { return (403, Data()) }
+        if scenario == "widgetRegisterOwnerLost" { lock.withLock { live = false }; throw URLError(.networkConnectionLost) }
+        if scenario == "widgetRegisterUnavailable" { return (503, Data()) }
+        if scenario == "widgetReadRecovery" || scenario == "widgetRegistrationRecovery" {
+            if scenario == "widgetRegistrationRecovery", count == 1 { throw URLError(.networkConnectionLost) }
+            if request.url?.lastPathComponent != "register-online" { return (503, Data()) }
             let bytes = try #require(request.httpBody)
             let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
             let operation = try #require(body["operation_id"] as? String)
@@ -989,9 +995,31 @@ extension SurfacePushHTTPTests {
     #expect(fixture.requests.first?.value(forHTTPHeaderField: "X-DJConnect-Widget-Release-Contract") == "1")
 }
 
-@Test(.isolatedClientResources, arguments: [DJConnectClientType.ios, .macos])
-@MainActor func widgetReadRecoveryUsesTheAcknowledgedRegistration(_ clientType: DJConnectClientType) async throws {
-    let fixture = OrdinaryWidgetConsentFixture("widgetReadRecovery")
+@Test(.isolatedClientResources, arguments: [("widgetRegisterDenied", 1), ("widgetRegisterOwnerLost", 1),
+                                             ("widgetRegisterUnavailable", 2)])
+@MainActor func widgetRegistrationRecoveryRespectsOwnerAndDenial(_ scenario: String, _ calls: Int) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let client = fixture.client(clientType: .macos)
+    let request = try #require(DJConnectSurfacePushRequest(
+        identity: client.identity, sessionID: "fixture-session",
+        operationID: "019a5c90-8420-7a13-8b10-d97f4d123456", platform: "macos", osVersion: "27.0",
+        target: ["instance_id": "widget-A", "app_bundle_id": "dev.djconnect.mac",
+                 "extension_bundle_id": "dev.djconnect.mac.track-insight-widget", "widget_kind": "DJConnectSessionWidget"],
+        token: Data(repeating: 1, count: 32), environment: "production",
+        consent: ["background_read": true, "os_snapshot_cache": true, "locked_display": false,
+                  "external_push_content": false, "allow_remote_start": false], expected: nil))
+    await #expect(throws: (any Error).self) {
+        try await client.registerPreparedWidgetOnline(request, isCurrent: { fixture.current })
+    }
+    #expect(fixture.requests.count == calls)
+    #expect(fixture.requests.allSatisfy { $0.httpBody == request.bytes })
+}
+
+@Test(.isolatedClientResources, arguments: [DJConnectClientType.ios, .macos], ["widgetReadRecovery", "widgetRegistrationRecovery"])
+@MainActor func widgetReadRecoveryUsesTheAcknowledgedRegistration(_ clientType: DJConnectClientType, _ scenario: String) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
     OrdinaryWidgetConsentWire.install(fixture)
     defer { OrdinaryWidgetConsentWire.remove(fixture) }
     let client = fixture.client(clientType: clientType)
@@ -1019,9 +1047,11 @@ extension SurfacePushHTTPTests {
     }
 
     #expect(reports == [.registeredWithoutReadCustody, .registeredWithoutReadCustody])
+    let writes = scenario == "widgetRegistrationRecovery" ? 2 : 1
     #expect(fixture.requests.compactMap { $0.url?.lastPathComponent } ==
-        ["register-online", "authorize-online-read", "authorize-online-read"])
-    for request in fixture.requests.dropFirst() {
+        Array(repeating: "register-online", count: writes) + ["authorize-online-read", "authorize-online-read"])
+    #expect(Set(fixture.requests.prefix(writes).compactMap(\.httpBody)).count == 1)
+    for request in fixture.requests.dropFirst(writes) {
         let bytes = try #require(request.httpBody)
         let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         #expect(body["registration_id"] as? String == "surface-A")
@@ -1118,12 +1148,13 @@ extension SurfacePushHTTPTests {
 }
 
 extension SurfacePushHTTPTests {
-    @Test(.isolatedClientResources) func widgetRereadIsPureBoundedAndNeverOutlivesItsRegistration() async throws {
+    @Test(.isolatedClientResources, arguments: ["ios", "ipados", "macos"])
+    func widgetRereadIsPureBoundedAndNeverOutlivesItsRegistration(_ platform: String) async throws {
         let origin = try #require(URL(string: "https://example.test"))
         let wire = try DJConnectSurfaceBackgroundHTTP(baseURL: origin, configuration: pushHTTPConfig())
         let receipt = DJConnectSurfacePushReceipt(registration_id: "widget-registration", generation: "generation-A",
             revision: 1, state: "registered", expires_at_ms: Int64(Date().timeIntervalSince1970 * 1000) + 3600000,
-            token_role: "widget", platform: "ios", cache_policy: "private,no-store")
+            token_role: "widget", platform: platform, cache_policy: "private,no-store")
         let grant = DJConnectOnlineWidgetReadAuthorization(contract_version: 1, success: true,
             registration: receipt, credential: "djcwread_" + String(repeating: "a", count: 43),
             scope: "online_widget_read_only", cache_policy: "private,no-store")
@@ -1166,6 +1197,14 @@ extension SurfacePushHTTPTests {
         payload["cover"] = cover
         payload["cover_authorization"] = String(repeating: "a", count: 64)
         let withCover = try JSONSerialization.data(withJSONObject: payload)
+        let pixels = try passivePNG()
+        let image = try JSONSerialization.data(withJSONObject: ["success": true, "contract_version": 1,
+            "cover_authorization": String(repeating: "a", count: 64), "image_b64": pixels.base64EncodedString()])
+        SurfacePushHTTPWire.setup(withCover, cover: image)
+        guard case .widget(let rendered) = try await wire.readOnlineWidget(record, isCurrent: { true }) else {
+            Issue.record("Expected the authorized cover"); return
+        }
+        #expect(rendered.pixels["now_playing"] == pixels)
         for code in [401, 403, 410] {
             SurfacePushHTTPWire.setup(withCover, code: code, initial: [200])
             await #expect(throws: (any Error).self) { try await wire.readOnlineWidget(record, isCurrent: { true }) }

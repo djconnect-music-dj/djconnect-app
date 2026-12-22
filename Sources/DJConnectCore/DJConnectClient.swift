@@ -4471,10 +4471,23 @@ public extension DJConnectClient {
         request.setValue("application/json",forHTTPHeaderField:"Accept")
         request.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
         request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
-        let data = try await surfacePushTransport.send(request,isCurrent:{
-            isCurrent() && (try? self.tokenStore.loadToken()) == originalToken
-        })
-        guard isCurrent(), (try? tokenStore.loadToken()) == originalToken, !Task.isCancelled else { throw CancellationError() }
+        let current: @MainActor @Sendable () -> Bool = {
+            isCurrent() && !Task.isCancelled && (try? self.tokenStore.loadToken()) == originalToken
+        }
+        let data: Data
+        do {
+            data = try await surfacePushTransport.send(request, isCurrent: current)
+        } catch {
+            // Core journals register-online by operation ID and request fingerprint.
+            // Recover a lost reply once with the exact request, including the original
+            // bearer and clocks. Other writes and definitive refusals never replay.
+            guard path == "widget/register-online", current(),
+                  DJConnectSurfaceBackgroundHTTP.transientWidgetReadFailure(error) else { throw error }
+            try await Task.sleep(for: .milliseconds(300))
+            guard current() else { throw CancellationError() }
+            data = try await surfacePushTransport.send(request, isCurrent: current)
+        }
+        guard current() else { throw CancellationError() }
         return data
     }
 }
