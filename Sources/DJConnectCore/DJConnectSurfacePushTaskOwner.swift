@@ -200,6 +200,7 @@ import WidgetKit
     /// Core acknowledges registration independently of issuing the extension's
     /// read credential. Only installed local custody may authorize a timeline.
     public func registerOnline(using client: DJConnectClient, observationGeneration: UUID, lockedDisplay: Bool,
+                               reportPhase: @escaping @MainActor (Phase) -> Void = { _ in },
                                authorityIsCurrent: @escaping @MainActor @Sendable () -> Bool) {
         guard role == .widget, !Task.isCancelled, authorityIsCurrent(), observationGeneration == epoch,
               task == nil, phase != .uncertain, let scope, let candidate, candidate.role == .widget,
@@ -229,7 +230,12 @@ import WidgetKit
         let captured = epoch
         task = Task { [weak self] in
             guard let self else { return }
-            defer { if epoch == captured { task = nil } }
+            defer {
+                if epoch == captured {
+                    task = nil
+                    if authorityIsCurrent() { reportPhase(phase) }
+                }
+            }
             let current: @MainActor @Sendable () -> Bool = {
                 !Task.isCancelled && self.epoch == captured && self.scope == scope &&
                     self.candidate == candidate && authorityIsCurrent()

@@ -1589,8 +1589,17 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 self.watchWidgetOnlinePushOwner.observe(candidate)
                 self.watchWidgetOnlinePushOwner.registerOnline(using: client,
                     observationGeneration: self.watchWidgetOnlinePushOwner.observationGeneration,
-                    lockedDisplay: true, authorityIsCurrent: current)
-                self.appendDiagnosticLog("Smart Stack push: surface preparation confirmed", level: .debug)
+                    lockedDisplay: true, reportPhase: { [weak self] result in
+                        switch result {
+                        case .registered:
+                            self?.appendDiagnosticLog("Smart Stack push: registration and read access confirmed", level: .debug)
+                        case .registeredWithoutReadCustody:
+                            self?.appendDiagnosticLog("Smart Stack push: registration confirmed, read access pending", level: .warning)
+                        case .uncertain:
+                            self?.appendDiagnosticLog("Smart Stack push: registration outcome unknown", level: .warning)
+                        default: break
+                        }
+                    }, authorityIsCurrent: current)
             } catch let terminal as DJConnectClient.WidgetPushRegistrationRevoked {
                 if current(), let currentChoice = self.watchWidgetPushChoice,
                    terminal.epoch != nil || (currentChoice.expectedConsentEpoch == nil && currentChoice.confirmedConsentEpoch == nil) {
@@ -3446,12 +3455,24 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 }
             }
             await priorCompanionWrite?.value
-            guard let self, isCurrent(), self.protectedWatchMomentAttempted.insert(attempt).inserted else { return }
-            // No replay of an uncertain result in the presenter. On another
-            // process launch the private proof journal retains status-only semantics.
-            try? await DJConnectWatchMomentEnrollment.presentProtectedFirstKey(on:client,
-                currentNativeToken:nativeToken,currentConfirmedConsent:binding.receipt,
-                ordinaryAskDJEnabled:askEnabled,locale:locale,replacesRevokedRegistrationID:replaces,isCurrent:isCurrent)
+            guard let self, isCurrent() else { return }
+            do {
+                try await DJConnectWatchMomentEnrollment.presentProtectedFirstKey(on:client,
+                    currentNativeToken:nativeToken,currentConfirmedConsent:binding.receipt,
+                    ordinaryAskDJEnabled:askEnabled,locale:locale,replacesRevokedRegistrationID:replaces,
+                    claimDispatch: {
+                        isCurrent() && self.protectedWatchMomentAttempted.insert(attempt).inserted
+                    }, isCurrent:isCurrent)
+            } catch {
+                guard isCurrent() else { return }
+                let stage = self.protectedWatchMomentAttempted.contains(attempt)
+                    ? "registration started, enrollment not confirmed" : "preflight failed before registration"
+                if case let .server(statusCode, _)? = error as? DJConnectError {
+                    self.appendDiagnosticLog("Watch Moments: \(stage) (HTTP \(statusCode))", level: .warning)
+                } else {
+                    self.appendDiagnosticLog("Watch Moments: \(stage)", level: .warning)
+                }
+            }
             if isCurrent(), askEnabled { self.refreshPushNotificationStatus() }
         }
         return true

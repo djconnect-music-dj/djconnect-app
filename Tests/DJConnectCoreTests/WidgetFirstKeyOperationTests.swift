@@ -183,10 +183,14 @@ func widgetFirstKeyPreservesUnacknowledgedProofUntilRelayAdmitsExpiredSuccessor(
     if phase == .attestationStarted { #expect(fixture.calls[.attest] == nil) }
     if [.proofReady, .registrationStarted].contains(phase) { #expect(fixture.calls[.register] == nil) }
 }
-@Test(.isolatedClientResources, arguments: [WidgetFirstKeyOperation.Phase.attestationStarted, .proofReady])
+@Test(.isolatedClientResources, arguments: [WidgetFirstKeyOperation.Phase.generationStarted, .keyGenerated, .attestationStarted, .proofReady])
 @MainActor func widgetFirstKeyRecoversExpiredUnsubmittedAttemptsWithCooldown(_ phase: WidgetFirstKeyOperation.Phase) async throws {
     let interrupted = WidgetFirstKeyFixture()
-    if phase == .attestationStarted {
+    if phase == .generationStarted {
+        interrupted.failure = .generate
+    } else if phase == .keyGenerated {
+        interrupted.failedWrite = .attestationStarted
+    } else if phase == .attestationStarted {
         interrupted.failure = .attest
     } else {
         interrupted.failedWrite = .registrationStarted

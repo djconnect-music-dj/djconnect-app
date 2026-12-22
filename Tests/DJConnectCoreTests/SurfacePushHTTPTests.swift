@@ -1001,9 +1001,10 @@ extension SurfacePushHTTPTests {
                  "extension_bundle_id": bundle + ".track-insight-widget",
                  "widget_kind": "DJConnectSessionWidget"]))
 
+    var reports: [DJConnectSurfacePushTaskOwner.Phase] = []
     for _ in 0..<2 {
         owner.registerOnline(using: client, observationGeneration: owner.observationGeneration,
-            lockedDisplay: false, authorityIsCurrent: { true })
+            lockedDisplay: false, reportPhase: { reports.append($0) }, authorityIsCurrent: { true })
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while owner.hasOwnedTask, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
@@ -1012,6 +1013,7 @@ extension SurfacePushHTTPTests {
         #expect(owner.phase == .registeredWithoutReadCustody)
     }
 
+    #expect(reports == [.registeredWithoutReadCustody, .registeredWithoutReadCustody])
     #expect(fixture.requests.compactMap { $0.url?.lastPathComponent } ==
         ["register-online", "authorize-online-read", "authorize-online-read"])
     for request in fixture.requests.dropFirst() {

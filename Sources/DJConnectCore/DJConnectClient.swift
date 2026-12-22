@@ -945,6 +945,7 @@ public final class DJConnectClient: Sendable {
             guard bytes.count <= 65536 else { throw DJConnectError.invalidResponse }
             return try JSONDecoder().decode(WidgetFirstKeyOperation.Record.self,from:bytes)
         }
+        reportPhase("first key journal")
         let originalRecord = try loadOriginal()
         let expiredRegisteredEvidence: @MainActor (WidgetFirstKeyOperation.Record) -> Bool = { record in
             guard record.phase == .registered, let receipt = record.receipt,

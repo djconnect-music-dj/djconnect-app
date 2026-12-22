@@ -62,7 +62,7 @@ import Foundation
             try validate(previous)
             let cooldown = previous.replacesUnsubmittedOperationID == nil ? 0 : replacementCooldownMilliseconds
             let (retryAfter, overflow) = previous.challenge.expiresAtMS.addingReportingOverflow(cooldown)
-            let expiredUnsubmitted = [.attestationStarted, .proofReady].contains(previous.phase)
+            let expiredUnsubmitted = [.generationStarted, .keyGenerated, .attestationStarted, .proofReady].contains(previous.phase)
                 && previous.receipt == nil && !overflow
                 && ports.canReplaceExpiredUnsubmittedAttempt(previous.challenge, retryAfter)
             let expiredSubmitted = [.registrationStarted, .registered].contains(previous.phase)
