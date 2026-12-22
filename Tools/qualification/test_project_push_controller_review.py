@@ -108,7 +108,7 @@ class ControllerBoundaryFixtures(unittest.TestCase):
         mac_package = replace(self.package, platform="macos", bundle_id="dev.djconnect.mac",
                               asset_name="DJConnect-macOS-4.1.22-40590-unsigned.zip",
                               package_sha256=digest, registry_asset_sha256=digest)
-        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf)):
+        with patch.object(mac, "_read_mac_role", return_value=(info, grants, profile, leaf, "")):
             self.assertEqual(self.perform(package=mac_package), ("91", "92"))
         rows = [json.loads(d) for d in json.loads(self.bridge.calls[0][2])["descriptors"]]
         self.assertEqual([row["profile"] for row in rows], ["macos_internal"])

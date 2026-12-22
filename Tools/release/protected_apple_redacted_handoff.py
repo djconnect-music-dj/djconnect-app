@@ -74,7 +74,7 @@ class ProtectedAppleRedactedHandoff:
                 widget = profile == "macos_widget_internal"
                 mobile = profile == "ios_internal"
                 activity = mobile and self.require_playback_role
-                expected = DESCRIPTOR_KEYS | ({"extension_bundle_id", "extension_executable_sha256"} if widget else set())
+                expected = DESCRIPTOR_KEYS | ({"extension_bundle_id", "extension_executable_sha256", "mac_cdhash_sha256"} if widget else set())
                 if activity:
                     expected |= {PLAYBACK_FIELD}
                 require(set(descriptor) == expected
@@ -99,6 +99,7 @@ class ProtectedAppleRedactedHandoff:
                 if widget:
                     require(descriptor["extension_bundle_id"] == "dev.djconnect.mac.track-insight-widget"
                             and valid(DIGEST, descriptor["extension_executable_sha256"])
+                            and valid(DIGEST, descriptor["mac_cdhash_sha256"])
                             and descriptor["extension_executable_sha256"] != descriptor["signed_executable_sha256"])
                 digests.append(hashlib.sha256(item.encode("ascii")).hexdigest())
             require(len(set(digests)) == len(digests))
