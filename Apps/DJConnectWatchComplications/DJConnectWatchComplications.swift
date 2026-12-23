@@ -30,17 +30,14 @@ private struct SessionProvider: TimelineProvider {
         let snapshot = store?.snapshot(at: now)
         Task { @MainActor in
             let online = await DJConnectWidgetOnlineRead.read()
-            let playback = await Self.resolvePlayback(online: online, retained: DJConnectWatchWidgetRetainedRead.read) {
+            let resolved = await Self.resolvePlayback(online: online, retained: DJConnectWatchWidgetRetainedRead.read) {
                 guard let snapshot, snapshot.hasBootIdentity,
                       store?.isCurrent(snapshot, at: Date()) == true else { return nil }
                 return snapshot.playback
             }
             let receivedAt = Date()
-            let refresh: Date? = switch online {
-            case .watch, .temporarilyUnavailable: online.refreshDate(at: receivedAt)
-            case .unavailable, .unconfirmed, .widget: nil
-            }
-            completion(timeline(at: receivedAt, confirmed: confirmedEntry(at: receivedAt), cache: playback, refresh: refresh))
+            completion(timeline(at: receivedAt, confirmed: confirmedEntry(at: receivedAt),
+                cache: resolved.cache, refresh: resolved.refresh.refreshDate(at: receivedAt)))
         }
     }
 
@@ -49,16 +46,17 @@ private struct SessionProvider: TimelineProvider {
     @MainActor private static func resolvePlayback(
         online: DJConnectWidgetOnlineRead.Result,
         retained: () async -> DJConnectWatchWidgetRetainedRead.Result,
-        local: () -> DJConnectWatchWidgetCache?) async -> DJConnectWatchWidgetCache? {
+        local: () -> DJConnectWatchWidgetCache?) async -> (cache: DJConnectWatchWidgetCache?, refresh: DJConnectWidgetOnlineRead.Result) {
         switch online {
-        case .watch(let playback): return playback.isCurrent(at: Date()) ? playback : nil
-        case .unconfirmed, .temporarilyUnavailable, .widget: return nil
+        case .watch(let playback) where playback.isCurrent(at: Date()): return (playback, online)
+        case .temporarilyUnavailable: return (nil, online)
+        case .watch, .unconfirmed, .widget: return (nil, .unconfirmed)
         case .unavailable: break
         }
         switch await retained() {
-        case .confirmed(let value): return value.isCurrent ? value.playback : nil
-        case .unconfirmed: return nil
-        case .unavailable: return local()
+        case .confirmed(let value) where value.isCurrent: return (value.playback, .watch(value.playback))
+        case .confirmed, .unconfirmed: return (nil, .unconfirmed)
+        case .unavailable: return (local(), .unavailable)
         }
     }
 
