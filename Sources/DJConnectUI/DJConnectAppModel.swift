@@ -15605,11 +15605,10 @@ public final class DJConnectAppModel: ObservableObject {
     /// original direct ActivityKit token.
     private func reconcileLiveActivityEnrollment() {
         reconcileCurrentOrdinaryActivityTerminalTarget()
-        // Once the next Activity explicitly selects direct APNs playback,
-        // never start a parallel warm rich writer for the same presentation.
-        if desiredOrdinaryActivityUpdateScope == .privateExistingActivityPlayback {
-            guard UIDevice.current.userInterfaceIdiom == .phone,
-                  ordinaryActivityEnrollment?.registration?.receipt.isCurrent(updateScope: .privateExistingActivityPlayback) == true
+        let usesDirectPlayback = desiredOrdinaryActivityUpdateScope == .privateExistingActivityPlayback
+        // An existing direct APNs writer only allows a background wake for artwork.
+        if usesDirectPlayback {
+            guard ordinaryActivityEnrollment?.registration?.receipt.isCurrent(updateScope: .privateExistingActivityPlayback) == true
             else { return }
         }
         guard startBackgroundTasks, !isDemoMode, !isPresentingLiveGuest, !privateSurfaceFallbackSuppressed,
@@ -15623,7 +15622,7 @@ public final class DJConnectAppModel: ObservableObject {
         else { return }
         let ordinaryConsentRevision: Int64?
         let reviewedActivityToken: DJConnectActivityPushToken?
-        if UIDevice.current.userInterfaceIdiom == .pad,
+        if !usesDirectPlayback, UIDevice.current.userInterfaceIdiom == .pad,
            owner.showsOperatorAction, owner.originalSurfacesData == [.liveActivity] {
             guard let token = DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: presentation),
                   token.activityID == target.activityID else { return }
@@ -15826,15 +15825,13 @@ public final class DJConnectAppModel: ObservableObject {
                    let permission = DJConnectDirectActivityPlaybackPermission(presentationID: token.presentationID,
                         generation: scope.presentationGeneration, receipt: registration) {
                     DJConnectDirectActivityPlaybackPermission.replace(permission, in: shared)
-                    if UIDevice.current.userInterfaceIdiom == .phone {
-                        enrollment.artworkObserver?.cancel()
-                        enrollment.artworkObserver = Task { [weak self, weak native] in
-                            await native?.observePlayback { [weak self] in
-                                _ = await self?.readCurrentActivityArtwork()
-                            }
+                    enrollment.artworkObserver?.cancel()
+                    enrollment.artworkObserver = Task { [weak self, weak native] in
+                        await native?.observePlayback { [weak self] in
+                            _ = await self?.readCurrentActivityArtwork()
                         }
-                        self.reconcileLiveActivityEnrollment()
                     }
+                    self.reconcileLiveActivityEnrollment()
                 }
             } catch {
                 if current() { self.logPushRegistrationFailure(stage, error) }

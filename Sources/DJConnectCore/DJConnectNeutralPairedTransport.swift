@@ -1013,18 +1013,24 @@ public extension DJConnectClient {
 
     #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
     @MainActor private static func neutralPhysicalHostEnvironment(_ clientType: DJConnectClientType) -> String? {
-        let signed: String?
         #if os(macOS)
         guard clientType == .macos, DJConnectMacCanaryConnection.hostPin() != nil else { return nil }
-        signed = "development" // Signed App entitlement, not an App Attest AAGUID claim.
+        // Signed App entitlement, not an App Attest AAGUID claim.
+        return DJConnectPushEnvironment(signedAppleEnvironment: "development")?.rawValue
         #else
+        guard UIApplication.shared.applicationState == .active,
+              UIApplication.shared.isProtectedDataAvailable else { return nil }
+        return pairedIOSHostEnvironment(clientType)
+        #endif
+    }
+    #endif
+
+    #if os(iOS) && !targetEnvironment(simulator)
+    @MainActor private static func pairedIOSHostEnvironment(_ clientType: DJConnectClientType) -> String? {
         guard clientType == .ios, Bundle.main.bundleIdentifier == "dev.djconnect.ios",
-              UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
               [UIUserInterfaceIdiom.phone, .pad].contains(UIDevice.current.userInterfaceIdiom),
               DCAppAttestService.shared.isSupported else { return nil }
-        signed = DJConnectPushEnvironment.internalSigningEnvironment
-        #endif
-        return DJConnectPushEnvironment(signedAppleEnvironment: signed)?.rawValue
+        return DJConnectPushEnvironment(signedAppleEnvironment: DJConnectPushEnvironment.internalSigningEnvironment)?.rawValue
     }
     #endif
 }
@@ -1649,11 +1655,12 @@ extension DJConnectClient {
     @MainActor public func currentActivityCover(_ frame: DJConnectDirectActivityPlayback, activity: String,
         operation: String, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectActivityPlaybackCover {
         #if os(iOS) && !targetEnvironment(simulator)
+        // The authorized cover read can run on a registered background wake.
         guard isCurrent(), !DJConnectLocalization.isQualificationProcess, DJConnectHybridTransport.trustedOrigin(baseURL),
-              UIDevice.current.userInterfaceIdiom == .phone, let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
+              let environment = Self.pairedIOSHostEnvironment(identity.clientType),
               let token = try tokenStore.loadToken(), !token.isEmpty else { throw CancellationError() }
         let current: @MainActor @Sendable () -> Bool = {
-            isCurrent() && Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment &&
+            isCurrent() && Self.pairedIOSHostEnvironment(self.identity.clientType) == environment &&
                 (try? self.tokenStore.loadToken()) == token
         }
         let transport = Self.ordinaryActivitySession()
