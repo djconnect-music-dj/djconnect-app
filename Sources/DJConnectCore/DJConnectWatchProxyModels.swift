@@ -276,6 +276,10 @@ public struct DJConnectWatchWidgetProjection: Codable, Equatable, Sendable {
     public func isCurrent(at now: Date) -> Bool {
         isValid && state == "active" && DJConnectPassiveSession.current(from: as_of, until: expires_at, at: now)
     }
+    public var deadlines: [Date] {
+        [expires_at, now_playing?.expires_at, artwork.first?.expires_at]
+            .compactMap { $0.flatMap(DJConnectHistoryEntry.date) }.sorted()
+    }
     public func currentTrack(at now: Date) -> Track? {
         guard isCurrent(at: now), let t = now_playing, DJConnectPassiveSession.current(from: t.observed_at, until: t.expires_at, at: now) else { return nil }
         return t

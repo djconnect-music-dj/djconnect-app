@@ -11277,7 +11277,7 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
     #expect(source.contains("completion(placeholder(in: context))"))
     let previewGate = try #require(source.range(of: "guard !context.isPreview else {"))
     let localProductionRead = try #require(source.range(of: "confirmed: confirmedEntry(at: now)"))
-    let onlineProductionRead = try #require(source.range(of: "Self.resolvePlayback(online: DJConnectWidgetOnlineRead.read,"))
+    let onlineProductionRead = try #require(source.range(of: "await DJConnectWidgetOnlineRead.read()"))
     let noReload = try #require(source.range(of: "policy: .never"))
     try #require(previewGate.lowerBound < noReload.lowerBound && noReload.lowerBound < localProductionRead.lowerBound)
     let previewExit = source[previewGate.lowerBound..<localProductionRead.lowerBound]
