@@ -1935,9 +1935,9 @@ private struct DJConnectWatchAboutView: View {
         switch status.state {
         case .registered:
             if let environment = status.environment {
-                return "\(watchLocalizedKey(model.language, "ui.registered")) (\(pushEnvironmentTitle(environment)))"
+                return "\(watchLocalizedKey(model.language, "ui.push.app_alerts_registered")) (\(pushEnvironmentTitle(environment)))"
             }
-            return watchLocalizedKey(model.language, "ui.registered")
+            return watchLocalizedKey(model.language, "ui.push.app_alerts_registered")
         case .unavailable:
             return watchLocalizedKey(model.language, "ui.not.supported")
         case .actionNeeded:

@@ -74,6 +74,55 @@ struct WidgetReadCompletionTests {
                                                   environment: .sandbox, authorization: grant).valid)
     }
 
+    @Test func simultaneousWidgetTimelinesShareOneReadAndLaterCallsRequireFreshAdmission() async {
+        let flight = DJConnectWidgetOnlineRead.TimelineReadFlight()
+        let scope = Data([1])
+        var reads = 0
+        let first = flight.start(scope: scope) {
+            reads += 1
+            return .temporarilyUnavailable
+        }
+        let sameScope = flight.start(scope: scope) {
+            reads += 100
+            return .unconfirmed
+        }
+        _ = await first.value
+        _ = await sameScope.value
+        #expect(reads == 1)
+
+        let later = flight.start(scope: scope) {
+            reads += 1
+            return .unconfirmed
+        }
+        _ = await later.value
+        #expect(reads == 2)
+    }
+
+    @Test func newWidgetAuthorityCancelsOnlyTheEarlierSharedRead() async {
+        let flight = DJConnectWidgetOnlineRead.TimelineReadFlight()
+        let old = flight.start(scope: Data([1])) {
+            Task.isCancelled ? .unconfirmed : .temporarilyUnavailable
+        }
+        let new = flight.start(scope: Data([2])) {
+            Task.isCancelled ? .unconfirmed : .temporarilyUnavailable
+        }
+        let oldResult = await old.value
+        let newResult = await new.value
+        guard case .unconfirmed = oldResult, case .temporarilyUnavailable = newResult else {
+            Issue.record("A changed widget scope did not cancel its previous in-flight read")
+            return
+        }
+    }
+
+    @Test func visiblePushRegistrationRetriesOnlyTemporaryFailures() {
+        #expect(DJConnectError.server(statusCode: 503, message: nil).isRetryableVisiblePushRegistrationFailure)
+        #expect(DJConnectError.server(statusCode: 400, message: "push_registration_scope_changed").isRetryableVisiblePushRegistrationFailure)
+        #expect(DJConnectError.network(message: "", code: .timedOut).isRetryableVisiblePushRegistrationFailure)
+        #expect(!DJConnectError.server(statusCode: 403, message: "invalid_bootstrap_proof").isRetryableVisiblePushRegistrationFailure)
+        #expect(!DJConnectError.authStale(statusCode: 401, message: nil).isRetryableVisiblePushRegistrationFailure)
+        #expect(!DJConnectError.invalidResponse.isRetryableVisiblePushRegistrationFailure)
+    }
+
     @Test func hostOrTestProcessCannotDispatchExtensionOnlyRead() async {
         let outcome = await DJConnectWidgetOnlineRead.read()
         guard case .unavailable = outcome else {

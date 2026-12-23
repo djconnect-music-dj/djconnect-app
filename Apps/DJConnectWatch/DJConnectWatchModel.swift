@@ -3349,7 +3349,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                         Self.verifiedWatchWidgetPushEnvironment() != nil ? nil : .signing,
                         foregroundSession.current()?.session != nil ? nil : .session,
                         !nativePushOrigin.isEmpty && nativePushOriginPairing == pairing ? nil : .route]
-            confirmed = watchWidgetGrant != nil && watchWidgetOnlinePushOwner.phase == .registered
+            confirmed = watchWidgetGrant != nil && watchWidgetOnlinePushOwner.hasCurrentOnlineReadCustody
         case .widgetKit, .liveActivity:
             enabled = false; blockers = []; confirmed = false
         }
@@ -4840,14 +4840,18 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     @Published private(set) var askDJPushOpen: DJConnectWatchAskDJNotice?
     @Published private(set) var privateAskDJPushOpen: DJConnectPrivateAskDJNotice?
 
+    var canPresentForegroundWatchAskDJ: Bool {
+        watchAskDJNotificationsEnabled && paired && !isDemoMode
+    }
+
     func openAskDJFromPush(_ notice: DJConnectWatchAskDJNotice) {
-        guard watchAskDJNotificationsEnabled, paired, !isDemoMode else { return }
+        guard canPresentForegroundWatchAskDJ else { return }
         askDJPushOpen = notice
         privateAskDJPushOpen = nil
     }
 
     func openPrivateAskDJFromPush(_ notice: DJConnectPrivateAskDJNotice) {
-        guard watchAskDJNotificationsEnabled, paired, !isDemoMode, notice.isPending() else { return }
+        guard canPresentForegroundWatchAskDJ, notice.isPending() else { return }
         privateAskDJPushOpen = notice
         askDJPushOpen = nil
     }
@@ -6152,21 +6156,32 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             do {
                 let authPresent = (try? tokenStore.loadToken())?.isEmpty == false
                 logPush("register payload endpoint=/api/djconnect/v1/push/register ha_host=\(Self.hostForLog(from: haBaseURL)) device_id_present=\(!identity.deviceID.isEmpty) client_type=\(identity.clientType.rawValue) env=\(environment.rawValue) app_bundle_id=\(appBundleID) app_version=\(identity.appVersion ?? "<missing>") locale=\(locale) categories=\(categories) push_token_present=\(!token.isEmpty) bootstrap_proof_present=\(bootstrapProof?.isEmpty == false) auth_present=\(authPresent)")
-                let response: DJConnectCommandResponse = try await sendCompanionHARequest(
-                    .pushRegister,
-                    payload: DJConnectPushRegistrationRequest(
-                        identity: identity,
-                        pushToken: token,
-                        pushEnvironment: environment,
-                        appBundleID: appBundleID,
-                        appVersion: identity.appVersion,
-                        locale: locale,
-                        notificationCategories: categories,
-                        bootstrapProof: bootstrapProof,
-                        privateReplyReadback: categories.contains("ask_dj") ? true : nil,
-                        replacesRevokedRegistrationID: choice.replacingRevokedID
-                    )
+                let request = DJConnectPushRegistrationRequest(
+                    identity: identity,
+                    pushToken: token,
+                    pushEnvironment: environment,
+                    appBundleID: appBundleID,
+                    appVersion: identity.appVersion,
+                    locale: locale,
+                    notificationCategories: categories,
+                    bootstrapProof: bootstrapProof,
+                    privateReplyReadback: categories.contains("ask_dj") ? true : nil,
+                    replacesRevokedRegistrationID: choice.replacingRevokedID
                 )
+                let response: DJConnectCommandResponse
+                do {
+                    let result: DJConnectCommandResponse = try await sendCompanionHARequest(.pushRegister, payload: request)
+                    if !result.success, result.error == "push_registration_scope_changed" {
+                        throw DJConnectError.server(statusCode: 400, message: result.error)
+                    }
+                    response = result
+                } catch let error as DJConnectError where error.isRetryableVisiblePushRegistrationFailure {
+                    // Reuse the exact current app-token registration request once.
+                    guard current(), isAppForeground else { throw error }
+                    try await Task.sleep(for: .milliseconds(500))
+                    guard current(), isAppForeground else { return }
+                    response = try await sendCompanionHARequest(.pushRegister, payload: request)
+                }
                 guard current() else { return }
                 applyStoredWatchPushRegistration(response, scope: scope, tokenHash: tokenHash,
                     environment: environment, registrationSignature: registrationSignature)

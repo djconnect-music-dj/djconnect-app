@@ -99,6 +99,10 @@ import WidgetKit
         return true
     }
     public var hasOwnedTask: Bool { task != nil || readTask != nil || retainedReadTask != nil || watchReadTask != nil || statusTask != nil }
+    public var hasCurrentOnlineReadCustody: Bool {
+        guard phase == .registered, let expiry = onlineExpiryMS else { return false }
+        return Int64(Date().timeIntervalSince1970 * 1000) < expiry
+    }
     public var observationGeneration: UUID { epoch }
     private let role: Role
     private let provider: ((Scope, Candidate) -> Admission?)?

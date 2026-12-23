@@ -77,24 +77,64 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
         else { throw DJConnectError.invalidResponse }
     }
 
+    /// Multiple configured widget families can ask for today's timeline together.
+    /// Share only their in-flight request, with no reuse after completion.
+    @MainActor final class TimelineReadFlight {
+        private var pending: (scope: Data, id: UUID, task: Task<Result, Never>)?
+
+        func start(scope: Data, operation: @escaping @MainActor @Sendable () async -> Result) -> Task<Result, Never> {
+            if let pending, pending.scope == scope { return pending.task }
+            cancel()
+            let id = UUID()
+            let task = Task { @MainActor in
+                defer { if pending?.id == id { pending = nil } }
+                return await operation()
+            }
+            pending = (scope, id, task)
+            return task
+        }
+
+        func cancel() {
+            pending?.task.cancel()
+            pending = nil
+        }
+    }
+
+    private static let timelineReadFlight = TimelineReadFlight()
+
     public static func read() async -> Result {
         guard Self.extensionBundle == Bundle.main.bundleIdentifier,
               let environment = Self.signedEnvironment else { return .unavailable }
         do {
-            guard let bytes = try load() else { return .unavailable }
+            guard let bytes = try load() else {
+                timelineReadFlight.cancel()
+                return .unavailable
+            }
             guard bytes.count <= 4096, let record = try? JSONDecoder().decode(Record.self, from: bytes),
-                  record.valid, record.environment == environment else { return .unconfirmed }
+                  record.valid, record.environment == environment else {
+                timelineReadFlight.cancel()
+                return .unconfirmed
+            }
             let current: @MainActor @Sendable () -> Bool = {
                 !Task.isCancelled && (try? load()) == bytes
             }
-            do {
-                let result = try await DJConnectSurfaceBackgroundHTTP(baseURL: record.origin)
-                    .readOnlineWidget(record, isCurrent: current)
-                return current() ? result : .unconfirmed
-            } catch where current() && DJConnectSurfaceBackgroundHTTP.transientWidgetReadFailure(error) {
-                return .temporarilyUnavailable
+            let request = timelineReadFlight.start(scope: bytes) {
+                do {
+                    let result = try await DJConnectSurfaceBackgroundHTTP(baseURL: record.origin)
+                        .readOnlineWidget(record, isCurrent: current)
+                    return current() ? result : .unconfirmed
+                } catch where current() && DJConnectSurfaceBackgroundHTTP.transientWidgetReadFailure(error) {
+                    return .temporarilyUnavailable
+                } catch {
+                    return .unconfirmed
+                }
             }
-        } catch { return .unconfirmed }
+            let result = await request.value
+            return current() ? result : .unconfirmed
+        } catch {
+            timelineReadFlight.cancel()
+            return .unconfirmed
+        }
     }
 
     @discardableResult public static func withdraw() -> Bool {

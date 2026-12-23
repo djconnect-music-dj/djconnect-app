@@ -95,6 +95,7 @@ struct DJConnectSessionWidgetEntry: TimelineEntry {
     var rich: DJConnectPassiveSurfaceCache? = nil
     var demoMode = false
     var demo: DJConnectDemoWidgetSnapshot? = nil
+    var isRefreshing = false
     var theme: DJConnectSessionMoodTheme { isActive ? (snapshot?.renderingTheme(at: date) ?? .brand) : (palette?.renderingTheme(at: date) ?? .brand) }
 }
 
@@ -113,7 +114,8 @@ struct DJConnectSessionWidgetProvider: TimelineProvider {
             switch online {
             case .unavailable: entry = current()
             case .widget(let cache): entry = .init(date: Date(), snapshot: nil, rich: cache)
-            case .unconfirmed, .temporarilyUnavailable, .watch: entry = .init(date: Date(), snapshot: nil)
+            case .temporarilyUnavailable: entry = .init(date: Date(), snapshot: nil, isRefreshing: true)
+            case .unconfirmed, .watch: entry = .init(date: Date(), snapshot: nil)
             }
             completion(timeline(entry, refresh: online.refreshDate(at: entry.date)))
         }
@@ -123,7 +125,8 @@ struct DJConnectSessionWidgetProvider: TimelineProvider {
         let deadlines: [Date] = entry.snapshot?.playbackObservation != nil ? [] :
             Set([entry.snapshot?.expiresAt, entry.palette?.expiresAt, entry.demo?.expiresAt].compactMap { $0 } + (entry.rich?.projection.deadlines ?? [])).sorted()
         for expiry in deadlines where expiry > entry.date {
-            entries.append(.init(date: expiry, snapshot: entry.snapshot, palette: entry.palette, rich: entry.rich, demoMode: entry.demoMode, demo: entry.demo))
+            entries.append(.init(date: expiry, snapshot: entry.snapshot, palette: entry.palette, rich: entry.rich,
+                                 demoMode: entry.demoMode, demo: entry.demo, isRefreshing: entry.isRefreshing))
         }
         return Timeline(entries: entries, policy: .after(refresh ?? deadlines.first ?? Date().addingTimeInterval(15 * 60)))
     }
@@ -181,11 +184,12 @@ struct DJConnectSessionSurfaceView: View {
 private struct SessionWidgetBrandFallback: View {
     let theme: DJConnectSessionMoodTheme
     let compact: Bool
+    var isRefreshing = false
 
     private var brandText: some View {
         VStack(alignment: compact ? .center : .leading, spacing: 3) {
             Text("DJConnect").font(.headline)
-            Text(text("brand.tagline"))
+            Text(text(isRefreshing ? "ui.refresh.loading" : "brand.tagline"))
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.8))
                 .lineLimit(2)
@@ -261,7 +265,7 @@ private struct DJConnectSessionWidgetView: View {
                     compact: family == .systemSmall, large: family == .systemLarge,
                     showsWidgetBrandFallback: true, theme: theme, date: now)
             } else {
-                SessionWidgetBrandFallback(theme: theme, compact: family == .systemSmall)
+                SessionWidgetBrandFallback(theme: theme, compact: family == .systemSmall, isRefreshing: entry.isRefreshing)
             }
         }
         .containerBackground(for: .widget) {

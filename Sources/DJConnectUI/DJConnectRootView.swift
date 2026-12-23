@@ -18772,9 +18772,9 @@ private struct AboutView: View {
         switch status.state {
         case .registered:
             if let environment = status.environment {
-                return "\(localizedKey(model.language, "ui.registered")) (\(pushEnvironmentTitle(environment)))"
+                return "\(localizedKey(model.language, "ui.push.app_alerts_registered")) (\(pushEnvironmentTitle(environment)))"
             }
-            return localizedKey(model.language, "ui.registered")
+            return localizedKey(model.language, "ui.push.app_alerts_registered")
         case .unavailable:
             return localizedKey(model.language, "ui.not.supported")
         case .actionNeeded:
@@ -19577,7 +19577,8 @@ private struct PushRegistrationDetailsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(text("ui.push.notifications")).font(.headline)
-            Text(text(model.pushNotificationStatus.titleKey)).font(.subheadline.bold())
+            Text(text(model.pushNotificationStatus.state == .registered
+                      ? "ui.push.app_alerts_registered" : model.pushNotificationStatus.titleKey)).font(.subheadline.bold())
             if !model.isDemoMode {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(DJConnectPushChannel.allCases) { channel in

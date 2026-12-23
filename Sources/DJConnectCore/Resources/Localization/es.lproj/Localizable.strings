@@ -430,6 +430,7 @@
 "ui.connection.speed" = "Connection Speed";
 "ui.home.assistant.address" = "Home Assistant address";
 "ui.push.notifications" = "Notificaciones push";
+"ui.push.app_alerts_registered" = "Notificaciones de la app registradas";
 "ui.music" = "Music";
 "ui.available" = "Available";
 "ui.registered" = "Registrado";

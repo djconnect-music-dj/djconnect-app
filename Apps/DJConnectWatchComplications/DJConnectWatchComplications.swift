@@ -8,6 +8,7 @@ private struct SessionEntry: TimelineEntry {
     let destination: DJConnectWatchStackEntry.Destination?
     var playback: DJConnectWatchWidgetCache? = nil
     var isGalleryPreview = false
+    var isRefreshing = false
 }
 private struct SessionProvider: TimelineProvider {
     func placeholder(in context: Context) -> SessionEntry {
@@ -37,7 +38,7 @@ private struct SessionProvider: TimelineProvider {
             }
             let receivedAt = Date()
             completion(timeline(at: receivedAt, confirmed: confirmedEntry(at: receivedAt),
-                cache: resolved.cache, refresh: resolved.refresh.refreshDate(at: receivedAt)))
+                cache: resolved.cache, refresh: resolved.refresh))
         }
     }
 
@@ -55,22 +56,24 @@ private struct SessionProvider: TimelineProvider {
         }
         switch await retained() {
         case .confirmed(let value) where value.isCurrent: return (value.playback, .watch(value.playback))
+        case .temporarilyUnavailable: return (nil, .temporarilyUnavailable)
         case .confirmed, .unconfirmed: return (nil, .unconfirmed)
         case .unavailable: return (local(), .unavailable)
         }
     }
 
     private func timeline(at now: Date, confirmed: DJConnectWatchStackEntry?,
-                          cache: DJConnectWatchWidgetCache?, refresh: Date? = nil) -> Timeline<SessionEntry> {
-        var entries = [SessionEntry(date: now, destination: confirmed?.destination, playback: cache)]
+                          cache: DJConnectWatchWidgetCache?, refresh: DJConnectWidgetOnlineRead.Result = .unavailable) -> Timeline<SessionEntry> {
+        let isRefreshing = if case .temporarilyUnavailable = refresh { true } else { false }
+        var entries = [SessionEntry(date: now, destination: confirmed?.destination, playback: cache, isRefreshing: isRefreshing)]
         let deadlines = ([confirmed?.expiresAt].compactMap { $0 } + (cache?.projection.deadlines ?? []))
             .filter { $0 > now }
         for deadline in Set(deadlines).sorted() {
             entries.append(.init(date: deadline,
                 destination: confirmed.map { deadline < $0.expiresAt ? $0.destination : nil } ?? nil,
-                playback: cache.flatMap { $0.isCurrent(at: deadline) ? $0 : nil }))
+                playback: cache.flatMap { $0.isCurrent(at: deadline) ? $0 : nil }, isRefreshing: isRefreshing))
         }
-        let nextRead = (deadlines + [refresh].compactMap { $0 }).min() ?? now.addingTimeInterval(15 * 60)
+        let nextRead = (deadlines + [refresh.refreshDate(at: now)].compactMap { $0 }).min() ?? now.addingTimeInterval(15 * 60)
         return Timeline(entries: entries, policy: .after(nextRead))
     }
     private func confirmedEntry(at now: Date) -> DJConnectWatchStackEntry? {
@@ -85,6 +88,7 @@ private struct SessionComplicationView: View {
         entry.destination == .askDJ ? DJConnectLocalization.localized(key: "watch.v2.widget.ask_dj") : "DJConnect"
     }
     private var subtitle: String {
+        if entry.isRefreshing { return DJConnectLocalization.localized(key: "ui.refresh.loading") }
         let key = switch entry.destination {
         case .session: "watch.v2.widget.open_session"
         case .askDJ: "ui.askdj.help.catalogue.title"
