@@ -1361,7 +1361,7 @@ struct MomentCard: View {
             if usesThumbnailColumns {
                 // Stable thumbnail column while its separately authorized pixels
                 // arrive. Original photo heroes never enter this role selection.
-                thumbnail.frame(width: 100, alignment: .topLeading)
+                thumbnail.frame(width: SessionArtworkView.framedThumbnailWidth, alignment: .topLeading)
             }
         } detail: {
         VStack(alignment: .leading, spacing: 14) {

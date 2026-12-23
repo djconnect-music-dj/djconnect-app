@@ -263,8 +263,10 @@ private struct ContributionLayoutProbe: NSViewRepresentable {
     for type in ["music_announcement", "album", "artist", "music_origin"] {
         let frames = ContributionLayoutFrames()
         let content = SessionContributionColumns(horizontal: true) {
-            Color.indigo.frame(width: 72, height: 72)
+            Color.indigo.frame(width: SessionArtworkView.maximumImageSide, height: SessionArtworkView.maximumImageSide)
+                .djAlbumArtworkGlassCard(tint: nil)
                 .background(ContributionLayoutProbe(frames: frames, artwork: true))
+                .frame(width: SessionArtworkView.framedThumbnailWidth, alignment: .topLeading)
         } detail: {
             Text(type + ": " + String(repeating: "Long contribution wraps naturally. ", count: 8))
                 .font(.title3).fixedSize(horizontal: false, vertical: true)
