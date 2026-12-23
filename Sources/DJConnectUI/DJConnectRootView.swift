@@ -9152,7 +9152,7 @@ private struct TrackInsightEmptyState: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary))
+            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
             .disabled(model.isLoadingTrackInsight || !model.isPlaying)
             .accessibilityIdentifier("track-insight-analyze")
             if !model.isPlaying {
