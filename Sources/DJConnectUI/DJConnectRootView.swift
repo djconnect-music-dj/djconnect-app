@@ -1593,6 +1593,7 @@ public struct DJConnectRootView: View {
         let now = Date()
         let expiry = entry.flatMap { DJConnectHistoryEntry.date($0.retainedUntil) }
         let refreshDates = [now] + [expiry].compactMap { $0 }.filter { $0 > now }
+        let cardInset: CGFloat = 4
         return NavigationStack {
             ZStack {
                 DJConnectCanvasBackground()
@@ -1601,15 +1602,17 @@ public struct DJConnectRootView: View {
                         AboutBanner()
                         TimelineView(.explicit(refreshDates)) { context in
                             if let entry, entry.isRetained(at: context.date) {
-                                SessionEntryView(entry: entry, language: model.language, artworkModel: model)
+                                SessionEntryView(entry: entry, language: model.language, artworkModel: model,
+                                                 horizontalInset: cardInset)
                                     .accessibilityIdentifier("notification-moment-card")
                             } else {
                                 Text(localizedKey(model.language, "ui.session.history.contribution_unavailable"))
                             }
                         }
                         Button(localizedKey(model.language, "ui.close")) { closeSessionHistory() }
-                            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary))
+                            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
                             .accessibilityIdentifier("notification-moment-close")
+                            .padding(.horizontal, cardInset)
                     }
                     .padding(djConnectScreenHorizontalPadding)
                 }
