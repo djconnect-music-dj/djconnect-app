@@ -405,6 +405,9 @@ import DJConnectUI
     #expect(!absent.canonical && !absent.passive)
     let migrated = DJConnectWatchWidgetPlacement(rectangularKinds: [alias])
     #expect(!migrated.canonical && migrated.passive)
+    #expect(DJConnectWatchWidgetPlacement.sessionTimelineKinds.first == canonical)
+    #expect(DJConnectWatchWidgetPlacement.sessionTimelineKinds.contains(alias))
+    #expect(!DJConnectWatchWidgetPlacement.sessionTimelineKinds.contains("OtherWidget"))
     for kinds in [[canonical], [canonical, alias], [alias, canonical, alias]] {
         let mixed = DJConnectWatchWidgetPlacement(rectangularKinds: kinds)
         #expect(mixed.canonical && mixed.passive)

@@ -287,7 +287,9 @@ import WidgetKit
                 phase = .registered
                 #if canImport(WidgetKit)
                 if !DJConnectLocalization.isQualificationProcess, let widgetKind = candidate.target["widget_kind"] {
-                    WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
+                    let kinds = receipt.platform == "watchos"
+                        ? DJConnectWatchWidgetPlacement.sessionTimelineKinds : [widgetKind]
+                    for kind in kinds { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
                 }
                 #endif
             } catch {
