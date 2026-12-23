@@ -113,15 +113,19 @@ final class DJConnectWatchApplicationDelegate: NSObject, WKApplicationDelegate, 
             return settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
                 ? [.banner, .list, .sound] : []
         }
+        let settings = await center.notificationSettings()
+        let alertsAuthorized = settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
+        if let notice = DJConnectPrivateAskDJNotice(notification: payload) {
+            let optedIn = await MainActor.run { model?.canPresentForegroundWatchAskDJ == true }
+            return alertsAuthorized && optedIn && notice.isPending() ? [.banner, .list] : []
+        }
         if let notice = DJConnectWatchAskDJNotice(payload) {
-            let currentModel = await MainActor.run { model }
-            await currentModel?.syncAskDJHistoryFromPush(notice)
-            return []
+            let optedIn = await MainActor.run { model?.canPresentForegroundWatchAskDJ == true }
+            Task { @MainActor [weak self] in await self?.model?.syncAskDJHistoryFromPush(notice) }
+            return alertsAuthorized && optedIn ? [.banner, .list] : []
         }
         guard let intent = try? DJConnectWatchMomentOpenIntent(notification: payload)
         else { return [] }
-        let settings = await center.notificationSettings()
-        let alertsAuthorized = settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
         return await MainActor.run {
             guard let model, model.shouldRefreshForForegroundWatchMoment(intent) else { return [] }
             Task { await model.refreshForegroundSession(force: true) }

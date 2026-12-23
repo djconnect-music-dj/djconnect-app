@@ -99,6 +99,10 @@ import WidgetKit
         return true
     }
     public var hasOwnedTask: Bool { task != nil || readTask != nil || retainedReadTask != nil || watchReadTask != nil || statusTask != nil }
+    public var hasCurrentOnlineReadCustody: Bool {
+        guard phase == .registered, let expiry = onlineExpiryMS else { return false }
+        return Int64(Date().timeIntervalSince1970 * 1000) < expiry
+    }
     public var observationGeneration: UUID { epoch }
     private let role: Role
     private let provider: ((Scope, Candidate) -> Admission?)?
@@ -287,7 +291,9 @@ import WidgetKit
                 phase = .registered
                 #if canImport(WidgetKit)
                 if !DJConnectLocalization.isQualificationProcess, let widgetKind = candidate.target["widget_kind"] {
-                    WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
+                    let kinds = receipt.platform == "watchos"
+                        ? DJConnectWatchWidgetPlacement.sessionTimelineKinds : [widgetKind]
+                    for kind in kinds { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
                 }
                 #endif
             } catch {

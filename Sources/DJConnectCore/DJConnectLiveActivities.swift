@@ -643,6 +643,9 @@ public struct DJConnectWatchWidgetPlacement: Equatable, Sendable {
         "DJConnectPlaylistsComplication", "DJConnectTrackInsightComplication",
         "DJConnectAskDJComplication",
     ]
+    /// All rectangular session timelines supplied by the same Watch extension.
+    public static let sessionTimelineKinds = [DJConnectWatchWidgetPushToken.widgetKind] + migrationKinds.sorted()
+
     public let canonical: Bool
     public let passive: Bool
 

@@ -30,6 +30,27 @@ public enum DJConnectError: Error, Equatable, Sendable {
     case trackInsightUnavailable(code: String?, message: String?)
     case payloadTooLarge(limitBytes: Int, actualBytes: Int?)
     case profile(code: ProfileCode, statusCode: Int, message: String?)
+
+    public var isRetryableVisiblePushRegistrationFailure: Bool {
+        switch self {
+        case let .server(statusCode, message):
+            if statusCode == 400, let message {
+                if message == "push_registration_scope_changed" { return true }
+                let response = try? JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any]
+                return response?["error"] as? String == "push_registration_scope_changed"
+            }
+            return [502, 503, 504].contains(statusCode)
+        case let .network(_, code):
+            switch code {
+            case .networkConnectionLost, .timedOut, .notConnectedToInternet, .cannotConnectToHost, .dnsLookupFailed:
+                return true
+            default:
+                return false
+            }
+        default:
+            return false
+        }
+    }
 }
 
 public enum DJConnectIncomingPayloadLimiter {

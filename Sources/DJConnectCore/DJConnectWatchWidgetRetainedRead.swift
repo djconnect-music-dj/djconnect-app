@@ -6,6 +6,7 @@ import Security
     public enum Result {
         case unavailable
         case unconfirmed
+        case temporarilyUnavailable
         case confirmed(Snapshot)
     }
 
@@ -68,6 +69,8 @@ import Security
                 try DJConnectSurfaceBackgroundHTTP(baseURL: $0)
             }) else { return .unconfirmed }
             return .confirmed(snapshot)
+        } catch where DJConnectSurfaceBackgroundHTTP.transientWidgetReadFailure(error) {
+            return .temporarilyUnavailable
         } catch { return .unconfirmed }
         #else
         return .unavailable

@@ -4479,9 +4479,9 @@ public extension DJConnectClient {
             data = try await surfacePushTransport.send(request, isCurrent: current)
         } catch {
             // Core journals register-online by operation ID and request fingerprint.
-            // Recover a lost reply once with the exact request, including the original
-            // bearer and clocks. Other writes and definitive refusals never replay.
-            guard path == "widget/register-online", current(),
+            // Authorize-online-read returns the credential of the exact existing row.
+            // Recover either lost reply with the same request and original bearer.
+            guard ["widget/register-online", "widget/authorize-online-read"].contains(path), current(),
                   DJConnectSurfaceBackgroundHTTP.transientWidgetReadFailure(error) else { throw error }
             try await Task.sleep(for: .milliseconds(300))
             guard current() else { throw CancellationError() }

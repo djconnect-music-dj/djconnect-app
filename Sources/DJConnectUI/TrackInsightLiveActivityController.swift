@@ -80,12 +80,6 @@ enum DJConnectSessionSurfaceActivityController {
             return publication.retainsNewerPlayback(frame,
                 permission: .load(from: shared, at: now), after: observation, staleDate: content.staleDate, at: now)
         }
-        func hasNewerNeutralStatus(than priorObservation: Date, at now: Date) -> Bool {
-            guard isCurrent, activity.activityState == .active else { return false }
-            let content = activity.content
-            guard let staleDate = content.staleDate, now < staleDate else { return false }
-            return content.state.hasNewerNeutralActivityStatus(than: priorObservation, at: now, systemStale: false)
-        }
         func update(_ content: ActivityContent<DJConnectSessionSurfaceSnapshot>,
                     publication: SessionSurfaceNativeCustody.Ticket) async {
             guard isCurrent, publication.canPublish() else { return }

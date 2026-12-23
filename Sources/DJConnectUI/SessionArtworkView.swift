@@ -43,6 +43,9 @@ extension DJConnectAppModel {
 /// One ephemeral native artwork renderer. No URLCache, persisted pixels or
 /// borrowing from Now Playing. Only the image subtree changes with media state.
 struct SessionArtworkView: View {
+    static let maximumImageSide: CGFloat = 100
+    static let framedThumbnailWidth = maximumImageSide + 2 * DJConnectCardAppearance.artworkInset
+
     let media: DJConnectSessionMedia
     let target: DJConnectSessionMedia.Target
     let audience: DJConnectSessionMedia.Audience
@@ -83,8 +86,8 @@ struct SessionArtworkView: View {
                     // Preserve the source aspect ratio and round inside the glass inset.
                     Image(decorative: pixels.image, scale: 1)
                         .resizable().scaledToFit()
-                        .frame(width: 100 * CGFloat(pixels.image.width) / CGFloat(max(pixels.image.width, pixels.image.height)),
-                               height: 100 * CGFloat(pixels.image.height) / CGFloat(max(pixels.image.width, pixels.image.height)))
+                        .frame(width: Self.maximumImageSide * CGFloat(pixels.image.width) / CGFloat(max(pixels.image.width, pixels.image.height)),
+                               height: Self.maximumImageSide * CGFloat(pixels.image.height) / CGFloat(max(pixels.image.width, pixels.image.height)))
                         .accessibilityLabel(grant.altText?[language] ?? grant.altText?["en"] ?? "")
                         .accessibilityIdentifier("session-authorized-artwork")
                         .djAlbumArtworkGlassCard(tint: artworkTint)

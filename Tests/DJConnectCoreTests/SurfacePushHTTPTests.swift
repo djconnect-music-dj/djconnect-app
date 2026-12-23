@@ -665,9 +665,13 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
         if scenario == "widgetRegisterDenied" { return (403, Data()) }
         if scenario == "widgetRegisterOwnerLost" { lock.withLock { live = false }; throw URLError(.networkConnectionLost) }
         if scenario == "widgetRegisterUnavailable" { return (503, Data()) }
-        if ["widgetReadRecovery", "widgetRegistrationRecovery", "widgetReadDenied"].contains(scenario) {
+        if ["widgetReadRecovery", "widgetRegistrationRecovery", "widgetReadDenied", "widgetReadOwnerLost"].contains(scenario) {
             if scenario == "widgetRegistrationRecovery", count == 1 { throw URLError(.networkConnectionLost) }
             if request.url?.lastPathComponent != "register-online" {
+                if scenario == "widgetReadOwnerLost" {
+                    lock.withLock { live = false }
+                    throw URLError(.networkConnectionLost)
+                }
                 return (scenario == "widgetReadDenied" ? 403 : 503, Data())
             }
             let bytes = try #require(request.httpBody)
@@ -1050,17 +1054,24 @@ extension SurfacePushHTTPTests {
 
     #expect(reports == [.registeredWithoutReadCustody, .registeredWithoutReadCustody])
     let writes = scenario == "widgetRegistrationRecovery" ? 2 : 1
+    let reads = Array(fixture.requests.dropFirst(writes))
     #expect(fixture.requests.compactMap { $0.url?.lastPathComponent } ==
-        Array(repeating: "register-online", count: writes) + ["authorize-online-read", "authorize-online-read"])
+        Array(repeating: "register-online", count: writes) + Array(repeating: "authorize-online-read", count: 4))
     #expect(Set(fixture.requests.prefix(writes).compactMap(\.httpBody)).count == 1)
-    for request in fixture.requests.dropFirst(writes) {
+    for request in reads {
         let bytes = try #require(request.httpBody)
         let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         #expect(body["registration_id"] as? String == "surface-A")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-ordinary-device-token")
+    }
+    try #require(reads.count == 4)
+    for index in [0, 2] {
+        #expect(reads[index].httpBody == reads[index + 1].httpBody)
     }
 }
 
-@Test(.isolatedClientResources, arguments: ["expired", "suspended", "withdrawn", "widgetReadDenied", "widgetRegisterDenied"])
+@Test(.isolatedClientResources, arguments: ["expired", "suspended", "withdrawn", "widgetReadDenied",
+                                             "widgetReadOwnerLost", "widgetRegisterDenied"])
 @MainActor func widgetRegistrationExpiryRequiresNewInventoryAndNeverRevivesDenial(_ scenario: String) async throws {
     let fixture = OrdinaryWidgetConsentFixture(scenario.hasPrefix("widget") ? scenario : "widgetReadRecovery")
     OrdinaryWidgetConsentWire.install(fixture)
@@ -1077,7 +1088,7 @@ extension SurfacePushHTTPTests {
                  "widget_kind": "DJConnectSessionWidget"]))
     func submit(_ generation: UUID) async throws {
         owner.registerOnline(using: client, observationGeneration: generation,
-            lockedDisplay: false, authorityIsCurrent: { true })
+            lockedDisplay: false, authorityIsCurrent: { fixture.current })
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while owner.hasOwnedTask, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
@@ -1088,19 +1099,26 @@ extension SurfacePushHTTPTests {
     let original = owner.observationGeneration
     try await submit(original)
     let priorCount = fixture.requests.count
-    #expect(priorCount == (scenario == "widgetRegisterDenied" ? 1 : 2))
+    let expectedCalls: [String]
+    switch scenario {
+    case "widgetRegisterDenied": expectedCalls = ["register-online"]
+    case "widgetReadDenied", "widgetReadOwnerLost": expectedCalls = ["register-online", "authorize-online-read"]
+    default: expectedCalls = ["register-online", "authorize-online-read", "authorize-online-read"]
+    }
+    #expect(fixture.requests.compactMap { $0.url?.lastPathComponent } == expectedCalls)
     if scenario == "withdrawn" || scenario == "suspended" { owner.suspendOnlineWidget() }
     if scenario == "withdrawn" { owner.withdrawLocally() }
-    let shouldExpire = scenario == "expired" || scenario == "suspended"
+    let canRenew = scenario == "expired" || scenario == "suspended"
+    let hasRetirableReceipt = canRenew || scenario == "widgetReadOwnerLost"
     let expiry: Int64 = 2_000_000_000_000
     #expect(!owner.retireExpiredOnlineRegistration(atMS: expiry - 1))
-    #expect(owner.retireExpiredOnlineRegistration(atMS: expiry) == shouldExpire)
+    #expect(owner.retireExpiredOnlineRegistration(atMS: expiry) == hasRetirableReceipt)
     #expect(!owner.retireExpiredOnlineRegistration(atMS: expiry + 1))
     owner.observe(candidate)
     try await submit(original)
     #expect(fixture.requests.count == priorCount)
     try await submit(owner.observationGeneration)
-    if !shouldExpire {
+    if !canRenew {
         #expect(fixture.requests.count == priorCount)
         return
     }
