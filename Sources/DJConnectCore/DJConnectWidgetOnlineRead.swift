@@ -37,14 +37,16 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
         /// Ask for new authorization before expiry. This is a scheduling hint
         /// only. The timeline still redacts every field at its own deadline.
         public func refreshDate(at now: Date) -> Date? {
+            let deadlines: [Date]
             switch self {
             case .temporarilyUnavailable: return now.addingTimeInterval(60)
-            case .widget(let cache):
-                guard let first = cache.projection.deadlines.first(where: { $0 > now }) else { return nil }
-                let lead = min(15, first.timeIntervalSince(now) / 4)
-                return first.addingTimeInterval(-lead)
+            case .widget(let cache): deadlines = cache.projection.deadlines
+            case .watch(let cache) where cache.isCurrent(at: now): deadlines = cache.projection.deadlines
             default: return nil
             }
+            guard let first = deadlines.first(where: { $0 > now }) else { return nil }
+            let lead = min(15, first.timeIntervalSince(now) / 4)
+            return first.addingTimeInterval(-lead)
         }
     }
 

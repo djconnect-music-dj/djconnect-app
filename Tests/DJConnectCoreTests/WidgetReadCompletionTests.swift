@@ -48,6 +48,20 @@ struct WidgetReadCompletionTests {
         #expect(Outcome.widget(cache).refreshDate(at: last) == nil)
     }
 
+    @Test func validSmartStackPlaybackRequestsRefreshBeforeExpiry() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/watch-widget-v2-core-wire.json")
+        let bytes = try Data(contentsOf: url)
+        let projection = try JSONDecoder().decode(DJConnectWatchWidgetProjection.self, from: bytes)
+        let now = try #require(DJConnectHistoryEntry.date(projection.as_of))
+        let expiry = try #require(DJConnectHistoryEntry.date(projection.expires_at))
+        let cache = try DJConnectWatchWidgetCache(projection: projection, at: now)
+        let online = DJConnectWidgetOnlineRead.Result.watch(cache)
+        let refreshAt = try #require(online.refreshDate(at: now))
+        #expect(refreshAt == expiry.addingTimeInterval(-15))
+        #expect(online.refreshDate(at: expiry) == nil)
+    }
+
     @Test func storedWidgetReadRequiresPairedHTTPSRoot() throws {
         let https = try #require(URL(string: "https://example.test"))
         let path = try #require(URL(string: "https://example.test/subpath"))

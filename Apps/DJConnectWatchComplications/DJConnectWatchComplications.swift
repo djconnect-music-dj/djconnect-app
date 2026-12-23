@@ -29,24 +29,28 @@ private struct SessionProvider: TimelineProvider {
         let store = DJConnectWatchWidgetTimelineStore()
         let snapshot = store?.snapshot(at: now)
         Task { @MainActor in
-            let playback = await Self.resolvePlayback(online: DJConnectWidgetOnlineRead.read,
-                                                       retained: DJConnectWatchWidgetRetainedRead.read) {
+            let online = await DJConnectWidgetOnlineRead.read()
+            let playback = await Self.resolvePlayback(online: online, retained: DJConnectWatchWidgetRetainedRead.read) {
                 guard let snapshot, snapshot.hasBootIdentity,
                       store?.isCurrent(snapshot, at: Date()) == true else { return nil }
                 return snapshot.playback
             }
             let receivedAt = Date()
-            completion(timeline(at: receivedAt, confirmed: confirmedEntry(at: receivedAt), cache: playback))
+            let refresh: Date? = switch online {
+            case .watch, .temporarilyUnavailable: online.refreshDate(at: receivedAt)
+            case .unavailable, .unconfirmed, .widget: nil
+            }
+            completion(timeline(at: receivedAt, confirmed: confirmedEntry(at: receivedAt), cache: playback, refresh: refresh))
         }
     }
 
     /// A signed read outranks a bounded local projection. Unknown or invalid
     /// signed state must never fall back to older private content.
     @MainActor private static func resolvePlayback(
-        online: () async -> DJConnectWidgetOnlineRead.Result,
+        online: DJConnectWidgetOnlineRead.Result,
         retained: () async -> DJConnectWatchWidgetRetainedRead.Result,
         local: () -> DJConnectWatchWidgetCache?) async -> DJConnectWatchWidgetCache? {
-        switch await online() {
+        switch online {
         case .watch(let playback): return playback.isCurrent(at: Date()) ? playback : nil
         case .unconfirmed, .temporarilyUnavailable, .widget: return nil
         case .unavailable: break
@@ -59,19 +63,17 @@ private struct SessionProvider: TimelineProvider {
     }
 
     private func timeline(at now: Date, confirmed: DJConnectWatchStackEntry?,
-                          cache: DJConnectWatchWidgetCache?) -> Timeline<SessionEntry> {
+                          cache: DJConnectWatchWidgetCache?, refresh: Date? = nil) -> Timeline<SessionEntry> {
         var entries = [SessionEntry(date: now, destination: confirmed?.destination, playback: cache)]
-        let deadlines = [confirmed?.expiresAt, cache.flatMap { DJConnectHistoryEntry.date($0.projection.expires_at) },
-            cache?.projection.now_playing.flatMap { DJConnectHistoryEntry.date($0.expires_at) },
-            cache?.projection.artwork.first.flatMap { DJConnectHistoryEntry.date($0.expires_at) }]
-            .compactMap { $0 }.filter { $0 > now }
+        let deadlines = ([confirmed?.expiresAt].compactMap { $0 } + (cache?.projection.deadlines ?? []))
+            .filter { $0 > now }
         for deadline in Set(deadlines).sorted() {
             entries.append(.init(date: deadline,
                 destination: confirmed.map { deadline < $0.expiresAt ? $0.destination : nil } ?? nil,
                 playback: cache.flatMap { $0.isCurrent(at: deadline) ? $0 : nil }))
         }
-        let refresh = deadlines.min() ?? now.addingTimeInterval(15 * 60)
-        return Timeline(entries: entries, policy: .after(refresh))
+        let nextRead = (deadlines + [refresh].compactMap { $0 }).min() ?? now.addingTimeInterval(15 * 60)
+        return Timeline(entries: entries, policy: .after(nextRead))
     }
     private func confirmedEntry(at now: Date) -> DJConnectWatchStackEntry? {
         UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier)
