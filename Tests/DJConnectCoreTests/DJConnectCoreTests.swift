@@ -14607,6 +14607,50 @@ func pairedPushUpgradeRefreshesMissingReceiptWithoutChangingNotificationChoices(
     #expect(defaults.bool(forKey: "DJConnectPushRegistered"))
 }
 
+@MainActor @Test(.isolatedClientResources)
+func pushRegistrationRetriesTemporaryScopeChangeWithoutManualAction() async throws {
+    let defaults = try visiblePushOptInDefaults()
+    let counter = RequestCounter()
+    let host = "push-automatic-retry.local"
+    let session = mockSession(host: host) { request in
+        #expect(request.url?.path.hasSuffix("/push/register") == true)
+        counter.increment()
+        if counter.count == 1 {
+            return (try httpResponse(for: request, statusCode: 400),
+                    Data(#"{"success":false,"error":"push_registration_scope_changed"}"#.utf8))
+        }
+        return (try httpResponse(for: request, statusCode: 200),
+                Data(#"{"success":true,"push_registered":true,"push_environment":"sandbox"}"#.utf8))
+    }
+    let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
+    receiveSandboxPushToken(Data([5, 6]), on: model)
+    for _ in 0..<150 where !defaults.bool(forKey: "DJConnectPushRegistered") {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(counter.count == 2)
+    #expect(model.pushNotificationStatus.state == .registered)
+}
+
+@MainActor @Test(.isolatedClientResources, arguments: [false, true])
+func pushRegistrationRetriesOnlyTemporaryErrorsAndStopsOnBackground(_ background: Bool) async throws {
+    let defaults = try visiblePushOptInDefaults()
+    let counter = RequestCounter()
+    let host = "push-automatic-retry-fenced-\(background).local"
+    let session = mockSession(host: host) { request in
+        if request.url?.path.hasSuffix("/push/register") == true { counter.increment() }
+        let reason = background ? "push_registration_scope_changed" : "invalid_push_registration"
+        let payload = Data(#"{"success":false,"error":"\#(reason)"}"#.utf8)
+        return (try httpResponse(for: request, statusCode: 400), payload)
+    }
+    let model = makePairedMusicDNAModel(defaults: defaults, host: host, session: session)
+    receiveSandboxPushToken(Data([7, 8]), on: model)
+    for _ in 0..<100 where counter.count == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    if background { model.markInactiveSession() }
+    try await Task.sleep(for: .milliseconds(800))
+    #expect(counter.count == 1)
+    #expect(!defaults.bool(forKey: "DJConnectPushRegistered"))
+}
+
 @MainActor @Test(.isolatedClientResources) func pushRegistrationRecoversOnceAfterForegroundOwnerEpochTransition() async throws {
     let defaults = try visiblePushOptInDefaults(), gate = PushReplyGate(), counter = RequestCounter()
     let session = mockSession(host: "push-owner-transition.local") { request in

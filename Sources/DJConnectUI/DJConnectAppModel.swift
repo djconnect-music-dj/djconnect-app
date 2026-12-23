@@ -3454,6 +3454,7 @@ public final class DJConnectAppModel: ObservableObject {
     private var remoteNotificationRegistrationInProgress = false
     private var pushMutationTail: (id: UUID, task: Task<Void, Never>)?
     private var scheduledPushRegistration: (id: UUID, signature: String)?
+    private var pushRegistrationRetry: (id: UUID, signature: String, pairing: UUID, owner: UUID, task: Task<Void, Never>)?
     private var pushRegistrationInFlightSignature: String?
     private var pushRegistrationAttemptEpoch: UUID?
     private var discoveryArtworkRenewalTask: Task<Void, Never>?
@@ -4883,6 +4884,7 @@ public final class DJConnectAppModel: ObservableObject {
         }
         personaReactions.cancel(.background)
         isAppInForeground = false
+        cancelPushRegistrationRetry()
         #if os(iOS) && canImport(WatchConnectivity)
         clearInteractiveWatchPairingResult()
         #endif
@@ -16376,7 +16378,7 @@ public final class DJConnectAppModel: ObservableObject {
         pushMutationTail = (id, task)
     }
 
-    private func registerStoredPushTokenIfPossible(recoveringOwnerTransition: Bool = false) {
+    private func registerStoredPushTokenIfPossible(recoveringOwnerTransition: Bool = false, retryAttempt: Int = 0) {
         guard !isDemoMode,
               pairingStatus == .paired,
               visiblePushRegistration.map({ $0.revokedID == nil || $0.canReplace }) ?? true,
@@ -16407,6 +16409,13 @@ public final class DJConnectAppModel: ObservableObject {
             appBundleID: appBundleID,
             locale: locale
         )
+        if let retry = pushRegistrationRetry {
+            if retry.signature == registrationSignature,
+               retry.pairing == pairingTaskGeneration, retry.owner == sessionHistory.responseEpoch {
+                return
+            }
+            cancelPushRegistrationRetry()
+        }
         if scheduledPushRegistration == nil,
            defaults.string(forKey: registeredPushTokenHashKey) == tokenHash,
            defaults.string(forKey: registeredPushEnvironmentKey) == environment.rawValue,
@@ -16459,6 +16468,10 @@ public final class DJConnectAppModel: ObservableObject {
                     bootstrapProof: nil
                 )
                 guard isCurrentPushRegistration(registrationSignature) else { return }
+                if !response.success, response.error == "push_registration_scope_changed",
+                   schedulePushRegistrationRetry(signature: registrationSignature, afterAttempt: retryAttempt) {
+                    return
+                }
                 try await handlePushRegistrationResponse(
                     response,
                     token: token,
@@ -16475,6 +16488,10 @@ public final class DJConnectAppModel: ObservableObject {
                 // the owner epoch before verifying pairing with read-only HTTP.
                 // That self-induced epoch is not a new registration opportunity.
                 handledCurrentRegistrationFailure = true
+                if Self.isRetryablePushRegistrationFailure(error),
+                   schedulePushRegistrationRetry(signature: registrationSignature, afterAttempt: retryAttempt) {
+                    return
+                }
                 await handlePushRegistrationError(
                     error,
                     token: token,
@@ -16490,6 +16507,61 @@ public final class DJConnectAppModel: ObservableObject {
                 recordPushRegistrationFailure("push_registration_failed")
                 logPush("registration failed error=\(error.localizedDescription)", level: .warning)
             }
+        }
+    }
+
+    private func cancelPushRegistrationRetry() {
+        pushRegistrationRetry?.task.cancel()
+        pushRegistrationRetry = nil
+    }
+
+    private func schedulePushRegistrationRetry(signature: String, afterAttempt attempt: Int) -> Bool {
+        let delays: [Duration] = [.milliseconds(500), .seconds(2)]
+        guard delays.indices.contains(attempt), isAppInForeground, isCurrentPushRegistration(signature) else {
+            return false
+        }
+        let delay = delays[attempt]
+        let pairing = pairingTaskGeneration
+        let owner = sessionHistory.responseEpoch
+        let id = UUID()
+        cancelPushRegistrationRetry()
+        defaults.set(false, forKey: pushRegisteredKey)
+        defaults.removeObject(forKey: registeredPushSignatureKey)
+        defaults.removeObject(forKey: lastPushErrorKey)
+        refreshPushNotificationStatus()
+        // Back off outside the mutation queue so unregister remains immediate.
+        let task = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, self.pushRegistrationRetry?.id == id else { return }
+            self.pushRegistrationRetry = nil
+            guard self.isAppInForeground, self.pairingStatus == .paired, !self.isDemoMode,
+                  self.pairingTaskGeneration == pairing, self.sessionHistory.responseEpoch == owner,
+                  self.currentPushRegistrationSignature() == signature else { return }
+            self.registerStoredPushTokenIfPossible(retryAttempt: attempt + 1)
+        }
+        pushRegistrationRetry = (id, signature, pairing, owner, task)
+        logPush("registration retry scheduled attempt=\(attempt + 1)")
+        return true
+    }
+
+    private static func isRetryablePushRegistrationFailure(_ error: DJConnectError) -> Bool {
+        switch error {
+        case let .server(statusCode, message):
+            if statusCode == 400, let message {
+                if message == "push_registration_scope_changed" { return true }
+                let response = try? JSONSerialization.jsonObject(with: Data(message.utf8)) as? [String: Any]
+                return response?["error"] as? String == "push_registration_scope_changed"
+            }
+            return statusCode == 502 || statusCode == 504
+        case let .network(_, code):
+            switch code {
+            case .networkConnectionLost, .timedOut, .notConnectedToInternet, .cannotConnectToHost, .dnsLookupFailed:
+                return true
+            default:
+                return false
+            }
+        default:
+            return false
         }
     }
 
@@ -16851,11 +16923,14 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func isCurrentPushRegistration(_ signature: String, requiringCurrentOwnerEpoch: Bool = true) -> Bool {
-        guard !Task.isCancelled, pairingStatus == .paired,
-              pushRegistrationInFlightSignature == signature,
-              (!requiringCurrentOwnerEpoch || pushRegistrationAttemptEpoch == sessionHistory.responseEpoch),
-              let token = currentAPNsPushToken, let environment = visiblePushSigningEnvironment else { return false }
-        return signature == pushRegistrationSignature(
+        !Task.isCancelled && pairingStatus == .paired && pushRegistrationInFlightSignature == signature
+            && (!requiringCurrentOwnerEpoch || pushRegistrationAttemptEpoch == sessionHistory.responseEpoch)
+            && currentPushRegistrationSignature() == signature
+    }
+
+    private func currentPushRegistrationSignature() -> String? {
+        guard let token = currentAPNsPushToken, let environment = visiblePushSigningEnvironment else { return nil }
+        return pushRegistrationSignature(
             pushToken: token, pushEnvironment: environment,
             appBundleID: Bundle.main.bundleIdentifier ?? "dev.djconnect.\(identity.clientType.rawValue)",
             locale: currentRequestLocale
@@ -16982,6 +17057,7 @@ public final class DJConnectAppModel: ObservableObject {
 
     public func retryPushNotificationRegistration() {
         guard pairingStatus == .paired, !isDemoMode else { return }
+        cancelPushRegistrationRetry()
         defaults.removeObject(forKey: registeredPushSignatureKey)
         if notificationPermissionStatus == .granted {
             requestRemoteNotificationRegistration()
@@ -18293,6 +18369,7 @@ public final class DJConnectAppModel: ObservableObject {
     #endif
 
     public func unregisterPushNotifications(retireHostWake: Bool = true) {
+        cancelPushRegistrationRetry()
         if retireHostWake {
             hostWakeOriginalAPNSToken = nil; hostWakeAPNSTokenEpoch = UUID()
             hostWakePreparingOwner?.closeOriginalOperation()
