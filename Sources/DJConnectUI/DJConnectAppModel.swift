@@ -18258,6 +18258,11 @@ public final class DJConnectAppModel: ObservableObject {
                     self.log(.info, "Live Activity artwork stored; refresh_requested=\(requested)")
                     return true
                 }
+            } catch DJConnectError.server(statusCode: 409, message: _) {
+                // ActivityKit can publish before Core records the Relay receipt.
+                // Retry a read only while the original scoped frame is current.
+                self.log(.debug, "Live Activity artwork waiting for playback receipt")
+                continue
             } catch DJConnectError.server(statusCode: 404, message: _) {
                 self.log(.debug, "Live Activity artwork unavailable; http=404")
                 continue
