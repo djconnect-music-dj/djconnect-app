@@ -4522,8 +4522,6 @@ private struct DJConnectWatchCompanionPages: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var crownFocused: Bool
-    @Namespace private var crownFocusScope
-    @Environment(\.resetFocus) private var resetCrownFocus
     @State private var flowPosition = 0.0
     @State private var crownPosition = 0.0
     @State private var unseenFlowID: String?
@@ -4641,6 +4639,11 @@ private struct DJConnectWatchCompanionPages: View {
         return session != nil || demoSession != nil ? [0, 3, 1, 2] : [0, 2]
     }
 
+    private var acceptsHomeCrown: Bool {
+        page == 0 && destination == nil && pushSetupSession == nil && scenePhase == .active
+            && !state.isResuming && !isRetainingMain && !isLoadingSession && !currentFlowRows.isEmpty
+    }
+
     var body: some View {
         ZStack {
             if page == 0 && (flowPosition == 0 || currentFlowRows.isEmpty) {
@@ -4693,7 +4696,6 @@ private struct DJConnectWatchCompanionPages: View {
             }
             .environment(\.layoutDirection, .leftToRight)
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .focusScope(crownFocusScope)
             .disabled(state.isResuming || isRetainingMain)
             .allowsHitTesting(!state.isResuming && !isRetainingMain)
             .overlay {
@@ -4745,6 +4747,27 @@ private struct DJConnectWatchCompanionPages: View {
                 },
                 including: visibleFlowRow != nil ? .all : .subviews
             )
+        }
+        // Keep one Crown target while the pager replaces its loading and session pages.
+        .focusable(acceptsHomeCrown)
+        .focused($crownFocused)
+        .digitalCrownRotation(
+            $crownPosition, from: 0, through: Double(max(1, currentFlowRows.count)), by: 1,
+            sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: false
+        )
+        .defaultFocus($crownFocused, acceptsHomeCrown, priority: .userInitiated)
+        .task(id: acceptsHomeCrown) {
+            guard acceptsHomeCrown else { crownFocused = false; return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            crownFocused = true
+        }
+        .onDisappear { crownFocused = false }
+        .onChange(of: crownPosition) { _, value in
+            if acceptsHomeCrown { moveFlow(to: value, count: currentFlowRows.count) }
+        }
+        .onChange(of: flowPosition) { _, value in
+            if crownPosition.rounded() != value { crownPosition = value }
         }
         .tint(accent)
         .navigationDestination(isPresented: Binding(get: { destination != nil }, set: { if !$0 { destination = nil } })) {
@@ -5151,19 +5174,8 @@ private struct DJConnectWatchCompanionPages: View {
         }
     }
 
-    private static func crownFocusOrder(page: Int, presenting: Bool, active: Bool,
-                                        readbackPending: Bool, rowCount: Int, pageOrder: [Int]) -> [Int]? {
-        guard page == 0, !presenting, active, !readbackPending, rowCount > 0 else { return nil }
-        return pageOrder
-    }
-
     private var crownHome: some View {
-        let focusOrder = Self.crownFocusOrder(page: page, presenting: destination != nil || pushSetupSession != nil,
-                                            active: scenePhase == .active,
-                                            readbackPending: state.isResuming || isRetainingMain || isLoadingSession,
-                                            rowCount: currentFlowRows.count, pageOrder: mainPageOrder)
-        let acceptsCrown = focusOrder != nil
-        return TimelineView(.explicit([Date()] + (flowRows ?? []).map(\.expiresAt).sorted())) { _ in
+        TimelineView(.explicit([Date()] + (flowRows ?? []).map(\.expiresAt).sorted())) { _ in
             let rows = currentFlowRows
             let index = min(Int(flowPosition.rounded()), rows.count)
             let canScroll = page == 0 && destination == nil && !rows.isEmpty
@@ -5181,9 +5193,6 @@ private struct DJConnectWatchCompanionPages: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onChange(of: flowPosition) { _, value in
-                if crownPosition.rounded() != value { crownPosition = value }
-            }
             .simultaneousGesture(
                 flowSwipe,
                 including: canScroll && index == 0 ? .all : .subviews
@@ -5208,26 +5217,6 @@ private struct DJConnectWatchCompanionPages: View {
                 @unknown default: break
                 }
             }
-        }
-        // Keep the Crown's focus target outside the timeline and card transitions.
-        .focusable(acceptsCrown)
-        .focused($crownFocused)
-        .digitalCrownRotation(
-            $crownPosition, from: 0, through: Double(max(1, currentFlowRows.count)), by: 1,
-            sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: false
-        )
-        .onChange(of: crownPosition) { _, value in
-            if acceptsCrown { moveFlow(to: value, count: currentFlowRows.count) }
-        }
-        .prefersDefaultFocus(acceptsCrown, in: crownFocusScope)
-        .task(id: focusOrder) {
-            guard focusOrder != nil else { crownFocused = false; return }
-            // Let the confirmed tabs replace the one-page resume shell before
-            // re-electing the Crown target in its native focus scope.
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            guard !Task.isCancelled else { return }
-            resetCrownFocus(in: crownFocusScope)
-            crownFocused = true
         }
     }
 
