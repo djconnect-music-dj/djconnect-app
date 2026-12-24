@@ -742,6 +742,22 @@ private final class NativeSurfaceObservationWire: URLProtocol, @unchecked Sendab
 }
 
 extension SessionSurfaceNativeCustodyTests {
+    @Test func activityArtworkWakeSkipsDeniedFrameUntilNewerRevisionOfSamePresentation() {
+        var frames = ActivityArtworkReadPolicy.WakeFrames(generation: "current")
+        var requested: [Int64] = []
+        // Core already moved to track B while ActivityKit still showed track A.
+        for revision: Int64 in [7, 7, 6, 8] {
+            guard frames.permits(revision, generation: "current") else { continue }
+            requested.append(revision)
+            if revision == 7 { frames.reject(revision) }
+        }
+        #expect(requested == [7, 8])
+        #expect(!frames.permits(9, generation: "replacement"))
+        frames.reject(8)
+        #expect(!frames.permits(8, generation: "current"))
+        #expect(frames.permits(9, generation: "current"))
+    }
+
     @Test func registeredArtworkWaitsForForegroundReleaseAndRechecksAuthority() async throws {
         let scope = DJConnectAppModel.OrdinaryActivityScope(origin: try #require(URL(string: "https://paired.invalid")),
             installation: "install", pairing: "pair", binding: "profile", session: "session", consent: UUID(),

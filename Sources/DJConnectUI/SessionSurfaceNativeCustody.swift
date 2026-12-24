@@ -139,6 +139,20 @@ import DJConnectCore
 /// The foreground settings view is suspended on lock. A previously registered
 /// background wake can continue only for the same retained valid session.
 enum ActivityArtworkReadPolicy {
+    /// Local to a single bounded read. A denial is final for that frame.
+    struct WakeFrames {
+        let generation: String
+        private(set) var deniedThrough: Int64 = 0
+
+        func permits(_ revision: Int64, generation: String) -> Bool {
+            self.generation == generation && revision > deniedThrough
+        }
+
+        mutating func reject(_ revision: Int64) {
+            deniedThrough = max(deniedThrough, revision)
+        }
+    }
+
     static func transient(_ code: URLError.Code) -> Bool {
         [.networkConnectionLost, .notConnectedToInternet, .timedOut,
          .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed].contains(code)

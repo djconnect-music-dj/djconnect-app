@@ -4,6 +4,67 @@ import Testing
 @testable import DJConnectCore
 @testable import DJConnectUI
 
+@Test(.isolatedClientResources) @MainActor func liveActivityConsentRestartBeforeFirstReadAllowsANewExplicitChoice() throws {
+    let name = "activity-before-first-read-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set("synthetic-install", forKey: "DJConnectHAInstallID")
+    func start() -> DJConnectAppModel {
+        DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-token"),
+                          startBackgroundTasks: false)
+    }
+    let first = start()
+    first.setNativePushAllowed(true, for: .liveActivityUpdate)
+    let old = try #require(first.nativePushConsentGeneration(.liveActivityUpdate))
+    first.markInactiveSession()
+    // No read completed and the original foreground permission is gone.
+    let restored = start()
+    defer { restored.markInactiveSession() }
+    restored.setNativePushAllowed(false, for: .liveActivityUpdate)
+    #expect(!restored.nativePushAllowed(.liveActivityUpdate))
+    #expect(defaults.data(forKey: "DJConnectLiveActivityConsentIntent.v1") == nil)
+    restored.setNativePushAllowed(true, for: .liveActivityUpdate)
+    let replacement = try #require(restored.nativePushConsentGeneration(.liveActivityUpdate))
+    #expect(replacement != old)
+    let data = try #require(defaults.data(forKey: "DJConnectLiveActivityConsentIntent.v1"))
+    var choice = try JSONDecoder().decode(DJConnectAppModel.LiveActivityConsentIntent.self, from: data)
+    #expect(choice.enabled && choice.operationID == replacement && choice.expectedRevision == nil)
+    let empty = DJConnectClient.LiveActivityPushConsent(enabled: false, revision: 0,
+        epoch: String(repeating: "a", count: 64), operationID: nil, activityTransportEpoch: nil)
+    let stale = choice.reconcile(empty, freshChoice: false)
+    #expect(stale == .superseded)
+    let current = choice.reconcile(empty, freshChoice: true)
+    #expect(current == .submit)
+}
+
+@Test @MainActor func liveActivityConsentWithdrawsFromAnAlreadyEnabledBaseWhenReplacementNeverArrives() throws {
+    typealias Intent = DJConnectAppModel.LiveActivityConsentIntent
+    typealias Receipt = DJConnectClient.LiveActivityPushConsent
+    let epoch = String(repeating: "c", count: 64), base = UUID(), on = UUID(), off = UUID()
+    let observed = Receipt(enabled: true, revision: 5, epoch: epoch, operationID: base, activityTransportEpoch: nil)
+    var next = Intent.choice(pairing: "pair", enabled: true, operationID: on, replacing: nil)
+    let decision = next.reconcile(observed, freshChoice: true)
+    #expect(decision == .submit)
+    let withdrawal = Intent.choice(pairing: "pair", enabled: false, operationID: off, replacing: next)
+    var retry = try JSONDecoder().decode(Intent.self, from: JSONEncoder().encode(withdrawal))
+    let queued = retry.queueBehindWithdrawal(enabled: true, pairing: "pair")
+    #expect(queued)
+    for wrong in [
+        Receipt(enabled: false, revision: 5, epoch: epoch, operationID: base, activityTransportEpoch: nil),
+        Receipt(enabled: true, revision: 5, epoch: epoch, operationID: UUID(), activityTransportEpoch: nil),
+        Receipt(enabled: true, revision: 4, epoch: epoch, operationID: base, activityTransportEpoch: nil),
+        Receipt(enabled: true, revision: 5, epoch: epoch, operationID: base, activityTransportEpoch: epoch)
+    ] {
+        let rejected = retry.reconcile(wrong, freshChoice: false)
+        #expect(rejected == .superseded)
+    }
+    let fence = retry.reconcile(observed, freshChoice: false)
+    #expect(fence == .withdrawBeforeCommit && retry.operationID == off)
+    let recognized = retry.reconcile(.init(enabled: false, revision: 6, epoch: epoch, operationID: off,
+        activityTransportEpoch: nil), freshChoice: false)
+    #expect(recognized == .confirm && retry.confirmedRevision == 6 && retry.enableAfterWithdrawal == true)
+}
+
 @Test @MainActor func liveActivityConsentLimitsAnInitialRetryToTheSameForegroundChoice() {
     let epoch = String(repeating: "e", count: 64)
     let operation = UUID(), attempt = UUID(), start = ContinuousClock.now
@@ -11,11 +72,13 @@ import Testing
         expires: start.advanced(by: .seconds(90)))
     var pending = DJConnectAppModel.LiveActivityConsentIntent.choice(pairing: "pair", enabled: true,
         operationID: operation, replacing: nil)
-    #expect(gesture.cancelsUnsentEnable(pending, attempt: attempt, foreground: true))
-    #expect(!gesture.cancelsUnsentEnable(pending, attempt: UUID(), foreground: true))
+    #expect(pending.canCancelUnsentEnable(pairing: "pair", operation: operation))
+    #expect(!pending.canCancelUnsentEnable(pairing: "different", operation: operation))
     let another = DJConnectAppModel.LiveActivityConsentIntent.choice(pairing: "pair", enabled: true,
         operationID: UUID(), replacing: nil)
-    #expect(!gesture.cancelsUnsentEnable(another, attempt: attempt, foreground: true))
+    #expect(!another.canCancelUnsentEnable(pairing: "pair", operation: operation))
+    let legacy = DJConnectAppModel.LiveActivityConsentIntent(pairing: "pair", enabled: true, operationID: operation)
+    #expect(!legacy.canCancelUnsentEnable(pairing: "pair", operation: operation))
     // The failed first GET supplied no authority. The next one must still
     // belong to this particular foreground and pairing.
     #expect(!gesture.permits(pending, attempt: UUID(), foreground: true, now: start))
@@ -29,7 +92,7 @@ import Testing
     let result = pending.reconcile(.init(enabled: false, revision: 0, epoch: epoch, operationID: nil,
                                          activityTransportEpoch: epoch), freshChoice: retry)
     #expect(result == .submit && pending.expectedEpoch == epoch)
-    #expect(!gesture.cancelsUnsentEnable(pending, attempt: attempt, foreground: true))
+    #expect(!pending.canCancelUnsentEnable(pairing: "pair", operation: operation))
     #expect(!pending.mayStartTarget(transportRequested: true, transportRunning: false))
     #expect(!pending.mayStartTarget(transportRequested: false, transportRunning: true))
     #expect(pending.mayStartTarget(transportRequested: false, transportRunning: false))

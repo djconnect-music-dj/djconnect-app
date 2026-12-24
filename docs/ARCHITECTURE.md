@@ -777,6 +777,29 @@ widget render. A v3 track Live Activity omits unrendered contribution text and
 retains the original outer lease, while each track/cover/progress deadline still
 applies. This does not extend a contribution's shorter publication lease.
 
+#### Live Activity consent and background artwork
+
+The paired v2 Live Activity consent GET and POST use the same installation.
+Widget recovery alone grants no Activity access. A user choice can bind its
+first successful GET for up to 90 seconds in the same foreground and pairing
+attempt. Persist the operation, consent epoch, transport scope and observed
+predecessor before POST. A subsequent GET must identify the exact committed
+choice or its unchanged predecessor. A change of generation requires a new
+choice. Only an acknowledged ordinary v1 choice can migrate as enabled.
+
+Before the first successful GET, a durable local flag allows cancellation of
+that unsent enable even after restart. The flag carries no permission to send.
+When an enable may already be in flight, an explicit withdrawal takes priority.
+It can use the exact prior revision, operation and state, including an already
+enabled base, or follow the exact intervening enable if that wins the race.
+A queued enable waits for the withdrawal receipt.
+
+A registered host wake may precede the ActivityKit playback frame. After a
+cover read returns HTTP 403, skip that revision and every older revision for
+the rest of this wake. Only a newer frame of the same presentation generation
+can qualify within the original polling window. Check registration, session,
+consent and delivery target again. Never carry the previous cover across tracks.
+
 #### Live Activity About evidence and physical acceptance
 
 On iPhone and iPad, the Live Activity detail in About shows two independent,

@@ -1920,12 +1920,6 @@ public final class DJConnectAppModel: ObservableObject {
             foreground && self.attempt == attempt && pairing == intent.pairing &&
                 operation == intent.operationID && now < expires
         }
-
-        func cancelsUnsentEnable(_ intent: LiveActivityConsentIntent, attempt: UUID, foreground: Bool) -> Bool {
-            permits(intent, attempt: attempt, foreground: foreground) &&
-                intent.enabled && intent.expectedRevision == nil && intent.expectedEpoch == nil &&
-                intent.confirmedRevision == nil && intent.previousOperationID == nil
-        }
     }
 
     struct LiveActivityConsentIntent: Codable, Equatable {
@@ -1938,10 +1932,24 @@ public final class DJConnectAppModel: ObservableObject {
         var activityTransportEpoch: String?
         var previousOperationID: UUID?
         var awaitingPreviousCommit: Bool?
+        // Keep the original coding key for persisted withdrawals. The base
+        // before an uncertain ON can itself be ON (lost acknowledgement).
         var precedingOffOperationID: UUID?
+        var precedingEnabled: Bool?
+        var previousEnabled: Bool?
+        var awaitingFirstRead: Bool?
         var enableAfterWithdrawal: Bool?
 
         enum Decision { case confirm, submit, withdrawBeforeCommit, superseded }
+
+        // A negative local decision needs no live gesture. This marker is
+        // cleared *before* POST and never authorizes an enable or a retry.
+        func canCancelUnsentEnable(pairing: String?, operation: UUID?) -> Bool {
+            self.pairing == pairing && operationID == operation && enabled && awaitingFirstRead == true &&
+                expectedRevision == nil && expectedEpoch == nil && activityTransportEpoch == nil &&
+                confirmedRevision == nil && previousOperationID == nil && previousEnabled == nil &&
+                awaitingPreviousCommit == nil && precedingOffOperationID == nil && precedingEnabled == nil
+        }
 
         mutating func queueBehindWithdrawal(enabled: Bool, pairing: String) -> Bool {
             guard self.pairing == pairing, !self.enabled, confirmedRevision == nil else { return false }
@@ -1954,14 +1962,17 @@ public final class DJConnectAppModel: ObservableObject {
         }
 
         static func choice(pairing: String, enabled: Bool, operationID: UUID, replacing previous: Self?) -> Self {
-            var next = Self(pairing: pairing, enabled: enabled, operationID: operationID)
+            var next = Self(pairing: pairing, enabled: enabled, operationID: operationID,
+                            awaitingFirstRead: enabled ? true : nil)
             guard let previous, previous.pairing == pairing else { return next }
+            if previous.expectedEpoch != nil { next.awaitingFirstRead = nil }
             next.expectedEpoch = previous.expectedEpoch
             next.activityTransportEpoch = previous.activityTransportEpoch
             // A temporary failure on the first GET must not lose an explicit
             // withdrawal. The retry still has to observe this exact predecessor.
             if !enabled && previous.enabled {
                 next.previousOperationID = previous.operationID
+                next.previousEnabled = true
                 if let revision = previous.confirmedRevision {
                     next.expectedRevision = revision
                 } else if let base = previous.expectedRevision, (0..<9_007_199_254_740_991).contains(base) {
@@ -1969,10 +1980,12 @@ public final class DJConnectAppModel: ObservableObject {
                     next.expectedRevision = base + 1
                     next.awaitingPreviousCommit = true
                     next.precedingOffOperationID = previous.previousOperationID
+                    next.precedingEnabled = previous.previousEnabled
                 }
             } else if previous.expectedEpoch != nil, let revision = previous.confirmedRevision {
                 next.expectedRevision = revision
                 next.previousOperationID = previous.operationID
+                next.previousEnabled = previous.enabled
             }
             return next
         }
@@ -2012,14 +2025,15 @@ public final class DJConnectAppModel: ObservableObject {
                     confirmedRevision = observed.revision
                     return .confirm
                 }
-                if !enabled, awaitingPreviousCommit == true, expectedEpoch != nil, !observed.enabled,
+                if !enabled, awaitingPreviousCommit == true, expectedEpoch != nil,
+                   observed.enabled == (precedingEnabled ?? false),
                    observed.revision == expectedRevision - 1, observed.operationID == precedingOffOperationID {
                     // OFF wins the CAS or a subsequent GET must prove the
                     // exact intervening ON. No indefinite wait for a lost POST.
                     return .withdrawBeforeCommit
                 }
                 guard expectedRevision == observed.revision, observed.operationID == previousOperationID,
-                      observed.operationID != operationID
+                      previousEnabled == nil || observed.enabled == previousEnabled, observed.operationID != operationID
                 else { return .superseded }
                 if expectedEpoch == nil {
                     // A legacy OFF may bind only to its exact, still-enabled
@@ -2035,7 +2049,9 @@ public final class DJConnectAppModel: ObservableObject {
                 activityTransportEpoch = observed.activityTransportEpoch
                 expectedRevision = observed.revision
                 previousOperationID = observed.operationID
+                previousEnabled = observed.enabled
             }
+            awaitingFirstRead = nil
             return .submit
         }
     }
@@ -14429,9 +14445,7 @@ public final class DJConnectAppModel: ObservableObject {
         }
         if role == .liveActivityUpdate {
             if !enabled, let previous = storedLiveActivityConsentIntent,
-               previous.pairing == nativePushConsentPairing, previous.operationID == nativePushConsentGeneration(role),
-               freshLiveActivityChoice?.cancelsUnsentEnable(previous, attempt: pairingTaskGeneration,
-                                                           foreground: isAppInForeground) == true {
+               previous.canCancelUnsentEnable(pairing: nativePushConsentPairing, operation: nativePushConsentGeneration(role)) {
                 // No POST can start until its predecessor has been persisted.
                 // Cancel the read locally so a later gesture owns a new UUID.
                 discardSupersededLiveActivityChoice()
@@ -18939,6 +18953,7 @@ public final class DJConnectAppModel: ObservableObject {
         }
         guard await enrollment.claimArtwork(registeredWake: wake != nil, live: live) else { return false }
         defer { enrollment.readingArtwork = false }
+        var frames = ActivityArtworkReadPolicy.WakeFrames(generation: scope.presentationGeneration)
         var retriedNetworkRead = false
         let client = DJConnectClient(baseURL: scope.origin, identity: identity, tokenStore: tokenStore,
                                      activityTransportEpoch: scope.activityTransportEpoch)
@@ -18949,6 +18964,7 @@ public final class DJConnectAppModel: ObservableObject {
                 return false
             }
             guard let frame = target.currentPlaybackFrame,
+                  frames.permits(frame.revision, generation: frame.presentationGeneration),
                   frame.render(for: scope.presentationID, permission: .load(from: shared), at: Date(), systemStale: false) != nil
             else { continue }
             if !DJConnectActivityPlaybackCover.needsRead(for: frame, in: shared, at: Date(), registeredWake: wake != nil) {
@@ -18969,6 +18985,13 @@ public final class DJConnectAppModel: ObservableObject {
                     self.log(.info, "Live Activity artwork stored; refresh_requested=\(requested)")
                     return true
                 }
+            } catch DJConnectError.server(statusCode: 403, message: _) where wake != nil {
+                // A wake can precede ActivityKit's newer frame. Never retry
+                // the denied revision or extend the original wake window.
+                guard live() else { return false }
+                frames.reject(frame.revision)
+                self.log(.debug, "Live Activity artwork denied for current frame; http=403")
+                continue
             } catch DJConnectError.server(statusCode: 409, message: _) {
                 // ActivityKit can publish before Core records the Relay receipt.
                 // Retry a read only while the original scoped frame is current.
