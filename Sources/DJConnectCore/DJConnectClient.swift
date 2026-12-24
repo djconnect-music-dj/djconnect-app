@@ -891,6 +891,15 @@ public final class DJConnectClient: Sendable {
     public struct WidgetFirstKeyEvidence: Sendable {
         public let operationID: String
         public let expiresAtMS: Int64?
+        // The first key can survive a role rotation. Only an acknowledged
+        // change in this call can supersede an earlier online transaction.
+        public internal(set) var projectPublicationID: String? = nil
+        var replacedPublicationID: String? = nil
+
+        public func supersedesWidgetPublication(_ prior: String) -> Bool {
+            guard let projectPublicationID, expiresAtMS != nil, !expired else { return false }
+            return replacedPublicationID == prior && projectPublicationID != prior
+        }
 
         public var expired: Bool {
             guard let expiresAtMS else { return false }
@@ -1083,7 +1092,19 @@ public final class DJConnectClient: Sendable {
         }
         guard ownerCurrent(), let saved = try loadOriginal(), saved.phase == .registered,
               let receipt = saved.receipt else { throw DJConnectError.invalidResponse }
-        return .init(operationID: saved.challenge.operationID, expiresAtMS: saved.challenge.receiptEvidenceExpiry(receipt))
+        var evidence = WidgetFirstKeyEvidence(operationID: saved.challenge.operationID,
+            expiresAtMS: saved.challenge.receiptEvidenceExpiry(receipt))
+        if projectRelease != nil {
+            evidence.projectPublicationID = saved.projectPublicationOperationID ?? saved.challenge.operationID
+            if let originalRecord, originalRecord.phase == .registered,
+               originalRecord.challenge.operationID == saved.challenge.operationID ||
+                (expiredRegisteredEvidence(originalRecord) &&
+                 saved.replacesUnsubmittedOperationID == originalRecord.challenge.operationID) {
+                let prior = originalRecord.projectPublicationOperationID ?? originalRecord.challenge.operationID
+                if prior != evidence.projectPublicationID { evidence.replacedPublicationID = prior }
+            }
+        }
+        return evidence
         #else
         throw DJConnectError.invalidResponse
         #endif

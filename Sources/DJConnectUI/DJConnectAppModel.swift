@@ -14685,7 +14685,14 @@ public final class DJConnectAppModel: ObservableObject {
         isCurrent: @escaping @MainActor @Sendable () -> Bool) {
         let sourceReference = widgetTrustSourceReference(intent)
         let origin = neutralHTTPSOrigin(pairing: intent.pairing)
-        let work = widgetPreparation?.work(source: sourceReference, on: origin) ?? .enroll
+        let rejected = nativeWidgetPushOwner.rejectedOnlinePublicationID
+        let work: WidgetSurfacePreparation.Work
+        if let rejected, widgetPreparation?.source == sourceReference,
+           widgetPreparation?.firstKeyEvidence?.supersedesWidgetPublication(rejected) == true {
+            work = .reprepare // Resume only the same successor preparation after a lost reply.
+        } else {
+            work = widgetPreparation?.work(source: sourceReference, on: origin) ?? .enroll
+        }
         guard !isDemoMode, !isPresentingLiveGuest, work != .idle,
               widgetFirstKeyTaskOperation != sourceReference, isCurrent() else { return }
         guard let active = activeDJSession, active.runtimeState == "active",
@@ -14767,7 +14774,16 @@ public final class DJConnectAppModel: ObservableObject {
                 } else {
                     evidence = nil
                 }
-                guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
+                guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation,
+                      self.nativeWidgetPushOwner.rejectedOnlinePublicationID == rejected else { return }
+                // Acknowledged rotation can precede a lost consent read. Keep
+                // only the unprepared successor, never an old acknowledgement.
+                if let rejected, let evidence {
+                    guard evidence.supersedesWidgetPublication(rejected) else { return }
+                    self.widgetPreparation = WidgetSurfacePreparation(source: sourceReference,
+                        operation: DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)),
+                        firstKeyEvidence: evidence)
+                }
                 phase = "consent readback"
                 let observed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: isCurrent)
                 guard isCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
@@ -14791,8 +14807,14 @@ public final class DJConnectAppModel: ObservableObject {
                 let surfaceCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
                     isCurrent() && self?.neutralHTTPSOrigin(pairing: intent.pairing) == origin
                 }
+                guard self.nativeWidgetPushOwner.rejectedOnlinePublicationID == rejected else { return }
+                if let rejected {
+                    let replacement = evidence ?? self.widgetPreparation?.firstKeyEvidence
+                    guard replacement?.supersedesWidgetPublication(rejected) == true else { return }
+                }
                 if self.widgetPreparation?.source != sourceReference
-                    || (evidence != nil && self.widgetPreparation?.firstKeyEvidence?.operationID != evidence?.operationID) {
+                    || (evidence != nil && (self.widgetPreparation?.firstKeyEvidence?.operationID != evidence?.operationID
+                        || self.widgetPreparation?.firstKeyEvidence?.projectPublicationID != evidence?.projectPublicationID)) {
                     self.widgetPreparation = WidgetSurfacePreparation(source: sourceReference,
                         operation: DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)),
                         firstKeyEvidence: evidence)
@@ -14804,7 +14826,13 @@ public final class DJConnectAppModel: ObservableObject {
                 try await surfaceClient.prepareNativeWidgetSurface(
                     sessionID: session, operationID: preparation.operation, isCurrent: surfaceCurrent
                 )
-                guard surfaceCurrent(), self.widgetFirstKeyTaskGeneration == generation else { return }
+                guard surfaceCurrent(), self.widgetFirstKeyTaskGeneration == generation,
+                      self.widgetPreparation?.operation == preparation.operation,
+                      self.nativeWidgetPushOwner.rejectedOnlinePublicationID == rejected else { return }
+                if rejected != nil {
+                    guard let successor = preparation.firstKeyEvidence,
+                          self.nativeWidgetPushOwner.acceptReplacementPreparation(successor) else { return }
+                }
                 self.widgetPreparation?.acknowledgedOrigin = origin
                 self.lastAutomaticPassiveQueryAt = nil
                 self.scheduleAutomaticPassiveSessionSurfaces()
@@ -14889,7 +14917,12 @@ public final class DJConnectAppModel: ObservableObject {
             guard widgetPreparation?.isAcknowledged(source: source, on: origin) == true else { return }
             let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore, session: urlSession)
             owner.registerOnline(using: client, observationGeneration: generation, lockedDisplay: false,
-                reportPhase: { [weak self] phase in
+                evidence: widgetPreparation?.firstKeyEvidence, onRejection: { [weak self] in
+                    guard let self, self.nativeWidgetPushOwner.observationGeneration == generation,
+                          self.widgetPreparation?.source == source else { return }
+                    self.widgetPreparation?.acknowledgedOrigin = nil
+                    self.refreshWidgetConsent(force: true)
+                }, reportPhase: { [weak self] phase in
                     self?.log(.info, "WidgetKit online registration phase=\(phase)")
                 }) { [weak self] in
                 guard let self, let current = self.widgetConsentIntent else { return false }
