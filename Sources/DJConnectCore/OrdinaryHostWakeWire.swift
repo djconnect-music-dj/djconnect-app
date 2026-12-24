@@ -9,6 +9,8 @@ enum OrdinaryHostWakeWire {
         case witnessConfirm = "witness/confirm"
         case roleChallenge = "role/challenge"
         case roleComplete = "role/complete"
+        case renewChallenge = "witness/renew/challenge"
+        case renewConfirm = "witness/renew/confirm"
         case originChallenge = "origin/challenge"
         case originConfirm = "origin/confirm"
         case targetChallenge = "target/challenge"
@@ -81,6 +83,7 @@ enum OrdinaryHostWakeWire {
     }
 
     struct Witness: Sendable {
+        fileprivate let pairedDigest: String
         fileprivate let resume: NativeReference?
         fileprivate let original: [String: DirectRichWireJSON]
         fileprivate let expected: Expected
@@ -92,6 +95,11 @@ enum OrdinaryHostWakeWire {
 
         init(_ data: Data, expected: Expected, started: ContinuousClock.Instant, resume: NativeReference? = nil,
              now: Int64 = wallNow) throws {
+            try self.init(data, expected: expected, started: started, resume: resume, firstRole: resume == nil, now: now)
+        }
+
+        fileprivate init(_ data: Data, expected: Expected, started: ContinuousClock.Instant, resume: NativeReference?,
+                         firstRole: Bool, now: Int64) throws {
             let known: [String: DirectRichWireJSON] = ["version": .integer(1),
                 "transport_operation_id": .string(expected.pairing.operation), "platform": .string(expected.platform),
                 "apns_environment": .string(expected.environment), "consent_generation": .string(expected.consentGeneration),
@@ -99,7 +107,7 @@ enum OrdinaryHostWakeWire {
                     .string("DJC-DIRECT-RICH-SESSION-V1"), .string(expected.session),
                 ]).digest()), "original_authorize_request_sha256": .string(expected.authorizationDigest)]
             let nonceKnown: [String: DirectRichWireJSON] = ["version": .integer(1),
-                "audience": .string("djconnect-host-wake-ordinary-consent"), "first_role": .bool(resume == nil),
+                "audience": .string("djconnect-host-wake-ordinary-consent"), "first_role": .bool(firstRole),
                 "transport_operation_id": .string(expected.pairing.operation),
                 "install_credential_id": .string(expected.pairing.credential), "ha_install_id": .string(expected.pairing.installation),
                 "pairing_generation": .string(expected.pairing.generation)]
@@ -118,6 +126,7 @@ enum OrdinaryHostWakeWire {
                   let challengeEnd = challenge["expires_at_ms"]?.integer, now < challengeEnd,
                   challengeEnd <= min(now + 5000, end) else { throw DJConnectError.invalidResponse }
             self.expected = expected
+            self.pairedDigest = pairedDigest
             self.resume = resume
             self.operation = operation
             self.original = original
@@ -238,7 +247,8 @@ enum OrdinaryHostWakeWire {
                   let thumbprint = witness.original["role_core_key_thumbprint"]?.string else { throw DJConnectError.invalidResponse }
             return .init(operationID: id, witnessOperationID: witness.operation, expiresAt: expiresAt, expected: witness.expected,
                 deadline: .init(end: expiresAt, now: now, ceiling: witness.ceiling),
-                nativeKeyID: nativeKeyID, hostInstallation: hostInstallation, coreThumbprint: thumbprint)
+                nativeKeyID: nativeKeyID, hostInstallation: hostInstallation, coreThumbprint: thumbprint,
+                pairedDigest: witness.pairedDigest)
         }
     }
 
@@ -251,10 +261,11 @@ enum OrdinaryHostWakeWire {
         let nativeKeyID: String
         fileprivate let hostInstallation: String
         fileprivate let coreThumbprint: String
+        fileprivate let pairedDigest: String
 
         fileprivate init(operationID: String, witnessOperationID: String, expiresAt: Int64,
                          expected: Expected, deadline: Deadline, nativeKeyID: String,
-                         hostInstallation: String, coreThumbprint: String) {
+                         hostInstallation: String, coreThumbprint: String, pairedDigest: String) {
             self.operationID = operationID
             self.witnessOperationID = witnessOperationID
             self.expiresAt = expiresAt
@@ -263,6 +274,7 @@ enum OrdinaryHostWakeWire {
             self.nativeKeyID = nativeKeyID
             self.hostInstallation = hostInstallation
             self.coreThumbprint = coreThumbprint
+            self.pairedDigest = pairedDigest
         }
 
         func originChallengeRequest() throws -> Data {
@@ -278,7 +290,57 @@ enum OrdinaryHostWakeWire {
         }
     }
 
-    /// Source-only bilateral origin proof. The paired app asserts this exact
+    /// Core routes both renewal requests by the first operation. The assertion
+    /// covers the new operation. Neither is interchangeable with the role ID.
+    struct Successor: Sendable {
+        private let witness: Witness
+        private let role: VerifiedRole
+        let deadline: Deadline
+        var clientDataHash: Data { witness.clientDataHash }
+
+        init(_ data: Data, role: VerifiedRole, now: Int64 = wallNow) throws {
+            let fresh = try Witness(data, expected: role.expected, started: .now, resume: nil, firstRole: false, now: now)
+            guard fresh.operation != role.witnessOperationID, fresh.operation != role.operationID,
+                  fresh.original["role_core_key_thumbprint"] == .string(role.coreThumbprint),
+                  fresh.pairedDigest == role.pairedDigest, fresh.originalEnd <= role.expiresAt
+            else { throw DJConnectError.invalidResponse }
+            witness = fresh
+            self.role = role
+            deadline = .init(end: fresh.deadline.end, now: now, ceiling: role.deadline.monotonic)
+        }
+
+        func confirm(key: String, publicSPKI: Data, assertion: Data) throws -> Data {
+            var proof = try appleProof(key: key, publicSPKI: publicSPKI, assertion: assertion)
+            proof["bundle_version"] = .string(role.expected.build)
+            return try body(["operation_id": .string(role.witnessOperationID), "apple_proof": .object(proof)])
+        }
+
+        @discardableResult
+        func verify(_ data: Data, now: Int64 = wallNow) throws -> VerifiedSuccessor {
+            let known: [String: DirectRichWireJSON] = ["version": .integer(1), "state": .string("verified"),
+                "operation_id": .string(witness.operation)]
+            guard now < deadline.end, let reply = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
+                  exact(reply, known, additional: ["expires_at_ms"]), let end = reply["expires_at_ms"]?.integer,
+                  now < end, end <= witness.originalEnd else { throw DJConnectError.invalidResponse }
+            return VerifiedSuccessor(original: witness.original, role: role, end: end, now: now)
+        }
+    }
+
+    struct VerifiedSuccessor: Sendable {
+        fileprivate let original: [String: DirectRichWireJSON]
+        fileprivate let parent: String
+        fileprivate let roleID: String
+        let deadline: Deadline
+
+        fileprivate init(original: [String: DirectRichWireJSON], role: VerifiedRole, end: Int64, now: Int64) {
+            self.original = original
+            parent = role.witnessOperationID
+            roleID = role.operationID
+            deadline = .init(end: end, now: now, ceiling: role.deadline.monotonic)
+        }
+    }
+
+    /// Bilateral origin proof. The paired app asserts this exact
     /// tuple; the relay must separately verify Core against the same tuple.
     struct OriginWitness: Sendable {
         let clientDataHash: Data
@@ -337,15 +399,17 @@ enum OrdinaryHostWakeWire {
                 "apple_proof": .object(try appleProof(key: key, publicSPKI: publicSPKI, assertion: assertion))])
         }
 
-        func verify(_ data: Data, now: Int64 = wallNow) throws -> VerifiedOrigin {
+        func verify(_ data: Data, successor: VerifiedSuccessor, now: Int64 = wallNow) throws -> VerifiedOrigin {
             let known: [String: DirectRichWireJSON] = ["version": .integer(1), "state": .string("verified"),
                 "challenge_id": .string(challengeID), "selected_ha_origin_sha256": .string(originSHA256),
                 "expires_at_ms": .integer(originalEnd)]
-            guard now < deadline.end,
+            guard now < deadline.end, successor.parent == role.witnessOperationID, successor.roleID == role.operationID,
+                  originalEnd <= successor.deadline.end,
                   let reply = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
                   exact(reply, known, additional: []) else { throw DJConnectError.invalidResponse }
             return .init(challengeID: challengeID, originSHA256: originSHA256, expiresAt: originalEnd,
-                roleOperationID: role.operationID, deadline: .init(end: originalEnd, now: now, ceiling: role.deadline.monotonic))
+                roleOperationID: role.operationID, successor: successor,
+                deadline: .init(end: originalEnd, now: now, ceiling: successor.deadline.monotonic))
         }
     }
 
@@ -354,10 +418,12 @@ enum OrdinaryHostWakeWire {
         let originSHA256: String
         let expiresAt: Int64
         let roleOperationID: String
+        fileprivate let successor: VerifiedSuccessor
         let deadline: Deadline
 
         fileprivate init(challengeID: String, originSHA256: String, expiresAt: Int64,
-                         roleOperationID: String, deadline: Deadline) {
+                         roleOperationID: String, successor: VerifiedSuccessor, deadline: Deadline) {
+            self.successor = successor
             self.challengeID = challengeID
             self.originSHA256 = originSHA256
             self.expiresAt = expiresAt
@@ -418,7 +484,8 @@ enum OrdinaryHostWakeWire {
                   let witness = value["current_witness"]?.object,
                   exact(witness, scope, additional: ["operation_id", "issued_at_ms", "expires_at_ms"]),
                   let witnessID = witness["operation_id"]?.string, DirectRichRequest.isUUID(witnessID),
-                  witnessID != role.witnessOperationID,
+                  witnessID != role.witnessOperationID, origin.successor.parent == role.witnessOperationID,
+                  witness == origin.successor.original,
                   let witnessStart = witness["issued_at_ms"]?.integer,
                   witnessStart > now - 15_000, witnessStart <= now + 1000,
                   let witnessEnd = witness["expires_at_ms"]?.integer, witnessEnd > max(now, witnessStart),
@@ -473,7 +540,8 @@ enum OrdinaryHostWakeWire {
             guard now < deadline.end, let reply = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
                   exact(reply, known, additional: []) else { throw DJConnectError.invalidResponse }
             if leaseEnd != nil, localWorkEnd == nil { throw DJConnectError.invalidResponse }
-            return .init(purpose: role.expected.purpose, generation: generation,
+            return .init(purpose: role.expected.purpose, generation: generation, tokenDigest: tokenDigest,
+                leaseEnd: leaseEnd, displayEnd: role.expected.purposeExpiresAt,
                 deadline: .init(end: leaseEnd ?? registrationEnd, now: now, ceiling: localWorkEnd ?? role.deadline.monotonic))
         }
     }
@@ -481,8 +549,55 @@ enum OrdinaryHostWakeWire {
     struct RegisteredTarget: Sendable {
         let purpose: String
         let generation: String
+        fileprivate let tokenDigest: Data
+        fileprivate let leaseEnd: Int64?
+        fileprivate let displayEnd: Int64
         fileprivate let deadline: Deadline
         var isCurrent: Bool { deadline.isCurrent }
+
+        // Expiration of a confirmed transport is distinct from losing a token,
+        // closing the display or receiving an ambiguous registration response.
+        func leaseElapsed(now: Int64 = wallNow, instant: ContinuousClock.Instant = .now) -> Bool {
+            guard let leaseEnd, leaseEnd < displayEnd else { return false }
+            return leaseEnd <= now && now < displayEnd && instant >= deadline.monotonic
+        }
+    }
+
+    /// One local owner. Role and origin checks cannot install a target. A
+    /// target challenge with no verified result is never replayed.
+    struct EnrollmentCycle {
+        private var previous: RegisteredTarget?
+        private var preparing = false
+        private var targetPending = false
+
+        var leaseElapsed: Bool { previous?.leaseElapsed() == true }
+        // Stop reads on the first clock boundary. A fresh enrollment still
+        // requires both clocks and an independent foreground authority check.
+        var transportEnded: Bool { previous?.isCurrent == false }
+
+        mutating func begin(purpose: String, generation: String, token: Data,
+                            now: Int64 = wallNow, instant: ContinuousClock.Instant = .now) throws {
+            guard !preparing, !targetPending else { throw CancellationError() }
+            if let previous {
+                guard previous.leaseElapsed(now: now, instant: instant),
+                      previous.purpose == purpose, previous.generation == generation,
+                      previous.tokenDigest == Data(SHA256.hash(data: token)) else { throw CancellationError() }
+            }
+            preparing = true
+        }
+
+        mutating func endPreparation() { preparing = false }
+
+        mutating func claimTarget() throws {
+            guard preparing, !targetPending else { throw CancellationError() }
+            targetPending = true
+        }
+
+        mutating func registered(_ receipt: RegisteredTarget) throws {
+            guard preparing, targetPending, receipt.leaseEnd != nil else { throw CancellationError() }
+            previous = receipt
+            targetPending = false
+        }
     }
 
     struct Deadline: Sendable {

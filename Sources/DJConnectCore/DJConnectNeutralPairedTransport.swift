@@ -1859,16 +1859,32 @@ extension DJConnectClient {
         async throws -> OrdinaryHostWakeWire.VerifiedOrigin {
         guard !consumed, current() else { throw CancellationError() }
         consumed = true
-        let reply = try await exchange(.originChallenge, role.originChallengeRequest(), current)
+        // Completing a role consumes the paired counter. Bind a new assertion
+        // to the same Session before asking Core to verify the HTTPS origin.
+        let request = try role.originChallengeRequest()
+        let renewal = try await exchange(.renewChallenge, request, current)
+        guard current() else { throw CancellationError() }
+        let fresh = try OrdinaryHostWakeWire.Successor(renewal, role: role)
+        let renewing: @MainActor @Sendable () -> Bool = { self.current() && fresh.deadline.isCurrent }
+        guard renewing() else { throw CancellationError() }
+        let assertion = try await sign(fresh.clientDataHash)
+        guard renewing() else { throw CancellationError() }
+        let receipt = try await exchange(.renewConfirm,
+            fresh.confirm(key: neutralKeyID, publicSPKI: publicSPKI, assertion: assertion), renewing)
+        guard renewing() else { throw CancellationError() }
+        let successor = try fresh.verify(receipt)
+        let ready: @MainActor @Sendable () -> Bool = { self.current() && successor.deadline.isCurrent }
+        guard ready() else { throw CancellationError() }
+        let reply = try await exchange(.originChallenge, request, ready)
         guard current() else { throw CancellationError() }
         let witness = try OrdinaryHostWakeWire.OriginWitness(reply, role: role, selectedOrigin: origin)
-        let live: @MainActor @Sendable () -> Bool = { self.current() && witness.deadline.isCurrent }
+        let live: @MainActor @Sendable () -> Bool = { ready() && witness.deadline.isCurrent }
         guard live() else { throw CancellationError() }
         let proof = try await sign(witness.clientDataHash)
         guard live() else { throw CancellationError() }
         let ack = try await exchange(.originConfirm, witness.confirm(key: neutralKeyID, publicSPKI: publicSPKI, assertion: proof), live)
         guard live() else { throw CancellationError() }
-        let verified = try witness.verify(ack)
+        let verified = try witness.verify(ack, successor: successor)
         guard live(), verified.deadline.isCurrent else { throw CancellationError() }
         return verified
     }

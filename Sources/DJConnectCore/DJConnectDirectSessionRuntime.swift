@@ -115,7 +115,13 @@ import UIKit
 
     public var hasRegisteredHostWakeRead: Bool {
         guard let registeredTokenIsCurrent else { return false }
-        guard !registeredReadRetired, registeredTokenIsCurrent(), custody.hasRegisteredRead else {
+        guard !registeredReadRetired, registeredTokenIsCurrent() else {
+            registeredReadRetired = true; return false
+        }
+        // Only a positively expired, confirmed lease may start another
+        // foreground exchange. A revoked owner remains terminal.
+        if custody.ordinaryWakeTransportEnded { return false }
+        guard custody.hasRegisteredRead else {
             registeredReadRetired = true; return false
         }
         return true
@@ -124,18 +130,21 @@ import UIKit
     @MainActor public func enrollOrdinaryLiveActivityWake(installation: String, hostToken: Data,
         consentRevision: Int64, consentGeneration: UUID,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
-        guard let captureHostWakeAttempt, !registeredReadRetired, !hasRegisteredHostWakeRead else {
+        guard let captureHostWakeAttempt, !hasRegisteredHostWakeRead, !registeredReadRetired else {
             throw CancellationError()
         }
         let tokenIsCurrent = captureHostWakeAttempt()
         let current: @MainActor @Sendable () -> Bool = { intentIsCurrent() && tokenIsCurrent() }
         guard current() else { throw CancellationError() }
-        // The relay produces the enrollment offer only after the paired witness
-        // is verified. That offer qualifies the ordinary route for a new SDK key.
+        // A retained role resumes with new assertions after the paired check.
+        // The Keychain claim still prevents repeating a first attestation.
         if phase == .idle {
             try await begin()
         }
         try await resumeOrdinaryActivity(intentIsCurrent: current)
+        guard !registeredReadRetired, registeredTokenIsCurrent?() != false else { throw CancellationError() }
+        try custody.beginOrdinaryWake(token: hostToken)
+        defer { custody.finishOrdinaryWakePreparation() }
         let role = try await custody.verifyOrdinaryHostWakeRole(installation: installation, consentRevision: consentRevision,
             consentGeneration: consentGeneration, intentIsCurrent: current)
         let origin = try await custody.verifyOrdinaryHostWakeOrigin(role: role, consentGeneration: consentGeneration,

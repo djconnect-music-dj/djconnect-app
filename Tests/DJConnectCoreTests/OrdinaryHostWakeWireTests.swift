@@ -7,10 +7,11 @@ import Testing
     private typealias JSON = DirectRichWireJSON
 
     private var now: Int64 = 1_800_000_000_000
-    private let operation = "11111111-2222-4333-8444-555555555555"
+    private var operation = "11111111-2222-4333-8444-555555555555"
     private let consent = "11111111-2222-4333-8444-666666666666"
     private let offerID = "11111111-2222-4333-8444-888888888888"
     private let roleID = "11111111-2222-4333-8444-999999999999"
+    private let successorID = "11111111-2222-4333-8444-dddddddddddd"
     private let hostInstallation = "11111111-2222-4333-8444-aaaaaaaaaaaa"
     private let nativeKey = Data(repeating: 78, count: 32).base64EncodedString()
     private let neutralKey = Data(repeating: 75, count: 32).base64EncodedString()
@@ -125,6 +126,84 @@ import Testing
         #expect(try role.verify(JSON.object(receipt).canonicalData(), now: now).operationID == roleID)
     }
 
+    private func completedRole(resuming: Bool) throws -> OrdinaryHostWakeWire.VerifiedRole {
+        let saved = try JSON.array([.string(hostInstallation), .string(nativeKey)]).canonicalData()
+        let reference = resuming ? try OrdinaryHostWakeWire.NativeReference(saved: saved) : nil
+        var consentChallenge = witnessChallenge
+        consentChallenge["first_role"] = .bool(!resuming)
+        let consentWitness = try OrdinaryHostWakeWire.Witness(reply(original, consentChallenge), expected: expected,
+            started: .now, resume: reference, now: now)
+        let selected = try OrdinaryHostWakeWire.Offer(JSON.object(offerFields).canonicalData(), witness: consentWitness, now: now)
+        var challenge = roleChallenge
+        if resuming {
+            challenge["resume"] = .bool(true)
+            challenge["selected_ha_origin_sha256"] = .string(originDigest)
+        }
+        let verified = try OrdinaryHostWakeWire.Role(reply(original, challenge), offer: selected, nativeKey: nativeKey,
+            hostInstallation: hostInstallation, now: now)
+        return try verified.verify(JSON.object(receipt).canonicalData(), now: now)
+    }
+
+    private var successorOriginal: [String: JSON] {
+        original.merging(["operation_id": .string(successorID), "expires_at_ms": .integer(now + 13_000)]) { _, new in new }
+    }
+
+    private var successorChallenge: [String: JSON] {
+        witnessChallenge.merging(["operation_id": .string(successorID), "first_role": .bool(false),
+            "challenge_id": .string("11111111-2222-4333-8444-eeeeeeeeeeee"),
+            "challenge_nonce": .string("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE")]) { _, new in new }
+    }
+
+    private var successorACK: [String: JSON] {
+        ["version": .integer(1), "state": .string("verified"),
+            "operation_id": .string(successorID), "expires_at_ms": .integer(now + 13_000)]
+    }
+
+    private func verifiedSuccessor(for role: OrdinaryHostWakeWire.VerifiedRole) throws -> OrdinaryHostWakeWire.VerifiedSuccessor {
+        let successor = try OrdinaryHostWakeWire.Successor(reply(successorOriginal, successorChallenge), role: role, now: now)
+        return try successor.verify(JSON.object(successorACK).canonicalData(), now: now)
+    }
+
+    @Test func successorRequiresFreshOperationAndUnchangedPairConsentAndRole() throws {
+        let verified = try completedRole(resuming: false)
+        func check(_ original: [String: JSON], _ challenge: [String: JSON]) throws -> OrdinaryHostWakeWire.Successor {
+            try .init(reply(original, challenge), role: verified, now: now)
+        }
+        let successor = try check(successorOriginal, successorChallenge)
+        // Core host_wake_ordinary_wire.signing_transcripts still signs the Relay consent endpoint.
+        let hash = successor.clientDataHash.map { String(format: "%02x", $0) }.joined()
+        #expect(hash == "6cb8fcc30e3d2ee48780aca1b75c9c914c9109d52de8611bbf21600e69d4843e")
+        #expect(successor.deadline.end == now + 4000)
+        try successor.verify(JSON.object(successorACK).canonicalData(), now: now)
+        var replay = successorOriginal
+        var replayChallenge = successorChallenge
+        replay["operation_id"] = .string(operation)
+        replayChallenge["operation_id"] = .string(operation)
+        #expect(throws: DJConnectError.self) { _ = try check(replay, replayChallenge) }
+        for (field, value) in [("role_core_key_thumbprint", .string(authorization)),
+            ("session_binding_sha256", .string(authorization)), ("consent_generation", .string(operation)),
+            ("original_authorize_request_sha256", .string(receiptDigest)), ("apns_environment", .string("production")),
+            ("expires_at_ms", .integer(verified.expiresAt + 1))] as [(String, JSON)] {
+            let altered = successorOriginal.merging([field: value]) { _, new in new }
+            #expect(throws: DJConnectError.self) { _ = try check(altered, successorChallenge) }
+        }
+        for (field, value) in [("first_role", .bool(true)), ("operation_id", .string(operation)),
+            ("paired_transport_sha256", .string(receiptDigest)), ("pairing_generation", .string("replacement")),
+            ("install_credential_id", .string("other")), ("expires_at_ms", .integer(now + 5001))] as [(String, JSON)] {
+            let altered = successorChallenge.merging([field: value]) { _, new in new }
+            #expect(throws: DJConnectError.self) { _ = try check(successorOriginal, altered) }
+        }
+        for (field, value) in [("operation_id", .string(operation)), ("operation_id", .string(roleID)),
+            ("state", .string("offered")), ("expires_at_ms", .integer(now)),
+            ("expires_at_ms", .integer(now + 13_001)), ("offer", .object([:]))] as [(String, JSON)] {
+            let altered = successorACK.merging([field: value]) { _, new in new }
+            #expect(throws: DJConnectError.self) { _ = try successor.verify(JSON.object(altered).canonicalData(), now: now) }
+        }
+        #expect(throws: DJConnectError.self) {
+            _ = try successor.verify(JSON.object(successorACK).canonicalData(), now: now + 4000)
+        }
+    }
+
     private var pairedOriginOriginal: [String: JSON] {
         ["version": .integer(1), "ha_install_id": .string("install"), "transport_operation_id": .string("paired-transport"),
             "pairing_generation": .string("generation"), "role_operation_id": .string(roleID),
@@ -190,9 +269,11 @@ import Testing
 
     @Test func pairedOriginACKRequiresExactOriginalExpiryAndChallenge() throws {
         let exactRole = try role().verify(JSON.object(receipt).canonicalData(), now: now)
+        let successor = try verifiedSuccessor(for: exactRole)
         let witness = try OrdinaryHostWakeWire.OriginWitness(reply(pairedOriginOriginal, pairedOriginChallenge),
             role: exactRole, selectedOrigin: origin, now: now)
-        let verified = try witness.verify(JSON.object(pairedOriginACK).canonicalData(), now: now)
+        let ack = try JSON.object(pairedOriginACK).canonicalData()
+        let verified = try witness.verify(ack, successor: successor, now: now)
         #expect(verified.roleOperationID == roleID)
         #expect(verified.expiresAt == now + 12_000)
         for (field, value) in [("expires_at_ms", .integer(now + 4000)), ("challenge_id", .string(operation)),
@@ -200,11 +281,28 @@ import Testing
             ("registration_id", .string(operation))] as [(String, JSON)] {
             let altered = pairedOriginACK.merging([field: value]) { _, new in new }
             #expect(throws: DJConnectError.self) {
-                _ = try witness.verify(JSON.object(altered).canonicalData(), now: now)
+                _ = try witness.verify(JSON.object(altered).canonicalData(), successor: successor, now: now)
             }
         }
         #expect(throws: DJConnectError.self) {
-            _ = try witness.verify(JSON.object(pairedOriginACK).canonicalData(), now: now + 4000)
+            _ = try witness.verify(ack, successor: successor, now: now + 4000)
+        }
+        var other = self
+        other.operation = "11111111-2222-4333-8444-000000000001"
+        let otherRole = try other.completedRole(resuming: true)
+        #expect(otherRole.operationID == exactRole.operationID)
+        #expect(otherRole.witnessOperationID != exactRole.witnessOperationID)
+        let foreign = try other.verifiedSuccessor(for: otherRole)
+        #expect(throws: DJConnectError.self) {
+            _ = try witness.verify(ack, successor: foreign, now: now)
+        }
+        let extended: [String: JSON] = ["expires_at_ms": .integer(now + 13_001)]
+        let extendedOriginal = pairedOriginOriginal.merging(extended) { _, new in new }
+        let extendedACK = pairedOriginACK.merging(extended) { _, new in new }
+        let longer = try OrdinaryHostWakeWire.OriginWitness(reply(extendedOriginal, pairedOriginChallenge),
+            role: exactRole, selectedOrigin: origin, now: now)
+        #expect(throws: DJConnectError.self) {
+            _ = try longer.verify(JSON.object(extendedACK).canonicalData(), successor: successor, now: now)
         }
     }
 
@@ -212,7 +310,8 @@ import Testing
         let role = try role().verify(JSON.object(receipt).canonicalData(), now: now)
         let originWitness = try OrdinaryHostWakeWire.OriginWitness(reply(pairedOriginOriginal, pairedOriginChallenge),
             role: role, selectedOrigin: origin, now: now)
-        let verifiedOrigin = try originWitness.verify(JSON.object(pairedOriginACK).canonicalData(), now: now)
+        let verifiedOrigin = try originWitness.verify(JSON.object(pairedOriginACK).canonicalData(),
+            successor: verifiedSuccessor(for: role), now: now)
         let token = Data(repeating: 71, count: 32)
         let tokenHash = OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: token)))
         let generation = "original-live-activity-generation"
@@ -232,13 +331,13 @@ import Testing
         let challenge: [String: JSON] = ["challenge_id": .string(originChallengeID),
             "nonce_b64url": .string(String(repeating: "A", count: 43)), "captured_at_ms": .integer(now),
             "expires_at_ms": .integer(now + 3000)]
-        let successor = original.merging(["operation_id": .string("11111111-2222-4333-8444-dddddddddddd")]) { _, new in new }
-        func proof(_ candidate: [String: JSON], leaseEnd: Int64? = nil) throws -> OrdinaryHostWakeWire.TargetProof {
+        func proof(_ candidate: [String: JSON], leaseEnd: Int64? = nil, witness: [String: JSON]? = nil,
+                   selectedRole: OrdinaryHostWakeWire.VerifiedRole? = nil) throws -> OrdinaryHostWakeWire.TargetProof {
             let retainedChallenge = leaseEnd.map { challenge.merging(["lease_expires_at_ms": .integer($0)]) { _, new in new } } ?? challenge
             return try .init(JSON.object(["version": .integer(1), "role_operation_id": .string(roleID),
-                "native_original": .object(candidate), "current_witness": .object(successor),
+                "native_original": .object(candidate), "current_witness": .object(witness ?? successorOriginal),
                 "challenge": .object(retainedChallenge)].merging(leaseEnd == nil ? [:] : ["retain_session": .bool(true)]) { _, new in new })
-                .canonicalData(), role: role, origin: verifiedOrigin,
+                .canonicalData(), role: selectedRole ?? role, origin: verifiedOrigin,
                 generation: generation, token: token, retainSession: leaseEnd != nil, now: now)
         }
         let verified = try proof(target)
@@ -250,6 +349,15 @@ import Testing
         for field in ["native_token_sha256", "selected_ha_origin_sha256", "generation", "apns_environment"] {
             #expect(throws: DJConnectError.self) { _ = try proof(target.merging([field: hash]) { _, new in new }) }
         }
+        for (field, value) in [("operation_id", .string("11111111-2222-4333-8444-000000000002")),
+            ("issued_at_ms", .integer(now - 1)), ("expires_at_ms", .integer(now + 12_999))] as [(String, JSON)] {
+            let altered = successorOriginal.merging([field: value]) { _, new in new }
+            #expect(throws: DJConnectError.self) { _ = try proof(target, witness: altered) }
+        }
+        var other = self
+        other.operation = "11111111-2222-4333-8444-000000000003"
+        let otherRole = try other.completedRole(resuming: true)
+        #expect(throws: DJConnectError.self) { _ = try proof(target, selectedRole: otherRole) }
         let acknowledged: [String: JSON] = ["version": .string("djc-host-app-wake/1"),
             "purpose_id": .string(expected.purpose), "operation_id": .string(targetID), "state": .string("registered"),
             "generation": .string(generation), "revision": .integer(1), "expires_at_ms": .integer(now + 19_000),
@@ -258,8 +366,35 @@ import Testing
         let lease = now + 18_000
         let retained = try proof(target, leaseEnd: lease)
         let retainedAck = acknowledged.merging(["transport_expires_at_ms": .integer(lease)]) { _, new in new }
-        #expect(try retained.verify(JSON.object(retainedAck).canonicalData(),
-            localWorkEnd: .now.advanced(by: .seconds(30)), now: now).purpose == expected.purpose)
+        let start = ContinuousClock.now
+        let accepted = try retained.verify(JSON.object(retainedAck).canonicalData(),
+            localWorkEnd: start.advanced(by: .seconds(30)), now: now)
+        #expect(accepted.purpose == expected.purpose)
+        let elapsed = start.advanced(by: .seconds(19))
+        var cycle = OrdinaryHostWakeWire.EnrollmentCycle()
+        func prepare(at time: Int64, instant: ContinuousClock.Instant = .now, replacement: Data? = nil,
+                     newGeneration: String? = nil, newPurpose: String? = nil) throws {
+            try cycle.begin(purpose: newPurpose ?? expected.purpose, generation: newGeneration ?? generation,
+                token: replacement ?? token, now: time, instant: instant)
+        }
+        try prepare(at: now)
+        #expect(throws: CancellationError.self) { try prepare(at: now) }
+        cycle.endPreparation() // local paired receipt had not been refreshed yet
+        try prepare(at: now)
+        try cycle.claimTarget()
+        #expect(throws: CancellationError.self) { try cycle.claimTarget() }
+        try cycle.registered(accepted)
+        cycle.endPreparation()
+        #expect(throws: CancellationError.self) { try prepare(at: lease - 1, instant: elapsed) }
+        #expect(throws: CancellationError.self) { try prepare(at: lease, instant: start) }
+        #expect(throws: CancellationError.self) { try prepare(at: lease, instant: elapsed, replacement: Data([1])) }
+        #expect(throws: CancellationError.self) { try prepare(at: lease, instant: elapsed, newGeneration: "other") }
+        #expect(throws: CancellationError.self) { try prepare(at: lease, instant: elapsed, newPurpose: "other") }
+        #expect(throws: CancellationError.self) { try prepare(at: expected.purposeExpiresAt, instant: elapsed) }
+        try prepare(at: lease, instant: elapsed)
+        try cycle.claimTarget()
+        cycle.endPreparation() // no ACK, even after the first lease elapsed
+        #expect(throws: CancellationError.self) { try prepare(at: lease + 1, instant: elapsed) }
         #expect(throws: DJConnectError.self) { _ = try retained.verify(JSON.object(retainedAck).canonicalData(), now: now) }
         #expect(throws: DJConnectError.self) { _ = try proof(target, leaseEnd: now + 20_000) }
         #expect(throws: DJConnectError.self) {
@@ -268,18 +403,34 @@ import Testing
         }
     }
 
-    @Test @MainActor func pairedOriginExchangeUsesLocalWitnessOperationAndDoesNotReplayConfirm() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func pairedOriginExchangeRenewsAfterRoleCompletionAndDoesNotReplayConfirm(resuming: Bool) async throws {
         var fixture = self
         fixture.now = OrdinaryHostWakeWire.wallNow
-        let exactRole = try fixture.role().verify(JSON.object(fixture.receipt).canonicalData(), now: fixture.now)
+        let exactRole = try fixture.completedRole(resuming: resuming)
+        let renewal = try fixture.reply(fixture.successorOriginal, fixture.successorChallenge)
+        let renewalHash = try OrdinaryHostWakeWire.Successor(renewal, role: exactRole, now: fixture.now).clientDataHash
+        let renewed = try JSON.object(fixture.successorACK).canonicalData()
+        let foreign = try JSON.object(fixture.successorACK.merging(["operation_id": .string(operation)]) { _, new in new })
+            .canonicalData()
         let challenge = try fixture.reply(fixture.pairedOriginOriginal, fixture.pairedOriginChallenge)
+        let originHash = try OrdinaryHostWakeWire.OriginWitness(challenge, role: exactRole, selectedOrigin: origin,
+            now: fixture.now).clientDataHash
+        #expect(renewalHash != originHash)
         let ack = try JSON.object(fixture.pairedOriginACK).canonicalData()
         let spki = Data(repeating: 80, count: 91)
-        let expectedProof: JSON = .object(["key_id_b64": .string(neutralKey),
-            "public_key_spki_b64": .string(spki.base64EncodedString()), "assertion_b64": .string("AQ==")])
-        for confirmSucceeds in [true, false] {
+        let originProof: [String: JSON] = ["key_id_b64": .string(neutralKey),
+            "public_key_spki_b64": .string(spki.base64EncodedString()), "assertion_b64": .string("AQ==")]
+        let renewalProof = originProof.merging(["bundle_version": .string(expected.build),
+            "assertion_b64": .string("Ag==")]) { _, new in new }
+        enum Outcome { case success, invalidRenewal, lostRenewal, lostOrigin }
+        for outcome in [Outcome.success, .invalidRenewal, .lostRenewal, .lostOrigin] {
             let proof = OrdinaryHostWakeOriginProof(role: exactRole, origin: origin, neutralKeyID: neutralKey,
-                publicSPKI: spki, current: { true }) { _ in Data([1]) }
+                publicSPKI: spki, current: { true }) { hash in
+                    if hash == renewalHash { return Data([2]) }
+                    #expect(hash == originHash)
+                    return Data([1])
+                }
             var phases: [OrdinaryHostWakeWire.Phase] = []
             let exchange: (OrdinaryHostWakeWire.Phase, Data, @escaping @MainActor @Sendable () -> Bool) async throws -> Data = {
                 phase, body, isCurrent in
@@ -287,25 +438,43 @@ import Testing
                 phases.append(phase)
                 let fields = try #require(JSON.parse(body, maximumBytes: 4096).object)
                 var expected: [String: JSON] = ["contract_version": .integer(1), "operation_id": .string(operation)]
-                if phase == .originChallenge {
+                switch phase {
+                case .renewChallenge:
+                    #expect(fields == expected)
+                    return renewal
+                case .renewConfirm:
+                    expected["apple_proof"] = .object(renewalProof)
+                    #expect(fields == expected)
+                    if outcome == .lostRenewal { throw URLError(.networkConnectionLost) }
+                    return outcome == .invalidRenewal ? foreign : renewed
+                case .originChallenge:
                     #expect(fields == expected)
                     return challenge
+                case .originConfirm:
+                    expected["apple_proof"] = .object(originProof)
+                    #expect(fields == expected)
+                    if outcome == .lostOrigin { throw URLError(.networkConnectionLost) }
+                    return ack
+                default:
+                    throw DJConnectError.invalidResponse
                 }
-                #expect(phase == .originConfirm)
-                expected["apple_proof"] = expectedProof
-                #expect(fields == expected)
-                guard confirmSucceeds else { throw URLError(.networkConnectionLost) }
-                return ack
             }
-            if confirmSucceeds {
+            switch outcome {
+            case .success:
                 let verified = try await proof.verify(exchange: exchange)
                 #expect(verified.deadline.isCurrent)
                 #expect(verified.roleOperationID == roleID)
-            } else {
+            case .invalidRenewal:
+                await #expect(throws: DJConnectError.self) { _ = try await proof.verify(exchange: exchange) }
+            case .lostRenewal, .lostOrigin:
                 await #expect(throws: URLError.self) { _ = try await proof.verify(exchange: exchange) }
             }
             await #expect(throws: CancellationError.self) { _ = try await proof.verify(exchange: exchange) }
-            #expect(phases == [.originChallenge, .originConfirm])
+            var expectedPaths = ["witness/renew/challenge", "witness/renew/confirm"]
+            if outcome == .success || outcome == .lostOrigin {
+                expectedPaths += ["origin/challenge", "origin/confirm"]
+            }
+            #expect(phases.map(\.rawValue) == expectedPaths)
         }
     }
 

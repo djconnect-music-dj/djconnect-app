@@ -253,34 +253,40 @@ import Foundation
             platform: platform, environment: environment, isCurrent: current)
     }
 
-    private var ordinaryHostWakeWasAttempted = false
+    private var ordinaryWake = OrdinaryHostWakeWire.EnrollmentCycle()
+    var ordinaryWakeTransportEnded: Bool { ordinaryWake.transportEnded }
+
+    func beginOrdinaryWake(token: Data) throws {
+        guard let parent = originalPurposeContext, parent.isActive,
+              registeredRead == nil || ordinaryWake.leaseElapsed else { throw CancellationError() }
+        try ordinaryWake.begin(purpose: parent.purposeID, generation: parent.generation, token: token)
+        // The old continuation has expired. Any in-flight delivery keeps its
+        // own original reference and cannot borrow the new one.
+        registeredRead = nil
+    }
+
+    func finishOrdinaryWakePreparation() { ordinaryWake.endPreparation() }
 
     func verifyOrdinaryHostWakeRole(installation: String, consentRevision: Int64, consentGeneration: UUID,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> OrdinaryHostWakeWire.VerifiedRole {
-        guard !ordinaryHostWakeWasAttempted, let parent = originalPurposeContext, parent.isActive,
+        guard let parent = originalPurposeContext, parent.isActive,
               parent.surface == DJConnectPassiveSurface.liveActivity.rawValue,
               authorization.fields["locked_display"] == .bool(true), intentIsCurrent() else { throw CancellationError() }
         let current: @MainActor @Sendable () -> Bool = { parent.isActive && intentIsCurrent() }
         let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
         let consent = try await client.readLiveActivityPushConsent(isCurrent: current)
-        // A failed read-only consent lookup does not consume a role attempt.
-        guard current(), consent.enabled, consent.revision == consentRevision,
-              !ordinaryHostWakeWasAttempted else { throw CancellationError() }
-        ordinaryHostWakeWasAttempted = true
+        guard current(), consent.enabled, consent.revision == consentRevision else { throw CancellationError() }
         return try await client.verifyOrdinaryHostWakeRole(installation: installation, purpose: parent,
             consentRevision: consentRevision, consentGeneration: consentGeneration, isCurrent: current)
     }
 
-    private var ordinaryHostWakeOriginWasAttempted = false
-
     func verifyOrdinaryHostWakeOrigin(role: OrdinaryHostWakeWire.VerifiedRole,
         consentGeneration: UUID, intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
         -> OrdinaryHostWakeWire.VerifiedOrigin {
-        guard !ordinaryHostWakeOriginWasAttempted, let parent = originalPurposeContext, parent.isActive,
+        guard let parent = originalPurposeContext, parent.isActive,
               parent.surface == DJConnectPassiveSurface.liveActivity.rawValue,
               role.expected.consentGeneration == consentGeneration.uuidString.lowercased(),
               authorization.fields["locked_display"] == .bool(true), intentIsCurrent() else { throw CancellationError() }
-        ordinaryHostWakeOriginWasAttempted = true
         let current: @MainActor @Sendable () -> Bool = { parent.isActive && role.deadline.isCurrent && intentIsCurrent() }
         let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
         let consent = try await client.readLiveActivityPushConsent(isCurrent: current)
@@ -297,10 +303,12 @@ import Foundation
         guard parent.isActive, isCurrent(), consent.enabled, consent.revision == role.expected.consentRevision else {
             throw CancellationError()
         }
+        try ordinaryWake.claimTarget()
         let registration = try await client.registerOrdinaryLiveActivityWake(purpose: parent, role: role, origin: origin,
             hostToken: hostToken, isCurrent: isCurrent)
         guard parent.isActive, isCurrent(), registeredRead == nil, registration.isCurrent,
               registration.purpose == parent.purposeID, registration.generation == parent.generation else { throw CancellationError() }
+        try ordinaryWake.registered(registration)
         registeredRead = RegisteredReadContinuation(parent: parent, owner: self,
             registrationIsCurrent: { registration.isCurrent })
     }

@@ -11243,7 +11243,7 @@ public final class DJConnectAppModel: ObservableObject {
         refreshAutomaticSurfaceDiscovery()
         refreshNeutralPairedTransport()
         #if os(iOS) && canImport(ActivityKit)
-        reconcileCurrentOrdinaryActivityTerminalTarget()
+        reconcileLiveActivityEnrollment()
         #endif
         if backendAvailable {
             clearRecoverableVoiceErrorIfNeeded()
@@ -13625,6 +13625,10 @@ public final class DJConnectAppModel: ObservableObject {
 
     private func refreshNeutralPairedTransport() {
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
+        #if os(iOS) && canImport(ActivityKit)
+        // Keep the paired receipt stable through role, origin and target.
+        guard ordinaryActivityEnrollment?.wakeTask == nil else { return }
+        #endif
         guard startBackgroundTasks, !monkeyTestingMode, !DJConnectLocalization.isQualificationProcess,
               isAppInForeground, !isDemoMode, !isPresentingLiveGuest, pairingStatus == .paired,
               neutralPairedTransportTask == nil,
@@ -13643,7 +13647,12 @@ public final class DJConnectAppModel: ObservableObject {
         }
         neutralPairedTransportRetryAfter = ContinuousClock.now.advanced(by: .seconds(120))
         neutralPairedTransportTask = Task { [weak self] in
-            defer { self?.neutralPairedTransportTask = nil }
+            defer {
+                self?.neutralPairedTransportTask = nil
+                #if os(iOS) && canImport(ActivityKit)
+                if current() { self?.reconcileLiveActivityEnrollment() }
+                #endif
+            }
             var stage = "Paired HTTPS verification"
             do {
                 try await client.validateNeutralTransportOrigin(expectedInstallationID: installation, isCurrent: current)
@@ -13670,9 +13679,6 @@ public final class DJConnectAppModel: ObservableObject {
                 }, reportPhase: { stage = "Paired push key \($0)" }, isCurrent: current)
                 guard current() else { return }
                 self.reconcileOrdinaryAlertChoices()
-                #if os(iOS) && canImport(ActivityKit)
-                self.reconcileCurrentOrdinaryActivityTerminalTarget()
-                #endif
             } catch {
                 if current() { self?.logPushRegistrationFailure(stage, error) }
                 // Incomplete or stale server/service state never opens a role.
@@ -15831,7 +15837,8 @@ public final class DJConnectAppModel: ObservableObject {
         }
         // No second authorization. In local HTTP mode this is still the exact
         // paired HTTPS origin that signed the Activity target, never a LAN URL.
-        guard current(), let (enrollment, token) = currentActivityEnrollment(identity: presentation),
+        guard current(), neutralPairedTransportTask == nil,
+              let (enrollment, token) = currentActivityEnrollment(identity: presentation),
               enrollment.wakeTask == nil, enrollment.wakeRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true,
               let runtime = enrollment.wakeAuthorization(token: token,
                   origin: neutralHTTPSOrigin(pairing: enrollment.scope.pairing)),
@@ -15856,8 +15863,9 @@ public final class DJConnectAppModel: ObservableObject {
                     consentRevision: revision, consentGeneration: consent,
                     intentIsCurrent: wakeIsCurrent)
             } catch {
-                // The exact runtime retains any consumed enrollment attempt.
-                self.log(.debug, "Live Activity background enrollment is unavailable")
+                // A failed role preflight can retry. A target with no receipt
+                // stays consumed and cannot silently mint another registration.
+                self.logPushRegistrationFailure("Live Activity background", error)
             }
         }
     }
