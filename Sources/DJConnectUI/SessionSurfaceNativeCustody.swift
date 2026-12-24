@@ -139,6 +139,11 @@ import DJConnectCore
 /// The foreground settings view is suspended on lock. A previously registered
 /// background wake can continue only for the same retained valid session.
 enum ActivityArtworkReadPolicy {
+    static func transient(_ code: URLError.Code) -> Bool {
+        [.networkConnectionLost, .notConnectedToInternet, .timedOut,
+         .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed].contains(code)
+    }
+
     static func allows(foreground: Bool, settingsActive: Bool, registeredWake: Bool,
                        paired: Bool, consentCurrent: Bool, sessionBound: Bool) -> Bool {
         paired && consentCurrent && sessionBound &&

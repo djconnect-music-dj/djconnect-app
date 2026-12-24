@@ -309,6 +309,80 @@ import Testing
         }
     }
 
+    @Test func resumptionRequiresTheExistingKeyAndFreshPairEvidenceAndNeverFallsBackToAttestation() throws {
+        let saved = try JSON.array([.string(hostInstallation), .string(nativeKey)]).canonicalData()
+        let reference = try OrdinaryHostWakeWire.NativeReference(saved: saved)
+        for malformed: JSON in [.array([]), .array([.string(hostInstallation)]),
+                .array([.string(hostInstallation), .string("bad")]),
+                .array([.string("other"), .string(nativeKey)]),
+                .array([.string(hostInstallation), .string(nativeKey), .bool(true)])] {
+            #expect(throws: DJConnectError.self) {
+                _ = try OrdinaryHostWakeWire.NativeReference(saved: malformed.canonicalData())
+            }
+        }
+        var challenge = witnessChallenge
+        challenge["first_role"] = .bool(false)
+        #expect(throws: DJConnectError.self) { _ = try witness(nil, challenge) }
+        #expect(throws: DJConnectError.self) {
+            _ = try OrdinaryHostWakeWire.Witness(reply(original, witnessChallenge), expected: expected,
+                started: .now, resume: reference, now: now)
+        }
+        let retained = try OrdinaryHostWakeWire.Witness(reply(original, challenge), expected: expected,
+            started: .now, resume: reference, now: now)
+        let offer = try OrdinaryHostWakeWire.Offer(JSON.object(offerFields).canonicalData(), witness: retained, now: now)
+        let request = try #require(JSON.parse(offer.request(nativeKey: nativeKey, neutralKey: neutralKey,
+            hostInstallation: hostInstallation), maximumBytes: 4096).object)
+        #expect(request["resume"] == .bool(true))
+        #expect(request["selected_ha_origin_sha256"] == .string(originDigest))
+        #expect(request["role_operation_id"] == nil)
+        #expect(throws: DJConnectError.self) {
+            _ = try offer.request(nativeKey: nativeKey, neutralKey: neutralKey, hostInstallation: operation)
+        }
+        let resumed = roleChallenge.merging(["resume": .bool(true),
+            "selected_ha_origin_sha256": .string(originDigest)]) { _, new in new }
+        func checked(_ challenge: [String: JSON]) throws -> OrdinaryHostWakeWire.Role {
+            try .init(reply(original, challenge), offer: offer, nativeKey: nativeKey,
+                      hostInstallation: hostInstallation, now: now)
+        }
+        #expect(throws: DJConnectError.self) { _ = try checked(roleChallenge) }
+        #expect(throws: DJConnectError.self) { _ = try role(nil, resumed) }
+        for (field, value) in [("resume", .bool(false)), ("selected_ha_origin_sha256", .string(authorization)),
+            ("native_key_id_b64", .string(neutralKey)), ("host_installation_id", .string(operation)),
+            ("expires_at_ms", .integer(now)), ("previous_role_operation_id", .string(roleID))] as [(String, JSON)] {
+            #expect(throws: DJConnectError.self) { _ = try checked(resumed.merging([field: value]) { _, new in new }) }
+        }
+        let verified = try checked(resumed)
+        let transcript = try JSON.array([.string("DJC-HOST-WAKE-ORDINARY-NATIVE-ROLE-RESUME-V1"), .string("POST"),
+            .string("/v1/push/host-app-wake/enrollment/ordinary/native/complete"),
+            .object(resumed), .object(original)]).canonicalData()
+        #expect(verified.clientDataHash == Data(SHA256.hash(data: transcript)))
+        let publicSPKI = Data(repeating: 1, count: 91)
+        let body = try #require(JSON.parse(verified.resume(key: neutralKey, publicSPKI: publicSPKI,
+            assertion: Data([1]), nativeAssertion: Data([2])), maximumBytes: 4096).object)
+        #expect(Set(body.keys) == ["contract_version", "operation_id", "neutral_apple_proof", "native_assertion_b64"])
+        #expect(body["native_assertion_b64"] == .string("Ag=="))
+        #expect(throws: DJConnectError.self) {
+            _ = try verified.complete(key: neutralKey, publicSPKI: publicSPKI, assertion: Data([1]), attestation: Data([2]))
+        }
+        #expect(throws: DJConnectError.self) {
+            _ = try role().resume(key: neutralKey, publicSPKI: publicSPKI, assertion: Data([1]), nativeAssertion: Data([2]))
+        }
+        #expect(throws: DJConnectError.self) {
+            _ = try verified.resume(key: nativeKey, publicSPKI: publicSPKI, assertion: Data([1]), nativeAssertion: Data([2]))
+        }
+        #expect(throws: DJConnectError.self) {
+            _ = try verified.resume(key: neutralKey, publicSPKI: publicSPKI, assertion: Data([1]),
+                                    nativeAssertion: Data(repeating: 1, count: 2049))
+        }
+        #expect(try verified.verify(JSON.object(receipt).canonicalData(), now: now).operationID == roleID)
+        for (field, value) in [("consent_generation", .string(operation)), ("session_binding_sha256", .string(authorization)),
+                ("role_core_key_thumbprint", .string(authorization)),
+                ("original_authorize_request_sha256", .string(coreThumbprint))] as [(String, JSON)] {
+            let modified = receipt.merging([field: value]) { _, new in new }
+            #expect(throws: DJConnectError.self) { _ = try verified.verify(JSON.object(modified).canonicalData(), now: now) }
+        }
+    }
+
     @Test func refusesWrongScopePredecessorKeyExpiryAndTargetClaims() throws {
         var altered = original
         for (field, value) in [("session_binding_sha256", .string(authorization)), ("consent_generation", .string(operation)),

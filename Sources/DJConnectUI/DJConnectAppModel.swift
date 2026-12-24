@@ -3217,7 +3217,7 @@ public final class DJConnectAppModel: ObservableObject {
     private var replyFocus: (locator: AskDJReplyLocator, epoch: UUID, serverID: String, requestID: UUID)?
     private static let askDJReplyOriginsKey = "DJConnectAskDJReplyOrigins.v1"
     private var pendingMomentPairing: UUID?
-    private var lastOpenedMoment: DJConnectWatchMomentOpenIntent?
+    private var momentTapGeneration = UUID()
     private static let momentNotificationsKey = "DJConnectMomentNotificationsEnabled"
     private static let pushSetupCompletedKey = "DJConnectFirstSessionPushSetupCompleted"
     var completedFirstSessionPushSetup: Bool { defaults.bool(forKey: Self.pushSetupCompletedKey) }
@@ -3410,9 +3410,10 @@ public final class DJConnectAppModel: ObservableObject {
     private var directActivityWake: (runtime: DJConnectDirectSessionRuntime,
                                      target: DJConnectSessionSurfaceActivityController.NativeTarget,
                                      consent: RegisteredHostWakeRefreshOwner.ActivityConsent)?
-    private var ordinaryActivityWakeTask: Task<Void, Never>?
-    private var ordinaryActivityWakeRetryAfter: ContinuousClock.Instant?
-    private struct OrdinaryActivityScope: Equatable, Sendable {
+    private var ordinaryActivityEnrollment: OrdinaryActivityEnrollment?
+    #endif
+
+    struct OrdinaryActivityScope: Equatable, Sendable {
         let origin: URL
         let installation: String
         let pairing: String
@@ -3426,9 +3427,15 @@ public final class DJConnectAppModel: ObservableObject {
         let updateScope: DJConnectOrdinaryLiveActivityUpdateScope?
     }
 
-    @MainActor private final class OrdinaryActivityEnrollment {
+    @MainActor final class OrdinaryActivityEnrollment {
         let scope: OrdinaryActivityScope
-        var runtime: DJConnectDirectSessionRuntime?
+        // The runtime retains its generation. Never retain the enrollment
+        // itself through that edge or a withdrawn target keeps its token.
+        let generation = NSObject()
+        private(set) var retired = false
+        private(set) var runtime: DJConnectDirectSessionRuntime?
+        var wakeTask: Task<Void, Never>?
+        var wakeRetryAfter: ContinuousClock.Instant?
         var task: Task<Void, Never>?
         var attemptIsCurrent: (@MainActor @Sendable () -> Bool)?
         var deferredExpiry: SessionSurfaceNativeCustody.Ticket?
@@ -3439,15 +3446,52 @@ public final class DJConnectAppModel: ObservableObject {
 
         init(scope: OrdinaryActivityScope) { self.scope = scope }
 
+        // Both children must use the original paired purpose. A closed or
+        // uncertain parent is terminal, even if the same token appears again.
+        func authorization(_ create: () throws -> DJConnectDirectSessionRuntime) throws -> DJConnectDirectSessionRuntime {
+            guard !retired else { throw CancellationError() }
+            if let runtime { return runtime }
+            let original = try create()
+            runtime = original
+            return original
+        }
+
+        func wakeAuthorization(token: DJConnectActivityPushToken, origin: URL?,
+            nowMilliseconds: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> DJConnectDirectSessionRuntime? {
+            guard !retired, origin == scope.origin, origin?.scheme == "https",
+                  token.activityID == scope.activityID, token.presentationID == scope.presentationID,
+                  let registration, registration.target.matchesDeliveryTarget(token),
+                  registration.receipt.isCurrent(updateScope: scope.updateScope, nowMilliseconds: nowMilliseconds),
+                  let runtime, runtime.phase == .active || runtime.phase == .suspended else { return nil }
+            return runtime
+        }
+
+        /// A wake racing a foreground read may briefly wait for its slot.
+        /// Never publish under the foreground request's earlier authority.
+        func claimArtwork(registeredWake: Bool, live: @MainActor () -> Bool) async -> Bool {
+            for delay in [0, 100, 300, 600] {
+                if delay > 0 {
+                    guard registeredWake else { return false }
+                    do { try await Task.sleep(for: .milliseconds(delay)) } catch { return false }
+                }
+                guard !Task.isCancelled, !retired, live() else { return false }
+                if !readingArtwork {
+                    readingArtwork = true
+                    return true
+                }
+            }
+            return false
+        }
+
         func retire() {
+            retired = true
+            registration = nil
+            wakeTask?.cancel()
             artworkObserver?.cancel()
             task?.cancel()
             runtime?.retire()
         }
     }
-
-    private var ordinaryActivityEnrollment: OrdinaryActivityEnrollment?
-    #endif
     private final class DirectSessionOwnerGeneration {}
     private var directSessionOwnerGeneration = DirectSessionOwnerGeneration()
     private var directSessionOwnerScope: DirectSessionScope?
@@ -4241,6 +4285,12 @@ public final class DJConnectAppModel: ObservableObject {
             }) {
                 self.retireDirectSessionRuntimes()
             }
+            #if os(iOS) && canImport(ActivityKit)
+            if let activity = self.ordinaryActivityEnrollment, activity.scope.binding != response?.binding {
+                self.withdrawDirectActivityPlaybackRendering()
+                activity.retire()
+            }
+            #endif
             let style = response.map(CurrentInsightProfileStyle.init)
             if self.currentInsightObservedProfileStyle != style {
                 self.currentInsightObservedProfileStyle = style
@@ -4951,6 +5001,9 @@ public final class DJConnectAppModel: ObservableObject {
         sessionForYou.reconcile()
         directSessionAttemptEpoch = UUID()
         for runtime in directSessionRuntimes.values { runtime.suspend() }
+        #if os(iOS) && canImport(ActivityKit)
+        ordinaryActivityEnrollment?.runtime?.suspend()
+        #endif
         sessionSurfaceNativeCustody.suspend() // Fence already queued foreground starts immediately.
     }
 
@@ -7780,6 +7833,7 @@ public final class DJConnectAppModel: ObservableObject {
 
     public func performHomeScreenAction(_ action: DJConnectHomeScreenAction) {
         cancelAskDJReplyNavigation()
+        cancelMomentTapNavigation()
         aboutAICostsNavigationRequest = action == .aiCosts ? UUID() : nil
         homeScreenActionRequest = DJConnectHomeScreenActionRequest(action: action)
         switch action {
@@ -15259,12 +15313,12 @@ public final class DJConnectAppModel: ObservableObject {
                     }
                 } else {
                     try? DJConnectWidgetPushToken.replace(nil, in: shared)
-                    observeNativePushToken(nil, role: .widget, target: [:], binding: context.binding, session: sessionID)
+                    nativeWidgetPushOwner.withdrawLocally() // Confirmed absence or disabled updates.
                 }
             }
         } catch {
             guard isCurrentNativePushInventory(inventoryAttempt, role: .widget) else { return }
-            nativeWidgetPushOwner.withdrawLocally() // Unknown OS state closes local custody, never a remote grant.
+            nativeWidgetPushOwner.suspendOnlineWidget() // Unknown inventory, no permission to render.
             directSessionSelected[DJConnectPassiveSurface.widget.rawValue]?.suspend()
             if context.widgetUpdatesEnabled, passiveSurfaces.enabled(.widget) { widgetConfigured = true }
         }
@@ -15751,8 +15805,9 @@ public final class DJConnectAppModel: ObservableObject {
         let sessionID = session.id
         let binding = settings.binding
         let tokenEpoch = hostWakeAPNSTokenEpoch
+        let attemptEpoch = directSessionAttemptEpoch
         let current: @MainActor @Sendable () -> Bool = { [weak self, weak target] in
-            guard let self, let target else { return false }
+            guard let self, let target, self.directSessionAttemptEpoch == attemptEpoch else { return false }
             if let ordinaryConsentRevision {
                 guard let intent = self.liveActivityConsentIntent, intent.enabled,
                       intent.pairing == self.nativePushConsentPairing, intent.operationID == consent,
@@ -15774,20 +15829,32 @@ public final class DJConnectAppModel: ObservableObject {
             requestOriginalHostWake(using: owner, intentIsCurrent: current)
             return
         }
-        guard ordinaryActivityWakeTask == nil, ordinaryActivityWakeRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true,
-              directActivityWake?.runtime.hasRegisteredHostWakeRead != true,
-              let installation = defaults.string(forKey: haInstallIDKey)
-        else { return }
-        guard current(), let runtime = try? prepareDirectSessionRuntime(surface: .liveActivity, lockedDisplay: true) else { return }
+        // No second authorization. In local HTTP mode this is still the exact
+        // paired HTTPS origin that signed the Activity target, never a LAN URL.
+        guard current(), let (enrollment, token) = currentActivityEnrollment(identity: presentation),
+              enrollment.wakeTask == nil, enrollment.wakeRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true,
+              let runtime = enrollment.wakeAuthorization(token: token,
+                  origin: neutralHTTPSOrigin(pairing: enrollment.scope.pairing)),
+              directSessionSelected[DJConnectPassiveSurface.liveActivity.rawValue] === runtime,
+              !runtime.hasRegisteredHostWakeRead else { return }
+        let wakeIsCurrent: @MainActor @Sendable () -> Bool = { [weak self, weak enrollment, weak runtime] in
+            guard current(), let self, let enrollment, let runtime,
+                  let (owner, observed) = self.currentActivityEnrollment(identity: presentation),
+                  owner === enrollment, observed.matchesDeliveryTarget(token),
+                  self.directSessionSelected[DJConnectPassiveSurface.liveActivity.rawValue] === runtime else { return false }
+            return owner.wakeAuthorization(token: observed,
+                origin: self.neutralHTTPSOrigin(pairing: owner.scope.pairing)) === runtime
+        }
         directActivityWake = (runtime, target, .init(generation: consent))
-        ordinaryActivityWakeRetryAfter = ContinuousClock.now.advanced(by: .seconds(30))
-        ordinaryActivityWakeTask = Task { [weak self] in
-            guard let self else { return }
-            defer { self.ordinaryActivityWakeTask = nil }
+        enrollment.wakeRetryAfter = ContinuousClock.now.advanced(by: .seconds(30))
+        enrollment.wakeTask = Task { [weak self, weak enrollment] in
+            guard let self, let enrollment else { return }
+            defer { enrollment.wakeTask = nil }
             do {
-                try await runtime.enrollOrdinaryLiveActivityWake(installation: installation, hostToken: hostToken,
+                guard wakeIsCurrent() else { return }
+                try await runtime.enrollOrdinaryLiveActivityWake(installation: enrollment.scope.installation, hostToken: hostToken,
                     consentRevision: revision, consentGeneration: consent,
-                    intentIsCurrent: current)
+                    intentIsCurrent: wakeIsCurrent)
             } catch {
                 // The exact runtime retains any consumed enrollment attempt.
                 self.log(.debug, "Live Activity background enrollment is unavailable")
@@ -15810,7 +15877,7 @@ public final class DJConnectAppModel: ObservableObject {
     private func currentActivityEnrollment(identity: String)
         -> (OrdinaryActivityEnrollment, DJConnectActivityPushToken)? {
         guard !isPresentingLiveGuest, !privateSurfaceFallbackSuppressed, sessionSurfaceIdentity == identity,
-              let enrollment = ordinaryActivityEnrollment, enrollment.scope.presentationID == identity,
+              let enrollment = ordinaryActivityEnrollment, !enrollment.retired, enrollment.scope.presentationID == identity,
               let pairing = nativePushConsentPairing, enrollment.scope.pairing == pairing,
               enrollment.scope.origin == neutralHTTPSOrigin(pairing: pairing),
               enrollment.scope.installation == defaults.string(forKey: haInstallIDKey),
@@ -15874,18 +15941,33 @@ public final class DJConnectAppModel: ObservableObject {
             enrollment = .init(scope: scope)
             ordinaryActivityEnrollment = enrollment
         }
+        guard !enrollment.retired else { return }
+        if let registration = enrollment.registration,
+           !registration.receipt.isCurrent(updateScope: scope.updateScope) {
+            // Neither the same token nor its successor can extend an expired original.
+            withdrawDirectActivityPlaybackRendering()
+            enrollment.retire()
+            return
+        }
         guard enrollment.task == nil,
               enrollment.registration?.target.matchesDeliveryTarget(token) != true,
               enrollment.retryAfter.map({ ContinuousClock.now >= $0 }) ?? true else { return }
 
+        // Withdrawal still needs the original authenticated pair after the
+        // user revokes consent. Only positive work also requires ownsScope.
+        let paired: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.nativePushConsentPairing == scope.pairing &&
+                self.neutralHTTPSOrigin(pairing: scope.pairing) == scope.origin &&
+                self.defaults.string(forKey: self.haInstallIDKey) == scope.installation
+        }
         let ownsScope: @MainActor @Sendable () -> Bool = { [weak self, weak enrollment, weak native] in
-            guard let self, let enrollment, let native, self.ordinaryActivityEnrollment === enrollment,
+            guard let self, let enrollment, !enrollment.retired, let native, self.ordinaryActivityEnrollment === enrollment,
                   native.originalPresentationGeneration == scope.presentationGeneration,
-                  self.isAppInForeground, !self.isDemoMode, !self.isPresentingLiveGuest,
-                  !self.privateSurfaceFallbackSuppressed, self.nativePushConsentPairing == scope.pairing,
-                  self.neutralHTTPSOrigin(pairing: scope.pairing) == scope.origin,
-                  self.profileDJSettings.active, self.profileDJSettingsBoundOwner == profileOwner,
-                  self.profileDJSettings.response?.binding == scope.binding,
+                  !self.isDemoMode, !self.isPresentingLiveGuest, !self.privateSurfaceFallbackSuppressed, paired(),
+                  self.profileDJSettingsBoundOwner == profileOwner,
+                  let settings = self.profileDJSettings.response, settings.isValid, settings.binding == scope.binding,
+                  settings.snapshot.session?.session_id == scope.session,
                   self.activeDJSession?.id == scope.session, self.activeDJSession?.runtimeState == "active",
                   let intent = self.liveActivityConsentIntent, intent.enabled, intent.pairing == scope.pairing,
                   intent.operationID == scope.consent, intent.confirmedRevision == scope.revision,
@@ -15894,8 +15976,19 @@ public final class DJConnectAppModel: ObservableObject {
             return self.sessionSurfaceIdentity == native.presentationID
                 && DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: native.presentationID) === native
         }
+        // Suspension cancels each positive foreground operation. Only a
+        // separately acknowledged wake can retain the original in background.
+        let foreground: @MainActor @Sendable () -> (@MainActor @Sendable () -> Bool) = { [weak self] in
+            let epoch = self?.directSessionAttemptEpoch
+            return { [weak self] in
+                guard let self else { return false }
+                return self.directSessionAttemptEpoch == epoch && self.isAppInForeground &&
+                    self.profileDJSettings.active && ownsScope()
+            }
+        }
+        let attempt = foreground()
         let current: @MainActor @Sendable () -> Bool = {
-            ownsScope() && DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: token.presentationID)?
+            attempt() && DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: token.presentationID)?
                 .matchesDeliveryTarget(token) == true
         }
         guard current() else { return }
@@ -15905,7 +15998,7 @@ public final class DJConnectAppModel: ObservableObject {
             attributesUTF8: native.originalAttributes)
         enrollment.retryAfter = ContinuousClock.now.advanced(by: .seconds(30))
         enrollment.attemptIsCurrent = current
-        enrollment.task = Task { [weak self, weak enrollment] in
+        enrollment.task = Task { [weak self, weak enrollment, weak native] in
             guard let self, let enrollment else { return }
             defer {
                 enrollment.task = nil
@@ -15927,18 +16020,23 @@ public final class DJConnectAppModel: ObservableObject {
                     session: scope.session, consentRevision: scope.revision, isCurrent: current)
                 guard current() else { return }
                 stage = "Live Activity session authorization"
-                let runtime: DJConnectDirectSessionRuntime
-                if let retained = enrollment.runtime {
-                    runtime = retained
-                } else {
-                    runtime = try DJConnectDirectSessionRuntime(client: client, sessionID: scope.session,
-                        surface: .liveActivity, lockedDisplay: true, sourceOwner: self, sourceGeneration: enrollment,
-                        pairedIsCurrent: ownsScope, ownerIsCurrent: ownsScope, captureAttempt: { ownsScope })
-                    enrollment.runtime = runtime
+                let runtime = try enrollment.authorization {
+                    try DJConnectDirectSessionRuntime(client: client, sessionID: scope.session,
+                        surface: .liveActivity, lockedDisplay: true, sourceOwner: self, sourceGeneration: enrollment.generation,
+                        pairedIsCurrent: paired, ownerIsCurrent: ownsScope, captureAttempt: foreground,
+                        captureHostWakeAttempt: { [weak self] in
+                            // The UIApplication token may arrive after ActivityKit's token.
+                            guard let self, let hostToken = self.hostWakeOriginalAPNSToken else { return { false } }
+                            let epoch = self.hostWakeAPNSTokenEpoch
+                            return { [weak self] in
+                                guard let self else { return false }
+                                return self.hostWakeAPNSTokenEpoch == epoch && self.hostWakeOriginalAPNSToken == hostToken &&
+                                    self.retainsHostWakeConsent(.liveActivityUpdate, generation: scope.consent) && ownsScope()
+                            }
+                        })
                 }
-                if runtime.phase == .idle {
-                    try await runtime.begin()
-                }
+                if runtime.phase == .idle { try await runtime.begin() }
+                guard current() else { return }
                 stage = "Live Activity target"
                 let registration = try await runtime.registerOrdinaryLiveActivity(target: target,
                     installation: scope.installation, readiness: readiness, consentRevision: scope.revision,
@@ -15946,6 +16044,8 @@ public final class DJConnectAppModel: ObservableObject {
                     updateScope: scope.updateScope, intentIsCurrent: current)
                 guard current() else { return }
                 enrollment.registration = (token, registration)
+                enrollment.retryAfter = nil
+                self.directSessionSelected[DJConnectPassiveSurface.liveActivity.rawValue] = runtime
                 if scope.updateScope == .privateExistingActivityPlayback,
                    let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
                    let permission = DJConnectDirectActivityPlaybackPermission(presentationID: token.presentationID,
@@ -15957,8 +16057,8 @@ public final class DJConnectAppModel: ObservableObject {
                             _ = await self?.readCurrentActivityArtwork()
                         }
                     }
-                    self.reconcileLiveActivityEnrollment()
                 }
+                self.reconcileLiveActivityEnrollment()
             } catch {
                 if current() { self.logPushRegistrationFailure(stage, error) }
                 // A failed availability check can recover without a new SDK claim.
@@ -18365,31 +18465,38 @@ public final class DJConnectAppModel: ObservableObject {
         sessionHistory.reportMomentNotificationUnavailable()
     }
 
+    private func cancelMomentTapNavigation() {
+        momentTapGeneration = UUID()
+        pendingMomentOpen = nil
+        pendingMomentPairing = nil
+    }
+
     public func queueMomentOpen(_ intent: DJConnectWatchMomentOpenIntent) {
-        guard canHandleMomentNotificationTap,
-              pendingMomentOpen != intent, lastOpenedMoment != intent else { return }
+        guard canHandleMomentNotificationTap, pendingMomentOpen != intent,
+              !sessionHistory.isShowingNotificationMoment(intent) else { return }
         guard intent.canRequestOriginalHistory() else {
             reportUnavailableMomentNotification()
             return
         }
         cancelAskDJReplyNavigation()
+        momentTapGeneration = UUID()
         pendingMomentPairing = pairingTaskGeneration
         pendingMomentOpen = intent
     }
 
     func openPendingMoment(_ intent: DJConnectWatchMomentOpenIntent) async {
+        let generation = momentTapGeneration
         func sameTapScope() -> Bool {
             !Task.isCancelled && momentNotificationsEnabled && canRefreshSessionHistory &&
-                pendingMomentPairing == pairingTaskGeneration && pendingMomentOpen == intent
+                momentTapGeneration == generation && pendingMomentPairing == pairingTaskGeneration && pendingMomentOpen == intent
         }
         func isCurrent() -> Bool {
             sameTapScope() && intent.canRequestOriginalHistory()
         }
         guard sameTapScope() else { return }
         defer {
-            if !Task.isCancelled, pendingMomentOpen == intent {
-                pendingMomentOpen = nil
-                pendingMomentPairing = nil
+            if !Task.isCancelled, momentTapGeneration == generation, pendingMomentOpen == intent {
+                cancelMomentTapNavigation()
             }
         }
         guard isCurrent() else {
@@ -18402,9 +18509,7 @@ public final class DJConnectAppModel: ObservableObject {
             sessionHistory.reportMomentNotificationUnavailable()
             return
         }
-        if await sessionHistory.openNotificationMoment(intent, isCurrent: isCurrent) {
-            lastOpenedMoment = intent
-        } else if sameTapScope() {
+        if !(await sessionHistory.openNotificationMoment(intent, isCurrent: isCurrent)), sameTapScope() {
             sessionHistory.reportMomentNotificationUnavailable()
         }
     }
@@ -18486,8 +18591,7 @@ public final class DJConnectAppModel: ObservableObject {
                         return true
                     }
                     if pendingAskDJReply != reply, replyFocus?.locator != reply {
-                        pendingMomentOpen = nil
-                        pendingMomentPairing = nil
+                        cancelMomentTapNavigation()
                         dismissPrivateAskDJNotice()
                         clearAskDJReplyFocus()
                         pendingAskDJReply = reply
@@ -18518,10 +18622,6 @@ public final class DJConnectAppModel: ObservableObject {
             log(.debug, "Live Activity artwork skipped; reason=missing_registered_target")
             return false
         }
-        guard !enrollment.readingArtwork else {
-            log(.debug, "Live Activity artwork skipped; reason=read_in_progress")
-            return false
-        }
         let scope = enrollment.scope
         let live: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self, !Task.isCancelled, self.ordinaryActivityEnrollment === enrollment,
@@ -18548,12 +18648,14 @@ public final class DJConnectAppModel: ObservableObject {
                   DJConnectSessionSurfaceActivityController.currentNativePushToken(presentationID: scope.presentationID)?
                     .matchesDeliveryTarget(registration.target) == true else { return false }
             guard let wake else { return true }
-            return self.directActivityWake?.runtime === wake && self.directActivityWake?.target === target &&
+            return enrollment.runtime === wake &&
+                self.directActivityWake?.runtime === wake && self.directActivityWake?.target === target &&
                 self.directActivityWake?.consent.retains(scope.consent) == true && wake.hasRegisteredHostWakeRead &&
                 self.directSessionSelected[DJConnectPassiveSurface.liveActivity.rawValue] === wake
         }
-        enrollment.readingArtwork = true
+        guard await enrollment.claimArtwork(registeredWake: wake != nil, live: live) else { return false }
         defer { enrollment.readingArtwork = false }
+        var retriedNetworkRead = false
         let client = DJConnectClient(baseURL: scope.origin, identity: identity, tokenStore: tokenStore)
         for delay in [0, 400, 1000, 2000] {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
@@ -18590,6 +18692,10 @@ public final class DJConnectAppModel: ObservableObject {
             } catch DJConnectError.server(statusCode: 404, message: _) {
                 self.log(.debug, "Live Activity artwork unavailable; http=404")
                 continue
+            } catch let error as URLError where !retriedNetworkRead && ActivityArtworkReadPolicy.transient(error.code) {
+                guard current() else { return false }
+                retriedNetworkRead = true
+                continue // Same bounded cover loop. No SDK or registration replay.
             } catch {
                 if current() {
                     let reason: String

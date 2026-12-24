@@ -498,7 +498,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private let watchWidgetRegistrationInstance = UUID().uuidString
     private var preparedWatchWidgetSource: String?
     private var preparedWatchWidgetEvidence: DJConnectClient.WidgetFirstKeyEvidence?
-    private var watchWidgetPreparation: (source: String, operation: String, firstKeyOperation: String)?
+    private var watchWidgetPreparation: (source: String, operation: String, evidence: DJConnectClient.WidgetFirstKeyEvidence)?
     private var watchWidgetEnrollmentRetryAfter = Date.distantPast
     private typealias WatchWidgetPushChoice = DJConnectWatchWidgetConsent.PushChoice
     @AppStorage("DJConnectWatchWidgetPushChoice.v1") private var watchWidgetPushChoiceData: Data?
@@ -1248,6 +1248,13 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
 
     private func clearOwnWatchWidget() {
         watchWidgetEnrollmentTask?.cancel()
+        if watchWidgetGrant != nil {
+            watchWidgetOnlinePushOwner.withdrawWatchWidgetGrant(preparedWatchWidgetEvidence)
+            DJConnectWidgetOnlineRead.withdraw()
+            preparedWatchWidgetSource = nil
+            preparedWatchWidgetEvidence = nil
+            watchWidgetPreparation = nil
+        }
         watchWidgetEpoch = UUID(); watchWidgetScope = nil; watchWidgetGrant = nil
         watchWidgetDeliverySequence = nil
         withdrawWatchWidgetPixels()
@@ -1545,6 +1552,12 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 let source = fields.map { "\($0.utf8.count):\($0)" }.joined()
                 let reference = SHA256.hash(data: Data(source.utf8))
                     .map { String(format: "%02x", $0) }.joined()
+                guard let registrationScope = DJConnectSurfacePushTaskOwner.Scope(
+                    installation: scope.owner, binding: scope.binding, sessionID: scope.session, origin: baseURL,
+                    deviceID: client.identity.deviceID, clientType: "watchos", consentGeneration: choice.operationID)
+                else { return }
+                self.watchWidgetOnlinePushOwner.bind(registrationScope)
+                let rejected = self.watchWidgetOnlinePushOwner.rejectedOnlinePublicationID
                 if self.watchWidgetOnlinePushOwner.retireExpiredOnlineRegistration() {
                     self.watchWidgetPreparation = nil
                     self.preparedWatchWidgetEvidence = nil
@@ -1558,17 +1571,31 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                               renewed.enabled, renewed.epoch == consentEpoch, renewed.revision == consent.revision else { return }
                     }
                     phase = "first key"
-                    let evidence = try await client.enrollWidgetFirstKey(sourceReference: reference,
-                        renewedRegistration: choice.firstKeyRenewalOperationID, verifiedOrigin: baseURL,
-                        apnsEnvironment: environment,
-                        installationProof: { [weak self] in
-                        guard let self, current() else { throw CancellationError() }
-                        let proof: String = try await self.sendCompanionHARequest(.watchWidgetBootstrap,
-                            payload: DJConnectWatchWidgetBootstrap(sessionID: scope.session, binding: scope.binding,
-                                grantID: grant, environment: environment))
-                        guard current() else { throw CancellationError() }
-                        return proof
-                    }, reportPhase: { phase = $0 }, isCurrent: current)
+                    let evidence: DJConnectClient.WidgetFirstKeyEvidence
+                    if let rejected, let preparation = self.watchWidgetPreparation,
+                       preparation.source == reference, preparation.evidence.supersedesWidgetPublication(rejected) {
+                        evidence = preparation.evidence
+                    } else {
+                        evidence = try await client.enrollWidgetFirstKey(sourceReference: reference,
+                            renewedRegistration: choice.firstKeyRenewalOperationID, verifiedOrigin: baseURL,
+                            apnsEnvironment: environment,
+                            installationProof: { [weak self] in
+                                guard let self, current() else { throw CancellationError() }
+                                let proof: String = try await self.sendCompanionHARequest(.watchWidgetBootstrap,
+                                    payload: DJConnectWatchWidgetBootstrap(sessionID: scope.session, binding: scope.binding,
+                                        grantID: grant, environment: environment))
+                                guard current() else { throw CancellationError() }
+                                return proof
+                        }, reportPhase: { phase = $0 }, isCurrent: current)
+                    }
+                    guard current(), self.watchWidgetOnlinePushOwner.rejectedOnlinePublicationID == rejected else { return }
+                    if let rejected, !evidence.supersedesWidgetPublication(rejected) { return }
+                    if self.watchWidgetPreparation?.source != reference
+                        || self.watchWidgetPreparation?.evidence.operationID != evidence.operationID
+                        || self.watchWidgetPreparation?.evidence.projectPublicationID != evidence.projectPublicationID {
+                        self.watchWidgetPreparation = (reference,
+                            DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)), evidence)
+                    }
                     phase = "consent readback"
                     let confirmed = try await client.readWidgetPushConsent(negotiatingEpoch: true, isCurrent: current)
                     guard current(), let persisted = self.watchWidgetPushChoice, persisted.operationID == choice.operationID,
@@ -1580,23 +1607,24 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                         return
                     }
                     phase = "surface preparation"
-                    if self.watchWidgetPreparation?.source != reference
-                        || self.watchWidgetPreparation?.firstKeyOperation != evidence.operationID {
-                        self.watchWidgetPreparation = (reference,
-                            DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000)),
-                            evidence.operationID)
-                    }
                     guard let operation = self.watchWidgetPreparation?.operation else { return }
                     try await client.prepareNativeWidgetSurface(sessionID: scope.session, operationID: operation, isCurrent: current)
-                    guard current() else { return }
+                    guard current(), self.watchWidgetPreparation?.operation == operation,
+                          self.watchWidgetOnlinePushOwner.rejectedOnlinePublicationID == rejected else { return }
+                    if rejected != nil {
+                        guard self.watchWidgetOnlinePushOwner.acceptReplacementPreparation(evidence) else { return }
+                    }
                     self.preparedWatchWidgetSource = reference
                     self.preparedWatchWidgetEvidence = evidence
+                    if rejected != nil {
+                        // Never submit the inventory captured before the new grant was confirmed.
+                        self.watchWidgetEnrollmentRetryAfter = .distantPast
+                        guard let fresh = try await Self.currentOwnWatchWidgetPushToken(environment: environment),
+                              current(), fresh.signedEnvironment == environment, fresh.token == token.token else { return }
+                    }
                 }
                 let operatingSystem = ProcessInfo.processInfo.operatingSystemVersion
-                guard let registrationScope = DJConnectSurfacePushTaskOwner.Scope(
-                    installation: scope.owner, binding: scope.binding, sessionID: scope.session, origin: baseURL,
-                    deviceID: client.identity.deviceID, clientType: "watchos", consentGeneration: choice.operationID),
-                      let candidate = DJConnectSurfacePushTaskOwner.Candidate(role: .widget, token: token.token,
+                guard let candidate = DJConnectSurfacePushTaskOwner.Candidate(role: .widget, token: token.token,
                         platform: "watchos",
                         osVersion: "\(operatingSystem.majorVersion).\(operatingSystem.minorVersion).\(operatingSystem.patchVersion)",
                         environment: environment.rawValue, target: [
@@ -1605,11 +1633,22 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                             "extension_bundle_id": DJConnectWatchWidgetPushToken.extensionBundleID,
                             "widget_kind": DJConnectWatchWidgetPushToken.widgetKind,
                         ]) else { return }
-                self.watchWidgetOnlinePushOwner.bind(registrationScope)
                 self.watchWidgetOnlinePushOwner.observe(candidate)
                 self.watchWidgetOnlinePushOwner.registerOnline(using: client,
                     observationGeneration: self.watchWidgetOnlinePushOwner.observationGeneration,
-                    lockedDisplay: true, reportPhase: { [weak self] result in
+                    lockedDisplay: true, evidence: self.preparedWatchWidgetEvidence,
+                    onRejection: { [weak self] in
+                        guard let self, current(), self.preparedWatchWidgetSource == reference else { return }
+                        self.preparedWatchWidgetSource = nil
+                        self.preparedWatchWidgetEvidence = nil
+                        self.watchWidgetPreparation = nil
+                        self.watchWidgetEnrollmentRetryAfter = .distantPast
+                        DJConnectWidgetOnlineRead.withdraw()
+                        Task { [weak self] in
+                            guard current() else { return }
+                            await self?.refreshOwnWatchWidget()
+                        }
+                    }, reportPhase: { [weak self] result in
                         switch result {
                         case .registered:
                             self?.appendDiagnosticLog("Smart Stack push: registration and read access confirmed", level: .debug)

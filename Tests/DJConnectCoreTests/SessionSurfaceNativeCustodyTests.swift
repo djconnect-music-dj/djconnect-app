@@ -742,6 +742,35 @@ private final class NativeSurfaceObservationWire: URLProtocol, @unchecked Sendab
 }
 
 extension SessionSurfaceNativeCustodyTests {
+    @Test func registeredArtworkWaitsForForegroundReleaseAndRechecksAuthority() async throws {
+        let scope = DJConnectAppModel.OrdinaryActivityScope(origin: try #require(URL(string: "https://paired.invalid")),
+            installation: "install", pairing: "pair", binding: "profile", session: "session", consent: UUID(),
+            revision: 1, activityID: "activity", presentationID: "presentation", presentationGeneration: "generation",
+            updateScope: .privateExistingActivityPlayback)
+        let enrollment = DJConnectAppModel.OrdinaryActivityEnrollment(scope: scope)
+        #expect(await enrollment.claimArtwork(registeredWake: false, live: { true }))
+        #expect(!(await enrollment.claimArtwork(registeredWake: false, live: { true })))
+        var checks = 0
+        let revoked = await enrollment.claimArtwork(registeredWake: true) {
+            checks += 1
+            if checks == 2 { enrollment.readingArtwork = false }
+            return checks == 1
+        }
+        #expect(!revoked && !enrollment.readingArtwork)
+        enrollment.readingArtwork = true
+        checks = 0
+        let resumed = await enrollment.claimArtwork(registeredWake: true) {
+            checks += 1
+            if checks == 2 { enrollment.readingArtwork = false }
+            return true
+        }
+        #expect(resumed && checks == 2)
+        #expect(ActivityArtworkReadPolicy.transient(.cannotFindHost))
+        #expect(ActivityArtworkReadPolicy.transient(.networkConnectionLost))
+        #expect(!ActivityArtworkReadPolicy.transient(.cancelled))
+        #expect(!ActivityArtworkReadPolicy.transient(.serverCertificateUntrusted))
+    }
+
     @Test func suspendedProfileNeedsAnExistingAuthorizedWakeForActivityArtwork() {
         func allowed(_ foreground: Bool, active: Bool, wake: Bool,
                      paired: Bool = true, consent: Bool = true, bound: Bool = true) -> Bool {

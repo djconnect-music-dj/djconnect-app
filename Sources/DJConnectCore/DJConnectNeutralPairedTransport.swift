@@ -1549,7 +1549,10 @@ extension DJConnectClient {
         defer { transport.invalidateAndCancel() }
         return try await RendezvousAppKeyOperations.shared.performHostWakeProof(keyIdentifier: pairedKey.key) { @MainActor in
             guard current() else { throw CancellationError() }
-            try keyClaim.requireUnused()
+            // Only a missing item admits the existing first-key path. Locked,
+            // malformed and uncertain claims never fall back to attestation.
+            let reference = try keyClaim.load()
+            guard reference?.key != pairedKey.key else { throw DJConnectError.invalidResponse }
             func exchange(_ phase: OrdinaryHostWakeWire.Phase, _ body: Data,
                           whileLive: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
                 try await self.ordinaryActivityExchange(phase.rawValue, body: body, token: token, transport: transport,
@@ -1557,7 +1560,7 @@ extension DJConnectClient {
             }
             let start = ContinuousClock.now
             let reply = try await exchange(.witnessChallenge, body, whileLive: current)
-            let witness = try OrdinaryHostWakeWire.Witness(reply, expected: expected, started: start)
+            let witness = try OrdinaryHostWakeWire.Witness(reply, expected: expected, started: start, resume: reference)
             let witnessLive: @MainActor @Sendable () -> Bool = { current() && witness.deadline.isCurrent }
             guard witnessLive() else { throw CancellationError() }
             let proof = try await DCAppAttestService.shared.generateAssertion(pairedKey.key, clientDataHash: witness.clientDataHash)
@@ -1565,12 +1568,19 @@ extension DJConnectClient {
                 whileLive: witnessLive)
             let offer = try OrdinaryHostWakeWire.Offer(confirmed, witness: witness)
             let offerLive: @MainActor @Sendable () -> Bool = { current() && offer.deadline.isCurrent }
-            let nativeKey = try await RendezvousAppKeyOperations.shared.performHostWakeFirstKey { @MainActor in
-                guard offerLive() else { throw CancellationError() }
-                try keyClaim.requireUnused()
-                return try await DCAppAttestService.shared.generateKey()
+            let nativeKey: String
+            let nativeInstallation: String
+            if let reference {
+                guard offerLive(), try keyClaim.load() == reference else { throw CancellationError() }
+                nativeKey = reference.key
+                nativeInstallation = reference.installation
+            } else {
+                nativeKey = try await RendezvousAppKeyOperations.shared.performHostWakeFirstKey { @MainActor in
+                    guard offerLive(), try keyClaim.load() == nil else { throw CancellationError() }
+                    return try await DCAppAttestService.shared.generateKey()
+                }
+                nativeInstallation = UUID().uuidString.lowercased()
             }
-            let nativeInstallation = UUID().uuidString.lowercased()
             guard offerLive(), OrdinaryHostWakeWire.validKey(nativeKey), nativeKey != pairedKey.key else {
                 throw CancellationError()
             }
@@ -1579,6 +1589,26 @@ extension DJConnectClient {
             let role = try OrdinaryHostWakeWire.Role(roleReply, offer: offer, nativeKey: nativeKey, hostInstallation: nativeInstallation)
             let roleLive: @MainActor @Sendable () -> Bool = { current() && role.deadline.isCurrent }
             guard roleLive() else { throw CancellationError() }
+            if let reference {
+                // Both distinct keys cover the same new purpose, consent and
+                // paired origin. Keep each assertion serialized to submission.
+                return try await RendezvousAppKeyOperations.shared.performHostWakeProof(keyIdentifier: nativeKey) { @MainActor in
+                    let stillCurrent: @MainActor @Sendable () -> Bool = {
+                        roleLive() && (try? keyClaim.load()) == reference
+                    }
+                    guard stillCurrent() else { throw CancellationError() }
+                    let native = try await DCAppAttestService.shared.generateAssertion(nativeKey, clientDataHash: role.clientDataHash)
+                    guard stillCurrent() else { throw CancellationError() }
+                    let assertion = try await DCAppAttestService.shared.generateAssertion(pairedKey.key, clientDataHash: role.clientDataHash)
+                    guard stillCurrent() else { throw CancellationError() }
+                    let payload = try role.resume(key: pairedKey.key, publicSPKI: publicSPKI,
+                        assertion: assertion, nativeAssertion: native)
+                    let completed = try await self.ordinaryActivityExchange(OrdinaryHostWakeWire.Phase.roleComplete.rawValue,
+                        body: payload, token: token, transport: transport, path: OrdinaryHostWakeWire.path, current: stillCurrent)
+                    guard stillCurrent() else { throw CancellationError() }
+                    return try role.verify(completed)
+                }
+            }
             try keyClaim.consume(key: nativeKey, installation: nativeInstallation)
             guard roleLive() else { throw CancellationError() }
             let attestation = try await DCAppAttestService.shared.attestKey(nativeKey, clientDataHash: role.clientDataHash)
@@ -1787,6 +1817,7 @@ extension DJConnectClient {
         request.setValue(identity.clientType.rawValue, forHTTPHeaderField: "X-DJConnect-Client-Type")
         let response = try await DJConnectBoundedHTTPTransport.send(
             request, using: transport, maximumBytes: action == "cover-v1" ? 350_000 : 4096,
+            networkErrors: action == "cover-v1" && path == OrdinaryLiveActivityTargetProof.path ? .includeHostFailures : .standard,
             beforeDispatch: { guard current() else { throw CancellationError() } },
             validateResponse: { response in
                 guard response.statusCode == 200 else {
@@ -1857,10 +1888,15 @@ private struct OrdinaryHostWakeNativeKeyClaim: Sendable {
          kSecUseDataProtectionKeychain as String: true]
     }
 
-    func requireUnused() throws {
-        guard SecItemCopyMatching(query as CFDictionary, nil) == errSecItemNotFound else {
-            throw DJConnectError.invalidResponse
-        }
+    func load() throws -> OrdinaryHostWakeWire.NativeReference? {
+        var attributes = query
+        attributes[kSecReturnData as String] = true
+        attributes[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(attributes as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let saved = item as? Data else { throw DJConnectError.invalidResponse }
+        return try OrdinaryHostWakeWire.NativeReference(saved: saved)
     }
 
     func consume(key: String, installation: String) throws {

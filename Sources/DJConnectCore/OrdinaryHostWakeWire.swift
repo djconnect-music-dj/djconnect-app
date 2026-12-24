@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// First enrollment of the ordinary UIKit Host Wake role. Its replies attest a
+/// Enrollment or re-binding of the ordinary UIKit Host Wake role. Replies attest a
 /// role for one current Live Activity purpose and never confer target readiness.
 enum OrdinaryHostWakeWire {
     enum Phase: String {
@@ -62,7 +62,26 @@ enum OrdinaryHostWakeWire {
         }
     }
 
+    /// The pre-existing local claim contains only two references. It is not
+    /// proof of a registered role or permission to replace a lost key.
+    struct NativeReference: Sendable, Equatable {
+        let installation: String
+        let key: String
+
+        init(saved: Data) throws {
+            // This local Keychain format is a canonical two-string array.
+            // Network envelopes remain subject to the object-only parser.
+            guard saved.count <= 256, let fields = try? JSONDecoder().decode([String].self, from: saved),
+                  fields.count == 2, DirectRichRequest.isUUID(fields[0]), validKey(fields[1]),
+                  try DirectRichWireJSON.array(fields.map { .string($0) }).canonicalData() == saved
+            else { throw DJConnectError.invalidResponse }
+            installation = fields[0]
+            key = fields[1]
+        }
+    }
+
     struct Witness: Sendable {
+        fileprivate let resume: NativeReference?
         fileprivate let original: [String: DirectRichWireJSON]
         fileprivate let expected: Expected
         fileprivate let originalEnd: Int64
@@ -71,7 +90,8 @@ enum OrdinaryHostWakeWire {
         let clientDataHash: Data
         let deadline: Deadline
 
-        init(_ data: Data, expected: Expected, started: ContinuousClock.Instant, now: Int64 = wallNow) throws {
+        init(_ data: Data, expected: Expected, started: ContinuousClock.Instant, resume: NativeReference? = nil,
+             now: Int64 = wallNow) throws {
             let known: [String: DirectRichWireJSON] = ["version": .integer(1),
                 "transport_operation_id": .string(expected.pairing.operation), "platform": .string(expected.platform),
                 "apns_environment": .string(expected.environment), "consent_generation": .string(expected.consentGeneration),
@@ -79,7 +99,7 @@ enum OrdinaryHostWakeWire {
                     .string("DJC-DIRECT-RICH-SESSION-V1"), .string(expected.session),
                 ]).digest()), "original_authorize_request_sha256": .string(expected.authorizationDigest)]
             let nonceKnown: [String: DirectRichWireJSON] = ["version": .integer(1),
-                "audience": .string("djconnect-host-wake-ordinary-consent"), "first_role": .bool(true),
+                "audience": .string("djconnect-host-wake-ordinary-consent"), "first_role": .bool(resume == nil),
                 "transport_operation_id": .string(expected.pairing.operation),
                 "install_credential_id": .string(expected.pairing.credential), "ha_install_id": .string(expected.pairing.installation),
                 "pairing_generation": .string(expected.pairing.generation)]
@@ -98,6 +118,7 @@ enum OrdinaryHostWakeWire {
                   let challengeEnd = challenge["expires_at_ms"]?.integer, now < challengeEnd,
                   challengeEnd <= min(now + 5000, end) else { throw DJConnectError.invalidResponse }
             self.expected = expected
+            self.resume = resume
             self.operation = operation
             self.original = original
             originalEnd = end
@@ -139,8 +160,20 @@ enum OrdinaryHostWakeWire {
         func request(nativeKey: String, neutralKey: String, hostInstallation: String) throws -> Data {
             guard validKey(nativeKey), nativeKey != neutralKey, DirectRichRequest.isUUID(hostInstallation)
             else { throw DJConnectError.invalidResponse }
-            return try body(["operation_id": .string(witness.operation), "native_key_id_b64": .string(nativeKey),
-                "host_installation_id": .string(hostInstallation)])
+            var request: [String: DirectRichWireJSON] = ["operation_id": .string(witness.operation),
+                "native_key_id_b64": .string(nativeKey), "host_installation_id": .string(hostInstallation)]
+            try bindResume(&request, nativeKey: nativeKey, hostInstallation: hostInstallation)
+            return try body(request)
+        }
+
+        fileprivate func bindResume(_ fields: inout [String: DirectRichWireJSON], nativeKey: String,
+                                    hostInstallation: String) throws {
+            guard let reference = witness.resume else { return }
+            guard nativeKey == reference.key, hostInstallation == reference.installation else {
+                throw DJConnectError.invalidResponse
+            }
+            fields["resume"] = .bool(true)
+            fields["selected_ha_origin_sha256"] = .string(try OriginWitness.originDigest(witness.expected.selectedOrigin))
         }
     }
 
@@ -155,10 +188,11 @@ enum OrdinaryHostWakeWire {
              now: Int64 = wallNow) throws {
             let witness = offer.witness
             let expected = witness.expected
-            let known: [String: DirectRichWireJSON] = ["version": .integer(1), "offer_id": .string(offer.offerID),
+            var known: [String: DirectRichWireJSON] = ["version": .integer(1), "offer_id": .string(offer.offerID),
                 "platform": .string(expected.platform), "apns_environment": .string(expected.environment),
                 "host_bundle_id": .string("dev.djconnect.ios"), "host_installation_id": .string(hostInstallation),
                 "native_key_id_b64": .string(nativeKey), "signed_bundle_build": .string(expected.build)]
+            try offer.bindResume(&known, nativeKey: nativeKey, hostInstallation: hostInstallation)
             let (original, challenge) = try envelope(data)
             guard original == witness.original,
                   exact(challenge, known, additional: ["role_operation_id", "signed_environment_receipt_sha256", "nonce", "expires_at_ms"]),
@@ -170,7 +204,9 @@ enum OrdinaryHostWakeWire {
             self.witness = witness
             self.end = end
             deadline = .init(end: end, now: now, ceiling: witness.ceiling)
-            clientDataHash = try transcript("DJC-HOST-WAKE-ORDINARY-NATIVE-ROLE-V1", "native/complete", challenge, original)
+            let domain = witness.resume == nil ? "DJC-HOST-WAKE-ORDINARY-NATIVE-ROLE-V1" :
+                "DJC-HOST-WAKE-ORDINARY-NATIVE-ROLE-RESUME-V1"
+            clientDataHash = try transcript(domain, "native/complete", challenge, original)
             var binding: [String: DirectRichWireJSON] = ["version": .integer(1), "state": .string("verified")]
             for field in roleIdentity { binding[field] = challenge[field] }
             for field in roleBindings { binding[field] = original[field] }
@@ -178,10 +214,18 @@ enum OrdinaryHostWakeWire {
         }
 
         func complete(key: String, publicSPKI: Data, assertion: Data, attestation: Data) throws -> Data {
-            guard (1...9216).contains(attestation.count) else { throw DJConnectError.invalidResponse }
+            guard witness.resume == nil, (1...9216).contains(attestation.count) else { throw DJConnectError.invalidResponse }
             return try body(["operation_id": .string(witness.operation),
                 "neutral_apple_proof": .object(try appleProof(key: key, publicSPKI: publicSPKI, assertion: assertion)),
                 "native_attestation_b64": .string(attestation.base64EncodedString())])
+        }
+
+        func resume(key: String, publicSPKI: Data, assertion: Data, nativeAssertion: Data) throws -> Data {
+            guard let reference = witness.resume, key != reference.key, (1...2048).contains(nativeAssertion.count)
+            else { throw DJConnectError.invalidResponse }
+            return try body(["operation_id": .string(witness.operation),
+                "neutral_apple_proof": .object(try appleProof(key: key, publicSPKI: publicSPKI, assertion: assertion)),
+                "native_assertion_b64": .string(nativeAssertion.base64EncodedString())])
         }
 
         func verify(_ data: Data, now: Int64 = wallNow) throws -> VerifiedRole {

@@ -65,11 +65,24 @@ import UIKit
         candidate = received
     }
 
+    /// A positive operation after suspension needs the original foreground
+    /// read. A registered background read never authorizes an SDK operation.
+    func resumeOrdinaryActivity(intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        try Task.checkCancellation()
+        guard intentIsCurrent() else { throw CancellationError() }
+        if phase == .suspended || custody.lastReadWasRegistered {
+            try await read()
+        }
+        try Task.checkCancellation()
+        guard phase == .active, !custody.lastReadWasRegistered, intentIsCurrent() else { throw CancellationError() }
+    }
+
     public func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
         readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID, previousOperation: String?,
         updateScope: DJConnectOrdinaryLiveActivityUpdateScope? = nil,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryLiveActivityRegistration {
-        try await custody.registerOrdinaryLiveActivity(target: target, installation: installation,
+        try await resumeOrdinaryActivity(intentIsCurrent: intentIsCurrent)
+        return try await custody.registerOrdinaryLiveActivity(target: target, installation: installation,
             readiness: readiness, consentRevision: consentRevision, consentGeneration: consentGeneration, previousOperation: previousOperation,
             updateScope: updateScope, intentIsCurrent: intentIsCurrent)
     }
@@ -122,6 +135,7 @@ import UIKit
         if phase == .idle {
             try await begin()
         }
+        try await resumeOrdinaryActivity(intentIsCurrent: current)
         let role = try await custody.verifyOrdinaryHostWakeRole(installation: installation, consentRevision: consentRevision,
             consentGeneration: consentGeneration, intentIsCurrent: current)
         let origin = try await custody.verifyOrdinaryHostWakeOrigin(role: role, consentGeneration: consentGeneration,

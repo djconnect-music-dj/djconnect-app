@@ -208,7 +208,7 @@ import Foundation
     }
     private var originalContextCache: OriginalPurposeContext?
     private var activityOffsetPins: [DirectRichResponse.ActivityField: Int64] = [:]
-    private var lastReadWasRegistered = false
+    private(set) var lastReadWasRegistered = false
     private var proxyCancellation: CoreHostWakeProxyCancellation?
     var originalPurposeContext: OriginalPurposeContext? {
         if let context = originalContextCache { return context.isRetained ? context : nil }
@@ -260,11 +260,13 @@ import Foundation
         guard !ordinaryHostWakeWasAttempted, let parent = originalPurposeContext, parent.isActive,
               parent.surface == DJConnectPassiveSurface.liveActivity.rawValue,
               authorization.fields["locked_display"] == .bool(true), intentIsCurrent() else { throw CancellationError() }
-        ordinaryHostWakeWasAttempted = true
         let current: @MainActor @Sendable () -> Bool = { parent.isActive && intentIsCurrent() }
         let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
         let consent = try await client.readLiveActivityPushConsent(isCurrent: current)
-        guard current(), consent.enabled, consent.revision == consentRevision else { throw CancellationError() }
+        // A failed read-only consent lookup does not consume a role attempt.
+        guard current(), consent.enabled, consent.revision == consentRevision,
+              !ordinaryHostWakeWasAttempted else { throw CancellationError() }
+        ordinaryHostWakeWasAttempted = true
         return try await client.verifyOrdinaryHostWakeRole(installation: installation, purpose: parent,
             consentRevision: consentRevision, consentGeneration: consentGeneration, isCurrent: current)
     }

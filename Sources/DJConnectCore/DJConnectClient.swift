@@ -1085,7 +1085,9 @@ public final class DJConnectClient: Sendable {
                     projectRelease:projectRelease,isCurrent:isCurrent)
             },status:{ challenge in
                 try await self.completeWidgetReauthorization("status",challenge:challenge,proof:nil,
-                    projectRelease:projectRelease,isCurrent:isCurrent)
+                    projectRelease:projectRelease,comparisonReceipt:receipt,isCurrent:isCurrent)
+            },canCompareSubmittedStatus:{ challenge in
+                challenge.permitsStatusComparison(receipt:receipt,projectRelease:projectRelease)
             })
             try await WidgetReauthorizationOperation.run(key:key,receipt:receipt,
                 priorProjectPublication: projectRelease == nil ? nil : previousPublication, ports:reauth)
@@ -1140,6 +1142,7 @@ public final class DJConnectClient: Sendable {
     }
     @MainActor private func completeWidgetReauthorization(_ action: String, challenge: WidgetReauthorizationOperation.Challenge,
         proof: [String:String]?, projectRelease: DJConnectWidgetProjectReleaseLocator?,
+        comparisonReceipt: Data? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard ["register","status"].contains(action) else { throw DJConnectError.invalidResponse }
         var object: [String:Any] = ["contract_version":1,"device_id":identity.deviceID,
@@ -1150,7 +1153,12 @@ public final class DJConnectClient: Sendable {
                   let encodedProof = proof["proof_b64"],let bytes = Data(base64Encoded:encodedProof),(1...16384).contains(bytes.count),bytes.base64EncodedString() == encodedProof else { throw DJConnectError.invalidResponse }
             object["apple_proof"] = proof
         } else if action == "register" { throw DJConnectError.invalidResponse }
-        let current: @MainActor @Sendable () -> Bool = { isCurrent() && challenge.isCurrent() }
+        let current: @MainActor @Sendable () -> Bool = {
+            guard isCurrent() else { return false }
+            if challenge.isCurrent() { return true }
+            guard action == "status", proof == nil, let comparisonReceipt else { return false }
+            return challenge.permitsStatusComparison(receipt: comparisonReceipt, projectRelease: projectRelease)
+        }
         let data = try await widgetPairExchange(route:action,body:WidgetReauthorizationOperation.canonical(object),reauthorization:true,isCurrent:current)
         try Self.validateWidgetReauthorizationReceipt(data, operationID: challenge.operationID,
                                                       projectRelease: projectRelease)
@@ -4330,8 +4338,31 @@ public extension DJConnectClient {
     }
     @MainActor func surfacePushStatus(sessionID: String, registrationID: String,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectSurfacePushStatus {
+        try await readSurfaceStatus(identity: surfacePushIdentity(sessionID), registrationID: registrationID, isCurrent: isCurrent)
+    }
+
+    @MainActor func onlineWidgetStatus(sessionID: String, registrationID: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectSurfacePushStatus {
+        #if os(watchOS)
+        // Only the paired physical Watch host may compare its own WidgetKit
+        // receipt. Generic surface context, revoke and status stay closed.
+        guard isWatchWidgetFirstKeyHost, DJConnectSurfacePushCoordinate.identifier(sessionID),
+              Self.neutralPairedHTTPSOrigin(baseURL) == baseURL else { throw DJConnectError.invalidResponse }
+        let value = try await readSurfaceStatus(identity: ["contract_version": 1, "device_id": identity.deviceID,
+            "client_type": identity.clientType.rawValue, "session_id": sessionID], registrationID: registrationID,
+            isCurrent: isCurrent)
+        guard value.registration.token_role == "widget", value.registration.platform == "watchos"
+        else { throw DJConnectError.invalidResponse }
+        return value
+        #else
+        return try await surfacePushStatus(sessionID: sessionID, registrationID: registrationID, isCurrent: isCurrent)
+        #endif
+    }
+
+    @MainActor private func readSurfaceStatus(identity: [String: Any], registrationID: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectSurfacePushStatus {
         guard DJConnectSurfacePushCoordinate.identifier(registrationID) else { throw DJConnectError.invalidResponse }
-        var body = try surfacePushIdentity(sessionID); body["registration_id"] = registrationID
+        var body = identity; body["registration_id"] = registrationID
         let bytes = try await surfacePushPOST("status", body:body, isCurrent:isCurrent)
         guard let value = try? JSONDecoder().decode(DJConnectSurfacePushStatus.self,from:bytes),
               value.success, value.contract_version == 1,
