@@ -836,10 +836,22 @@ public struct DJConnectActivityPlaybackCover: Codable, Sendable {
         shared.set(try PropertyListEncoder().encode(self), forKey: Self.key)
     }
 
-    public static func image(for frame: DJConnectDirectActivityPlayback, in shared: UserDefaults, at now: Date) -> Data? {
+    private static func current(for frame: DJConnectDirectActivityPlayback, in shared: UserDefaults, at now: Date) -> Self? {
         guard let data = shared.data(forKey: key), data.count <= 270_000,
               let value = try? PropertyListDecoder().decode(Self.self, from: data),
               value.matches(frame, in: shared, at: now) else { return nil }
-        return value.bytes
+        return value
+    }
+
+    public static func image(for frame: DJConnectDirectActivityPlayback, in shared: UserDefaults, at now: Date) -> Data? {
+        current(for: frame, in: shared, at: now)?.bytes
+    }
+
+    /// A separately registered wake may refer to a replacement capture of the same item.
+    /// A short-lived cached image must not suppress the new authorized read.
+    public static func needsRead(for frame: DJConnectDirectActivityPlayback, in shared: UserDefaults,
+                                 at now: Date, registeredWake: Bool) -> Bool {
+        guard let stored = current(for: frame, in: shared, at: now) else { return true }
+        return registeredWake && stored.expiry < frame.expiresAtMS
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Security
 
 struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
@@ -40,13 +41,24 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
             let deadlines: [Date]
             switch self {
             case .temporarilyUnavailable: return now.addingTimeInterval(60)
-            case .widget(let cache): deadlines = cache.projection.deadlines
+            case .widget(let cache) where cache.isCurrent(at: now): deadlines = cache.projection.deadlines
             case .watch(let cache) where cache.isCurrent(at: now): deadlines = cache.projection.deadlines
             default: return nil
             }
             guard let first = deadlines.first(where: { $0 > now }) else { return nil }
             let lead = min(15, first.timeIntervalSince(now) / 4)
-            return first.addingTimeInterval(-lead)
+            let expiryRefresh = first.addingTimeInterval(-lead)
+            // WidgetKit may coalesce the track-change push. Ask for a new
+            // authorized read when the visible timer runs out, without
+            // predicting another track or changing any redaction deadline.
+            guard case .widget(let cache) = self,
+                  let track = cache.projection.currentPlayback(at: now),
+                  let progress = track.progress, progress.playback_state == "playing",
+                  let fraction = progress.fraction(at: now, playback: track, state: cache.projection.playback_state),
+                  fraction < 1, let observed = DJConnectHistoryEntry.date(progress.observed_at)
+            else { return expiryRefresh }
+            let end = observed.addingTimeInterval(Double(progress.duration_ms - progress.position_ms) / 1000)
+            return end > now ? min(expiryRefresh, end) : expiryRefresh
         }
     }
 
@@ -61,6 +73,24 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
                 && DJConnectSurfacePushCoordinate.identifier(sessionID)
                 && authorization.isValid
         }
+
+        func matches(origin: URL, sessionID: String, environment: DJConnectPushEnvironment,
+                     platform: String, coordinate: DJConnectSurfacePushCoordinate, expiry: Int64, now: Int64) -> Bool {
+            let receipt = authorization.registration
+            return valid && self.origin == origin && self.sessionID == sessionID && self.environment == environment
+                && receipt.platform == platform && receipt.coordinate == coordinate
+                && receipt.expires_at_ms == expiry && now < expiry
+        }
+    }
+
+    /// Foreground status only. The extension still needs a fresh authorized read for every timeline.
+    static func hasRetainedRead(origin: URL, sessionID: String, environment: DJConnectPushEnvironment,
+                                platform: String, coordinate: DJConnectSurfacePushCoordinate, expiry: Int64) -> Bool {
+        guard hostBundle == Bundle.main.bundleIdentifier, signedEnvironment == environment,
+              let bytes = try? load(), bytes.count <= 4096,
+              let record = try? JSONDecoder().decode(Record.self, from: bytes) else { return false }
+        return record.matches(origin: origin, sessionID: sessionID, environment: environment, platform: platform,
+                              coordinate: coordinate, expiry: expiry, now: Int64(Date().timeIntervalSince1970 * 1000))
     }
 
     static func retain(_ record: Record) throws {
@@ -100,18 +130,47 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
         }
     }
 
+    // Mirror only the local Debug preference. The extension records fixed
+    // stages in Unified Logging, never payloads, errors, IDs or credentials.
+    private static let debugKey = "DJConnectWidgetTimelineDebug.v1"
+    private static let logger = Logger(subsystem: "dev.djconnect", category: "widget-timeline")
+    public static func setTimelineDebug(_ enabled: Bool) {
+        guard !DJConnectLocalization.isQualificationProcess, Bundle.main.bundleIdentifier == hostBundle else { return }
+        UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier)?.set(enabled, forKey: debugKey)
+    }
+
+    enum Stage: String {
+        case requested, readerMissing, readerInvalid, readerUnavailable, readAttempt, responseReceived
+        case coverAbsent, coverRejected, coverAttempt, coverUnavailable
+        case transientFailure, unconfirmed, scopeChanged, accepted, acceptedWithCover
+    }
+
+    static func trace(_ stage: Stage) {
+        #if !os(watchOS)
+        guard !DJConnectLocalization.isQualificationProcess, Bundle.main.bundleIdentifier == extensionBundle,
+              UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier)?.bool(forKey: debugKey) == true else { return }
+        logger.debug("stage=\(stage.rawValue, privacy: .public)")
+        #endif
+    }
+
     private static let timelineReadFlight = TimelineReadFlight()
 
     public static func read() async -> Result {
+        trace(.requested)
         guard Self.extensionBundle == Bundle.main.bundleIdentifier,
-              let environment = Self.signedEnvironment else { return .unavailable }
+              let environment = Self.signedEnvironment else {
+            trace(.readerUnavailable)
+            return .unavailable
+        }
         do {
             guard let bytes = try load() else {
+                trace(.readerMissing)
                 timelineReadFlight.cancel()
                 return .unavailable
             }
             guard bytes.count <= 4096, let record = try? JSONDecoder().decode(Record.self, from: bytes),
                   record.valid, record.environment == environment else {
+                trace(.readerInvalid)
                 timelineReadFlight.cancel()
                 return .unconfirmed
             }
@@ -124,14 +183,24 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
                         .readOnlineWidget(record, isCurrent: current)
                     return current() ? result : .unconfirmed
                 } catch where current() && DJConnectSurfaceBackgroundHTTP.transientWidgetReadFailure(error) {
+                    trace(.transientFailure)
                     return .temporarilyUnavailable
                 } catch {
+                    trace(.unconfirmed)
                     return .unconfirmed
                 }
             }
             let result = await request.value
-            return current() ? result : .unconfirmed
+            guard current() else {
+                trace(.scopeChanged)
+                return .unconfirmed
+            }
+            if case .widget(let cache) = result {
+                trace(cache.pixels["now_playing"] == nil ? .accepted : .acceptedWithCover)
+            }
+            return result
         } catch {
+            trace(.readerUnavailable)
             timelineReadFlight.cancel()
             return .unconfirmed
         }

@@ -248,6 +248,7 @@ struct NeutralPairedTransportStatus {
     }
     let state: State
     let expiry: Int64?
+    private let profile: NeutralPairedTransportAttestationProfile?
 
     init(body: Data, profile: NeutralPairedTransportAttestationProfile? = nil) throws {
         typealias Profile = NeutralPairedTransportAttestationProfile
@@ -266,6 +267,18 @@ struct NeutralPairedTransportStatus {
             self.expiry = expiry
         }
         self.state = state
+        self.profile = profile
+    }
+
+    /// A signed Core renewal can change the lifetime of the exact retained
+    /// receipt. A status read cannot create missing proof or authorize a new key.
+    func refreshedMacProjectReceipt(_ saved: Data, original: NeutralPairedTransportChallenge,
+                                    now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) throws -> Data {
+        guard profile == .macProjectRelease, state == .registered, let expiry,
+              try DirectRichWireJSON.parse(saved, maximumBytes: 4096).object?["attestation_profile"]
+                == .string(NeutralPairedTransportAttestationProfile.macProjectRelease.rawValue)
+        else { throw DJConnectError.invalidResponse }
+        return try original.refreshedReceipt(saved, expiresAt: expiry, now: now)
     }
 
     func permitsExpiredEvidenceRecovery(clientType: String, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Bool {
@@ -718,7 +731,8 @@ public extension DJConnectClient {
     ) async throws {
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
         #if os(macOS)
-        guard #available(macOS 27.0, *) else { throw DJConnectError.invalidResponse }
+        guard #available(macOS 27.0, *), let route = DJConnectMacCanaryConnection.hostRoute()
+        else { throw DJConnectError.invalidResponse }
         #endif
         guard !DJConnectLocalization.isQualificationProcess,
               let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
@@ -745,18 +759,26 @@ public extension DJConnectClient {
         let custody = NeutralPairedTransportEstablishedKey(scope: scopeDigest)
         let established = try custody.load()
         #if os(macOS)
-        // The authorized canary is only the first exact operation, never a
-        // new attempt/retry after uncertain App Attest or a random successor.
-        if try journal.isOccupied() {
-            guard established != nil else { throw DJConnectMacCanaryWire.Failure.closed }
-            return // Normal consent still requires the retained exact API receipt.
+        let canary: DJConnectMacCanaryConnection?
+        switch route {
+        case .projectRelease:
+            // Same paired challenge and App Attest flow. Only Relay can bind
+            // the Apple evidence to both ordinary roles in the signed catalog.
+            canary = nil
+        case .protectedCanary:
+            // A marked binary is broker-only, including on loss or rejection.
+            if try journal.isOccupied() {
+                guard established != nil else { throw DJConnectMacCanaryWire.Failure.closed }
+                return
+            }
+            guard established == nil,
+                  let broker = try DJConnectMacCanaryConnection(installation: expectedInstallation)
+            else { throw DJConnectMacCanaryWire.Failure.closed }
+            canary = broker
         }
-        guard established == nil, let canary = try DJConnectMacCanaryConnection(installation: expectedInstallation) else {
-            throw DJConnectMacCanaryWire.Failure.closed
-        }
-        defer { canary.close() }
-        try await canary.preReady()
-        guard current() else { throw CancellationError() }
+        defer { canary?.close() }
+        try await canary?.preReady()
+        guard current(), DJConnectMacCanaryConnection.hostRoute() == route else { throw CancellationError() }
         #endif
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
@@ -871,6 +893,19 @@ public extension DJConnectClient {
             let status = try NeutralPairedTransportStatus(body: reply.data, profile: profile)
             let pending = try selected.pending()
             let saved = try selected.savedReceipt()
+            #if os(macOS)
+            if status.state == .registered {
+                guard case .projectRelease = route, let saved, let pending,
+                      established == nil || established?.key == pending.key, current()
+                else { throw DJConnectError.invalidResponse }
+                let refreshed = try status.refreshedMacProjectReceipt(saved, original: prior)
+                try custody.retain(operation: prior.operationID, key: pending.key, attestation: pending.proof)
+                if refreshed != saved { try selected.retainRefreshedReceipt(refreshed) }
+                return
+            }
+            guard status.state == .pending || status.state == .expired || status.state == .expiredUnregistered,
+                  saved == nil, established == nil else { throw DJConnectError.invalidResponse }
+            #endif
             if status.state == .expiredAppleEvidence {
                 guard status.permitsExpiredEvidenceRecovery(clientType: clientType),
                       let established, established.operation == prior.operationID,
@@ -968,7 +1003,7 @@ public extension DJConnectClient {
             #if os(macOS)
             // Pre-ready is separate; pin the actual server original before
             // the SDK is allowed to create/attest the first key.
-            try await canary.admit(challenge)
+            try await canary?.admit(challenge)
             guard current(), challenge.isCurrent else { throw CancellationError() }
             #endif
             return challenge
@@ -990,7 +1025,7 @@ public extension DJConnectClient {
             // Only the attested key's public identifier and original transcript
             // go to the peer. Keep raw Apple proof solely on App→Core register.
             guard current(), challenge.isCurrent else { throw CancellationError() }
-            try await canary.seal(key: key, original: challenge)
+            try await canary?.seal(key: key, original: challenge)
             guard current(), challenge.isCurrent else { throw CancellationError() }
             #endif
             // The original proof is retained only inside the protected host
@@ -1014,7 +1049,7 @@ public extension DJConnectClient {
     #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
     @MainActor private static func neutralPhysicalHostEnvironment(_ clientType: DJConnectClientType) -> String? {
         #if os(macOS)
-        guard clientType == .macos, DJConnectMacCanaryConnection.hostPin() != nil else { return nil }
+        guard clientType == .macos, DJConnectMacCanaryConnection.hostRoute() != nil else { return nil }
         // Signed App entitlement, not an App Attest AAGUID claim.
         return DJConnectPushEnvironment(signedAppleEnvironment: "development")?.rawValue
         #else
@@ -1249,6 +1284,12 @@ private extension DJConnectClient {
                                profile: NeutralPairedTransportAttestationProfile? = nil) -> String {
         var identityFields = [installation, identity.deviceID, identity.clientType.rawValue, environment, token]
         if let profile { identityFields.append(profile.rawValue) }
+        #if os(macOS)
+        // Keep the new project audience separate from all existing canary journals.
+        if profile == .macProjectRelease, Bundle.main.infoDictionary?[DJConnectMacCanaryWire.marker] == nil {
+            identityFields.append("ordinary-project-release")
+        }
+        #endif
         let scope = identityFields.map { "\($0.utf8.count):\($0)" }.joined()
         return OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: Data(scope.utf8))))
     }
@@ -1832,6 +1873,22 @@ private struct OrdinaryHostWakeNativeKeyClaim: Sendable {
 #endif
 
 #if os(macOS)
+/// The signed project marker is mandatory. A present canary marker, even a
+/// malformed one, can never select ordinary project enrollment.
+enum DJConnectMacPushHostRoute: Equatable {
+    case projectRelease
+    case protectedCanary(DJConnectMacCanaryWire.Pin)
+
+    static func select(signedProfile: String?, marker: Any?) -> Self? {
+        guard signedProfile == NeutralPairedTransportAttestationProfile.macProjectRelease.rawValue else { return nil }
+        guard let marker else { return .projectRelease }
+        guard let propertyList = marker as? [String: Any], JSONSerialization.isValidJSONObject(propertyList),
+              let bytes = try? JSONSerialization.data(withJSONObject: propertyList, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let pin = try? DJConnectMacCanaryWire.decode(DJConnectMacCanaryWire.Pin.self, bytes), pin.valid else { return nil }
+        return .protectedCanary(pin)
+    }
+}
+
 /// An explicitly approved private host may gain admission from its signed
 /// manifest and protected broker only. Standard builds have no instance of
 /// this scope and never allocate a broker connection.
@@ -1856,12 +1913,17 @@ private struct OrdinaryHostWakeNativeKeyClaim: Sendable {
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
     static func hostPin() -> DJConnectMacCanaryWire.Pin? {
+        guard case let .protectedCanary(pin)? = hostRoute() else { return nil }
+        return pin
+    }
+
+    static func hostRoute() -> DJConnectMacPushHostRoute? {
         #if arch(arm64)
         guard #available(macOS 27.0, *), Bundle.main.bundleIdentifier == "dev.djconnect.mac",
               NSApplication.shared.isActive, DCAppAttestService.shared.isSupported,
-              let propertyList = Bundle.main.object(forInfoDictionaryKey: Wire.marker) as? [String: Any],
-              let bytes = try? JSONSerialization.data(withJSONObject: propertyList, options: [.sortedKeys, .withoutEscapingSlashes]),
-              let pin = try? Wire.decode(Wire.Pin.self, bytes), pin.valid, let task = SecTaskCreateFromSelf(nil),
+              let info = Bundle.main.infoDictionary,
+              let signedProfile = info["DJConnectMacNativeAttestationProfile"] as? String,
+              let task = SecTaskCreateFromSelf(nil),
               let groups = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil) as? [String],
               groups.contains(Wire.group),
               NeutralPairedTransportAttestationProfile.nativeMacSigningShape(
@@ -1872,14 +1934,14 @@ private struct OrdinaryHostWakeNativeKeyClaim: Sendable {
                 optIn: SecTaskCopyValueForEntitlement(task, "com.apple.developer.devicecheck.app-attest-opt-in" as CFString, nil) as? [String],
                 appAttestEnvironmentPresent: SecTaskCopyValueForEntitlement(task,
                     "com.apple.developer.devicecheck.appattest-environment" as CFString, nil) != nil,
-                releaseProfile: Bundle.main.object(forInfoDictionaryKey: "DJConnectMacNativeAttestationProfile") as? String)
+                releaseProfile: signedProfile)
               else { return nil }
         var code: SecCode?, requirement: SecRequirement?
         let expected = #"anchor apple generic and identifier "dev.djconnect.mac" and certificate leaf[subject.OU] = "ZEML4LPXH4""#
         guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
               SecRequirementCreateWithString(expected as CFString, [], &requirement) == errSecSuccess, let requirement,
               SecCodeCheckValidity(code, [], requirement) == errSecSuccess else { return nil }
-        return pin
+        return DJConnectMacPushHostRoute.select(signedProfile: signedProfile, marker: info[Wire.marker])
         #else
         return nil
         #endif

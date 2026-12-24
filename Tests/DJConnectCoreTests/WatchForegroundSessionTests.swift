@@ -3,6 +3,29 @@ import CryptoKit
 import Testing
 @testable import DJConnectCore
 
+@Test func watchWidgetMoodChangeKeepsOnlyTheSameGrantAndRejectsLateFrames() {
+    typealias Scope = DJConnectWatchWidgetConsent.Observation
+    func scope(_ mood: Int?, owner: String = "watch", binding: String = "profile",
+               pairing: String = "pair", session: String = "session") -> Scope {
+        Scope(owner: owner, binding: binding, pairing: pairing, session: session, moodRevision: mood)
+    }
+    let a = scope(3), b = scope(4)
+    #expect(a.change(from: nil) == .replaceScope)
+    #expect(a.change(from: a) == .unchanged)
+    #expect(b.change(from: a) == .refreshMood)
+    #expect(b.sharesGrantScope(with: a))
+    #expect(a.change(from: b) == .stale)
+    #expect(scope(nil).change(from: b) == .stale)
+    #expect(!b.acceptsFrame(mood: 3, sequence: 12, previousSequence: 11))
+    #expect(!b.acceptsFrame(mood: 4, sequence: 10, previousSequence: 11))
+    #expect(b.acceptsFrame(mood: 4, sequence: 12, previousSequence: 11))
+    for other in [scope(4, owner: "other"), scope(4, binding: "other"),
+                  scope(4, pairing: "other"), scope(4, session: "other")] {
+        #expect(other.change(from: a) == .replaceScope)
+        #expect(!other.sharesGrantScope(with: a))
+    }
+}
+
 @Test func watchPlaylistReplyFitsCompanionBudgetWithoutDroppingRows() throws {
     let artwork = try #require(URL(string: "https://example.com/" + String(repeating: "a", count: 1500)))
     let playlists = (1...39).map {
@@ -544,6 +567,31 @@ private extension String {
         Issue.record("Legacy no-Session action must be rejected")
     } catch { }
     #expect(writes == 0 && reads == 0)
+}
+
+@Test func watchMomentTapCanRequestRetainedHistoryWithoutExtendingTransport() throws {
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    var payload: [AnyHashable: Any] = ["version": "djc-watch-moment/1", "event_type": "dj_moment_published",
+        "event_id": "publication-original", "open_target": "dj_moment", "session_id": "session-original",
+        "moment_id": "moment-original", "transport_expires_at_ms": 1_700_000_005_000 as Int64,
+        "aps": ["category": "DJCONNECT_MOMENT_V1"]]
+    let tap = now.addingTimeInterval(6)
+    #expect(throws: DJConnectError.self) { try DJConnectWatchMomentOpenIntent(notification: payload, at: tap) }
+    for delay: TimeInterval in [6, 930, 7_200, 72_000, 30 * 86_400] {
+        let late = now.addingTimeInterval(delay)
+        let retained = try DJConnectWatchMomentOpenIntent(notification: payload, at: late, retainedHistoryTap: true)
+        #expect(!retained.isPending(at: late) && retained.canRequestOriginalHistory(at: late))
+        #expect(retained.sessionID == "session-original" && retained.momentID == "moment-original")
+    }
+    payload["locator_expires_at_ms"] = 1_700_000_030_000 as Int64
+    let intent = try DJConnectWatchMomentOpenIntent(notification: payload, at: tap)
+    #expect(intent.momentID == "moment-original" && intent.isPending(at: tap))
+    #expect(!intent.isPending(at: now.addingTimeInterval(30)))
+    #expect(intent.transportExpiresAtMS == 1_700_000_005_000)
+    for invalid: Any in [true, "1", NSNull(), 1_700_000_004_000 as Int64, 1_700_000_305_001 as Int64, 1_700_000_030_000.1] {
+        payload["locator_expires_at_ms"] = invalid
+        #expect(throws: DJConnectError.self) { try DJConnectWatchMomentOpenIntent(notification: payload, at: now) }
+    }
 }
 
 @Test func watchMomentAlertLocatorRejectsOtherFamiliesAndNeverCarriesAuthority() throws {

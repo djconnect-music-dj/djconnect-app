@@ -11,8 +11,13 @@ private final class SurfacePushHTTPWire: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static private var code = 200
     nonisolated(unsafe) static private var headerPatch: [String:String] = [:]
     nonisolated(unsafe) static private var initialCodes: [Int] = []
-    static func setup(_ data: Data, code: Int = 200, headers: [String:String] = [:], initial: [Int] = [], cover: Data? = nil) {
-        lock.withLock { requests = [];response = data;coverResponse = cover;Self.code = code;headerPatch = headers;initialCodes = initial }
+    nonisolated(unsafe) static private var networkFailures: [URLError.Code?] = []
+    static func setup(_ data: Data, code: Int = 200, headers: [String:String] = [:], initial: [Int] = [],
+                      cover: Data? = nil, failures: [URLError.Code?] = []) {
+        lock.withLock {
+            requests = [];response = data;coverResponse = cover;Self.code = code;headerPatch = headers
+            initialCodes = initial;networkFailures = failures
+        }
     }
     static var captured: [URLRequest] { lock.withLock { requests } }
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -28,11 +33,16 @@ private final class SurfacePushHTTPWire: URLProtocol, @unchecked Sendable {
             }
             captured.httpBody = bytes
         }
-        let (body,code,patch) = Self.lock.withLock {
+        let (body,code,patch,failure) = Self.lock.withLock {
             Self.requests.append(captured)
             let next = Self.initialCodes.isEmpty ? Self.code : Self.initialCodes.removeFirst()
             let data = captured.url?.lastPathComponent == "read-cover-v1" ? Self.coverResponse ?? Self.response : Self.response
-            return (data, next, Self.headerPatch)
+            let failure = Self.networkFailures.isEmpty ? nil : Self.networkFailures.removeFirst()
+            return (data, next, Self.headerPatch, failure)
+        }
+        if let failure {
+            client?.urlProtocol(self,didFailWithError:URLError(failure))
+            return
         }
         var headers = ["Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"]
         headers.merge(patch) { _, new in new }
@@ -257,6 +267,9 @@ private func pushHTTPConfig() -> URLSessionConfiguration {
         #expect(SurfacePushHTTPWire.captured[0].value(forHTTPHeaderField:"X-Ambient-Identity") == nil)
         SurfacePushHTTPWire.setup(Data("{}".utf8),code:503)
         await #expect(throws:(any Error).self) { _ = try await c.registerSurfacePush(request,isCurrent:{true}) }
+        #expect(SurfacePushHTTPWire.captured.count == 1)
+        SurfacePushHTTPWire.setup(Data(), failures: [.cannotConnectToHost])
+        await #expect(throws: DJConnectError.invalidResponse) { _ = try await c.registerSurfacePush(request,isCurrent:{true}) }
         #expect(SurfacePushHTTPWire.captured.count == 1)
         SurfacePushHTTPWire.setup(Data("{}".utf8))
         await #expect(throws:(any Error).self) { _ = try await c.registerSurfacePush(request,isCurrent:{false}) }
@@ -1025,23 +1038,43 @@ extension SurfacePushHTTPTests {
 
 @Test(.isolatedClientResources, arguments: [DJConnectClientType.ios, .macos], ["widgetReadRecovery", "widgetRegistrationRecovery"])
 @MainActor func widgetReadRecoveryUsesTheAcknowledgedRegistration(_ clientType: DJConnectClientType, _ scenario: String) async throws {
+    for suspended in [false, true] {
+        try await checkWidgetReadRecovery(clientType, scenario, suspended: suspended)
+    }
+}
+
+@MainActor private func checkWidgetReadRecovery(_ clientType: DJConnectClientType, _ scenario: String, suspended: Bool) async throws {
     let fixture = OrdinaryWidgetConsentFixture(scenario)
     OrdinaryWidgetConsentWire.install(fixture)
     defer { OrdinaryWidgetConsentWire.remove(fixture) }
     let client = fixture.client(clientType: clientType)
     let bundle = clientType == .macos ? "dev.djconnect.mac" : "dev.djconnect.ios"
     let owner = DJConnectSurfacePushTaskOwner(role: .widget)
-    owner.bind(DJConnectSurfacePushTaskOwner.Scope(installation: "fixture-install",
+    let scope = DJConnectSurfacePushTaskOwner.Scope(installation: "fixture-install",
         binding: "fixture-binding", sessionID: "fixture-session", origin: client.baseURL,
-        deviceID: client.identity.deviceID, clientType: clientType.rawValue, consentGeneration: UUID()))
-    owner.observe(DJConnectSurfacePushTaskOwner.Candidate(role: .widget,
+        deviceID: client.identity.deviceID, clientType: clientType.rawValue, consentGeneration: UUID())
+    owner.bind(scope)
+    let candidate = DJConnectSurfacePushTaskOwner.Candidate(role: .widget,
         token: Data(repeating: 1, count: 32), platform: clientType.rawValue, osVersion: "27.0", environment: "production",
         target: ["instance_id": "widget-A", "app_bundle_id": bundle,
                  "extension_bundle_id": bundle + ".track-insight-widget",
-                 "widget_kind": "DJConnectSessionWidget"]))
+                 "widget_kind": "DJConnectSessionWidget"])
+    owner.observe(candidate)
 
     var reports: [DJConnectSurfacePushTaskOwner.Phase] = []
-    for _ in 0..<2 {
+    for attempt in 0..<2 {
+        if suspended && attempt == 1 {
+            let previous = owner.observationGeneration
+            owner.suspendOnlineWidget()
+            owner.suspendOnlineWidget(ifMatching: scope)
+            owner.suspendOnlineWidget(ifMatching: scope)
+            #expect(owner.phase == .withdrawn && !owner.hasCurrentOnlineReadCustody)
+            owner.bind(scope)
+            owner.observe(candidate)
+            owner.registerOnline(using: client, observationGeneration: previous,
+                lockedDisplay: false, authorityIsCurrent: { true })
+            #expect(!owner.hasOwnedTask && !owner.hasCurrentOnlineReadCustody)
+        }
         owner.registerOnline(using: client, observationGeneration: owner.observationGeneration,
             lockedDisplay: false, reportPhase: { reports.append($0) }, authorityIsCurrent: { true })
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
@@ -1223,6 +1256,43 @@ extension SurfacePushHTTPTests {
 }
 
 extension SurfacePushHTTPTests {
+    @Test(.isolatedClientResources)
+    func widgetConnectionRetryStopsAtFailureExpiryAndCancellation() async throws {
+        let origin = try #require(URL(string: "https://example.test"))
+        let wire = try DJConnectSurfaceBackgroundHTTP(baseURL: origin, configuration: pushHTTPConfig())
+        func record(expires: Date) -> DJConnectWidgetOnlineRead.Record {
+            let receipt = DJConnectSurfacePushReceipt(registration_id: "widget-registration", generation: "generation-A",
+                revision: 1, state: "registered", expires_at_ms: Int64(expires.timeIntervalSince1970 * 1000),
+                token_role: "widget", platform: "ipados", cache_policy: "private,no-store")
+            let grant = DJConnectOnlineWidgetReadAuthorization(contract_version: 1, success: true,
+                registration: receipt, credential: "djcwread_" + String(repeating: "a", count: 43),
+                scope: "online_widget_read_only", cache_policy: "private,no-store")
+            return .init(origin: origin, sessionID: "session-A", environment: .sandbox, authorization: grant)
+        }
+        let active = record(expires: Date().addingTimeInterval(3600))
+        SurfacePushHTTPWire.setup(Data(), failures: [.cannotFindHost, .cannotFindHost])
+        await #expect(throws: URLError.self) { try await wire.readOnlineWidget(active, isCurrent: { true }) }
+        #expect(SurfacePushHTTPWire.captured.count == 2)
+
+        SurfacePushHTTPWire.setup(Data(), failures: [.serverCertificateUntrusted])
+        await #expect(throws: DJConnectError.invalidResponse) { try await wire.readOnlineWidget(active, isCurrent: { true }) }
+        #expect(SurfacePushHTTPWire.captured.count == 1)
+
+        SurfacePushHTTPWire.setup(Data(), failures: [.dnsLookupFailed])
+        let expired = record(expires: Date().addingTimeInterval(-1))
+        await #expect(throws: CancellationError.self) { try await wire.readOnlineWidget(expired, isCurrent: { true }) }
+        #expect(SurfacePushHTTPWire.captured.isEmpty)
+
+        let pending = Task { @MainActor in try await wire.readOnlineWidget(active, isCurrent: { true }) }
+        let limit = ContinuousClock.now.advanced(by: .seconds(2))
+        while SurfacePushHTTPWire.captured.isEmpty && ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        pending.cancel()
+        await #expect(throws: (any Error).self) { try await pending.value }
+        #expect(SurfacePushHTTPWire.captured.count == 1)
+    }
+
     @Test(.isolatedClientResources, arguments: ["ios", "ipados", "macos"])
     func widgetRereadIsPureBoundedAndNeverOutlivesItsRegistration(_ platform: String) async throws {
         let origin = try #require(URL(string: "https://example.test"))
@@ -1259,6 +1329,15 @@ extension SurfacePushHTTPTests {
             $0.url?.path.hasSuffix("/widget/read-rendering-v1") == true &&
                 $0.value(forHTTPHeaderField: "Authorization") == "Bearer " + grant.credential
         })
+        SurfacePushHTTPWire.setup(metadata, failures: [.cannotConnectToHost])
+        guard case .widget(let recovered) = try await wire.readOnlineWidget(record, isCurrent: { true }) else {
+            Issue.record("Expected a fresh frame after a transient host failure"); return
+        }
+        #expect(recovered.projection == projection)
+        let retried = SurfacePushHTTPWire.captured
+        #expect(retried.count == 2)
+        #expect(retried.first?.httpBody == retried.last?.httpBody)
+        #expect(retried.last?.timeoutInterval == 3)
         for code in [401, 403, 410, 429, 503] {
             SurfacePushHTTPWire.setup(metadata, code: code)
             await #expect(throws: (any Error).self) { try await wire.readOnlineWidget(record, isCurrent: { true }) }
@@ -1280,6 +1359,13 @@ extension SurfacePushHTTPTests {
             Issue.record("Expected the authorized cover"); return
         }
         #expect(rendered.pixels["now_playing"] == pixels)
+        SurfacePushHTTPWire.setup(withCover, cover: image, failures: [nil, .dnsLookupFailed])
+        guard case .widget(let recoveredCover) = try await wire.readOnlineWidget(record, isCurrent: { true }) else {
+            Issue.record("Expected a cover after a transient host failure"); return
+        }
+        #expect(recoveredCover.pixels["now_playing"] == pixels)
+        #expect(SurfacePushHTTPWire.captured.compactMap { $0.url?.lastPathComponent } ==
+            ["read-rendering-v1", "read-cover-v1", "read-cover-v1"])
         for code in [401, 403, 410] {
             SurfacePushHTTPWire.setup(withCover, code: code, initial: [200])
             await #expect(throws: (any Error).self) { try await wire.readOnlineWidget(record, isCurrent: { true }) }

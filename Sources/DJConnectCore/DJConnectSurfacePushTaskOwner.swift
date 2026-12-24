@@ -100,7 +100,8 @@ import WidgetKit
     }
     public var hasOwnedTask: Bool { task != nil || readTask != nil || retainedReadTask != nil || watchReadTask != nil || statusTask != nil }
     public var hasCurrentOnlineReadCustody: Bool {
-        guard phase == .registered, let expiry = onlineExpiryMS else { return false }
+        guard phase == .registered, candidate != nil, candidate == attemptedCandidate,
+              let expiry = onlineExpiryMS else { return false }
         return Int64(Date().timeIntervalSince1970 * 1000) < expiry
     }
     public var observationGeneration: UUID { epoch }
@@ -154,7 +155,8 @@ import WidgetKit
     }
     public func observe(_ next: Candidate?) {
         guard next != candidate else { return }
-        pendingOnlineRead = nil
+        let resumeRead = phase == .withdrawn && pendingOnlineRead != nil && next != nil && next == attemptedCandidate
+        if !resumeRead { pendingOnlineRead = nil }
         if role == .widget, scope?.clientType == "watchos", registered != nil {
             DJConnectWatchWidgetRetainedRead.withdraw()
         }
@@ -170,6 +172,7 @@ import WidgetKit
         cancelReads()
         registered = nil // Rotation scrubs local reads before preparation awaits.
         candidate = next
+        if resumeRead { phase = .registeredWithoutReadCustody }
         if next == nil { withdrawLocally() }
     }
     public func nativeActivityEnded(_ activityID: String) {
@@ -203,13 +206,28 @@ import WidgetKit
                                       request: request, operation: operation, started: started, captured: captured, expected: expected)
         }
     }
-    /// Suspension fences every queued callback. Keep only the expiry marker
-    /// of an acknowledged online registration so an unchanged scope can retire
-    /// its old preparation after resume. An explicit withdrawal clears it.
+    /// Background and inactive callbacks can repeat before consent is read
+    /// again. A receipt is comparison data only. Keep it in memory under the
+    /// existing scope and fence every publisher and pending read.
     public func suspendOnlineWidget() {
-        let expiry = role == .widget && task == nil && uncertainOperationID == nil ? onlineExpiryMS : nil
+        let acknowledged = role == .widget && scope?.clientType != "watchos"
+            && uncertainOperationID == nil && onlineExpiryMS != nil
+        let expiry = onlineExpiryMS, target = onlineTarget, previous = coordinate
+        let pending = pendingOnlineRead
         withdrawLocally()
-        onlineExpiryMS = expiry
+        if acknowledged {
+            onlineExpiryMS = expiry
+            onlineTarget = target
+            coordinate = previous
+            pendingOnlineRead = pending
+        }
+    }
+
+    /// The caller can only suspend an already known binding. A different
+    /// owner, origin, Session or choice discards the previous evidence.
+    public func suspendOnlineWidget(ifMatching retained: Scope?) {
+        guard let retained, scope == retained else { bind(nil); return }
+        suspendOnlineWidget()
     }
 
     /// Called only after new consent readback. Core removes expired rows, so a
@@ -244,10 +262,19 @@ import WidgetKit
         let pending = pendingOnlineRead
         let request: DJConnectSurfacePushRequest
         if let pending {
-            guard phase == .registeredWithoutReadCustody, candidate == attemptedCandidate else { return }
+            guard phase == .registeredWithoutReadCustody, candidate == attemptedCandidate,
+                  pending.receipt.expires_at_ms > Int64(Date().timeIntervalSince1970 * 1000) else { return }
             request = pending.request
         } else {
-            guard candidate != attemptedCandidate else { return }
+            if candidate == attemptedCandidate {
+                guard phase == .withdrawn, let coordinate, let onlineExpiryMS,
+                      DJConnectWidgetOnlineRead.hasRetainedRead(origin: scope.origin, sessionID: scope.sessionID,
+                          environment: environment, platform: candidate.platform, coordinate: coordinate,
+                          expiry: onlineExpiryMS), authorityIsCurrent() else { return }
+                phase = .registered
+                reportPhase(phase)
+                return
+            }
             let operation = DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000))
             guard let registration = DJConnectSurfacePushRequest(identity: client.identity, sessionID: scope.sessionID,
                 operationID: operation, platform: candidate.platform, osVersion: candidate.osVersion,

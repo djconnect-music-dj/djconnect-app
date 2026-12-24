@@ -5,7 +5,20 @@ import Foundation
 enum DJConnectBoundedHTTPTransport {
     struct Response:Sendable { let data:Data; let mime:String; let statusCode:Int }
 
+    enum NetworkErrorPolicy: Sendable {
+        case standard, includeHostFailures
+
+        func preserves(_ code: URLError.Code) -> Bool {
+            switch code {
+            case .networkConnectionLost, .notConnectedToInternet, .timedOut: return true
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: return self == .includeHostFailures
+            default: return false
+            }
+        }
+    }
+
     @MainActor static func send(_ request:URLRequest,using session:URLSession,maximumBytes:Int,
+        networkErrors:NetworkErrorPolicy = .standard,
         beforeDispatch:@escaping @MainActor @Sendable () throws -> Void,
         isBodyCurrent:@escaping @Sendable ()->Bool = {true},
         taskCreated:(@MainActor @Sendable (URLSessionDataTask)->Void)? = nil,
@@ -13,7 +26,8 @@ enum DJConnectBoundedHTTPTransport {
         validateResponse:@escaping @Sendable (HTTPURLResponse)throws->String) async throws -> Response {
         try Task.checkCancellation()
         guard let url = request.url,maximumBytes > 0 else { throw DJConnectError.invalidResponse }
-        let reply = BoundedHTTPReply(url:url,limit:maximumBytes,isCurrent:isBodyCurrent,validate:validateResponse)
+        let reply = BoundedHTTPReply(url:url,limit:maximumBytes,networkErrors:networkErrors,
+                                     isCurrent:isBodyCurrent,validate:validateResponse)
         let task = session.dataTask(with:request)
         task.delegate = reply
         taskCreated?(task) // Internal observation, never supplied by public factories.
@@ -39,6 +53,7 @@ private final class BoundedHTTPReply:NSObject,URLSessionDataDelegate,@unchecked 
     private let lock = NSLock()
     private let url:URL
     private let limit:Int
+    private let networkErrors: DJConnectBoundedHTTPTransport.NetworkErrorPolicy
     private let isCurrent:@Sendable ()->Bool
     private let validate:@Sendable (HTTPURLResponse)throws->String
     private var expectedLength:Int64 = -1
@@ -47,9 +62,11 @@ private final class BoundedHTTPReply:NSObject,URLSessionDataDelegate,@unchecked 
     private var body = Data()
     private var result:Result<DJConnectBoundedHTTPTransport.Response,any Error>?
     private var continuation:CheckedContinuation<DJConnectBoundedHTTPTransport.Response,any Error>?
-    init(url:URL,limit:Int,isCurrent:@escaping @Sendable ()->Bool,
+    init(url:URL,limit:Int,networkErrors:DJConnectBoundedHTTPTransport.NetworkErrorPolicy,
+        isCurrent:@escaping @Sendable ()->Bool,
         validate:@escaping @Sendable (HTTPURLResponse)throws->String) {
         self.url = url;self.limit = limit;self.isCurrent = isCurrent;self.validate = validate
+        self.networkErrors = networkErrors
     }
     func value() async throws -> DJConnectBoundedHTTPTransport.Response {
         try await withCheckedThrowingContinuation { next in
@@ -99,8 +116,7 @@ private final class BoundedHTTPReply:NSObject,URLSessionDataDelegate,@unchecked 
             guard result == nil, isCurrent() else { return .failure(DJConnectError.invalidResponse) }
             // A temporary connection failure carries no evidence that the remote
             // projection or its authorization changed. Never return partial bytes.
-            if let network = error as? URLError,
-               [.networkConnectionLost, .notConnectedToInternet, .timedOut].contains(network.code) {
+            if let network = error as? URLError, networkErrors.preserves(network.code) {
                 return .failure(URLError(network.code))
             }
             guard error == nil, let mime, let statusCode,

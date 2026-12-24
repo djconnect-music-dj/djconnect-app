@@ -16309,7 +16309,7 @@ func visiblePushConsentIsClearedWhenTheApplePairingIsReset() throws {
     let rootView = try source("Sources/DJConnectUI/DJConnectRootView.swift")
     #expect(app.contains("guard payload[\"event_type\"] as? String == \"dj_moment_published\" else { return }"))
     #expect(model.contains("if openedFromTap { reportUnavailableMomentNotification() }"))
-    #expect(model.contains("sameTapScope() && intent.isPending()"))
+    #expect(model.contains("sameTapScope() && intent.canRequestOriginalHistory()"))
     #expect(model.contains("@Published private var isAppInForeground = true"))
     #expect(rootView.contains("scenePhase == .active && model.canRefreshSessionHistory ? model.pendingMomentOpen : nil"))
     for locale in ["nl", "en", "de", "fr", "es"] {

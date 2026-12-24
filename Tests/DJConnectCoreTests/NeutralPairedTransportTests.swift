@@ -232,7 +232,34 @@ import Testing
             "apns_environment": .string("sandbox"), "transcript_sha256": .string(digest),
             "attestation_profile": named, "evidence_expires_at_ms": .integer(now + 360_000),
         ]
-        try bound.validateReceipt(DirectRichWireJSON.object(receipt).canonicalData(), now: now)
+        let saved = try DirectRichWireJSON.object(receipt).canonicalData()
+        try bound.validateReceipt(saved, now: now)
+        func macStatus(_ state: String, expires: Int64) throws -> NeutralPairedTransportStatus {
+            let body = try DirectRichWireJSON.object(["version": .integer(1), "state": .string(state),
+                "expires_at_ms": .integer(expires), "attestation_profile": named]).canonicalData()
+            return try .init(body: body, profile: profile)
+        }
+        let current = try macStatus("registered", expires: now + 420_000)
+        let renewed = try current.refreshedMacProjectReceipt(saved, original: bound, now: now)
+        try bound.validateReceipt(renewed, now: now + 380_000)
+        let earlier = try macStatus("registered", expires: now + 20)
+        let shortened = try earlier.refreshedMacProjectReceipt(saved, original: bound, now: now)
+        #expect(throws: DJConnectError.self) { try bound.validateReceipt(shortened, now: now + 21) }
+        #expect(throws: DJConnectError.self) {
+            _ = try earlier.refreshedMacProjectReceipt(saved, original: bound, now: now + 20)
+        }
+        for state in ["retired", "pending", "expired", "stale", "expired_unregistered", "expired_apple_evidence"] {
+            let closed = try macStatus(state, expires: now + 100)
+            #expect(throws: DJConnectError.self) {
+                _ = try closed.refreshedMacProjectReceipt(saved, original: bound, now: now)
+            }
+        }
+        var mismatched = receipt
+        mismatched["operation_id"] = .string("other")
+        let foreign = try DirectRichWireJSON.object(mismatched).canonicalData()
+        #expect(throws: DJConnectError.self) {
+            _ = try current.refreshedMacProjectReceipt(foreign, original: bound, now: now)
+        }
         receipt["attestation_profile"] = nil
         #expect(throws: DJConnectError.self) {
             try bound.validateReceipt(DirectRichWireJSON.object(receipt).canonicalData(), now: now)
@@ -329,6 +356,27 @@ import Testing
     }
 
     #if os(macOS)
+    @Test func signedMacProjectHostAndProtectedCanaryNeverFallBackToOneAnother() throws {
+        typealias Route = DJConnectMacPushHostRoute
+        typealias Wire = DJConnectMacCanaryWire
+        let profile = NeutralPairedTransportAttestationProfile.macProjectRelease.rawValue
+        let pin = Wire.Pin(version: 1, scope: Wire.scope, installationSHA256: String(repeating: "a", count: 64),
+                           brokerCertificateSHA1: String(repeating: "b", count: 40), brokerCDHash: String(repeating: "c", count: 40))
+        let marker = try JSONSerialization.jsonObject(with: Wire.encode(pin))
+        #expect(Route.select(signedProfile: profile, marker: nil) == .projectRelease)
+        #expect(Route.select(signedProfile: profile, marker: marker) == .protectedCanary(pin))
+        for value in [nil, "", "macos_sandbox_apns_production_app_attest_v1", "unknown"] as [String?] {
+            #expect(Route.select(signedProfile: value, marker: nil) == nil)
+            #expect(Route.select(signedProfile: value, marker: marker) == nil)
+        }
+        for malformed: Any in [NSNull(), false, "invalid", ["version": 1]] as [Any] {
+            #expect(Route.select(signedProfile: profile, marker: malformed) == nil)
+        }
+        var changed = try #require(marker as? [String: Any])
+        changed["extra"] = "denied"
+        #expect(Route.select(signedProfile: profile, marker: changed) == nil)
+    }
+
     @Test func enrollmentJournalReopensExistingPairAndSupportsNewPair() throws {
         let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: false)

@@ -481,12 +481,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private var foregroundSessionWakeID: UUID?
     private var foregroundSessionWakeTask: Task<Void, Never>?
     private var foregroundSessionAuthorizationEpoch = UUID()
-    private struct WatchWidgetScope: Equatable {
-        let owner: String
-        let binding: String
-        let session: String
-        let moodRevision: Int?
-    }
+    private typealias WatchWidgetScope = DJConnectWatchWidgetConsent.Observation
+    private var watchWidgetDeliverySequence: Int?
     private var watchWidgetScope: WatchWidgetScope?
     private var watchWidgetGrant: String?
     private var watchWidgetEpoch = UUID()
@@ -1253,6 +1249,11 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     private func clearOwnWatchWidget() {
         watchWidgetEnrollmentTask?.cancel()
         watchWidgetEpoch = UUID(); watchWidgetScope = nil; watchWidgetGrant = nil
+        watchWidgetDeliverySequence = nil
+        withdrawWatchWidgetPixels()
+    }
+
+    private func withdrawWatchWidgetPixels() {
         guard let store = DJConnectWatchWidgetTimelineStore() else { return }
         do {
             if try store.withdraw() { WidgetCenter.shared.reloadAllTimelines() }
@@ -1350,16 +1351,29 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         reconcileWatchWidgetConsent()
         guard watchWidgetDisplayEnabled else { clearOwnWatchWidget(); return }
         guard canUseBackend, !isDemoMode, let current = foregroundSession.current(),
+              let pairing = companionPairingIntent?.identifier,
               !current.settings.requiresSelection, let session = current.session else {
             clearOwnWatchWidget(); return
         }
         let scope = WatchWidgetScope(owner: stableInstallID, binding: current.settings.binding,
-            session: session.id, moodRevision: session.confirmedMoodRevision)
-        if watchWidgetScope != scope { clearOwnWatchWidget() }
+            pairing: pairing, session: session.id, moodRevision: session.confirmedMoodRevision)
+        switch scope.change(from: watchWidgetScope) {
+        case .replaceScope: clearOwnWatchWidget()
+        case .refreshMood:
+            // Reauthorizing here replaces Core's grant and revokes its online
+            // registration. Read the original grant, even after losing a frame.
+            watchWidgetScope = scope
+            withdrawWatchWidgetPixels()
+        case .stale:
+            withdrawWatchWidgetPixels()
+            return
+        case .unchanged: break
+        }
         let epoch = watchWidgetEpoch
         func valid() -> Bool {
             guard !Task.isCancelled, isAppForeground, canUseBackend, !isDemoMode,
                   watchWidgetEpoch == epoch, watchWidgetDisplayEnabled, stableInstallID == scope.owner,
+                  companionPairingIntent?.identifier == scope.pairing,
                   let current = foregroundSession.current() else { return false }
             return current.settings.binding == scope.binding && current.session?.id == scope.session &&
                 current.session?.confirmedMoodRevision == scope.moodRevision
@@ -1500,7 +1514,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self, !Task.isCancelled, self.canChooseWatchWidgetDisplay,
                   self.watchWidgetDisplayEnabled, self.watchWidgetEpoch == epoch,
-                  self.watchWidgetScope == scope, self.watchWidgetGrant == grant,
+                  scope.sharesGrantScope(with: self.watchWidgetScope), self.watchWidgetGrant == grant,
                   self.companionPairingIntent?.identifier == pairing,
                   self.watchWidgetPlacement?.pairing == pairing, self.watchWidgetPlacement?.placed == true,
                   self.watchWidgetPlacementEpoch == placementEpoch,
@@ -1508,7 +1522,6 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                   self.nativePushOrigin == baseURL.absoluteString,
                   let session = self.foregroundSession.current(),
                   session.settings.binding == scope.binding, session.session?.id == scope.session,
-                  session.session?.confirmedMoodRevision == scope.moodRevision,
                   let group = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) else { return false }
             return token.matchesInventorySelection(in: group, requiredCallback: candidate.requiredCallback)
                 && self.stableInstallID == scope.owner
@@ -1546,7 +1559,8 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                     }
                     phase = "first key"
                     let evidence = try await client.enrollWidgetFirstKey(sourceReference: reference,
-                        renewedRegistration: choice.firstKeyRenewalOperationID, apnsEnvironment: environment,
+                        renewedRegistration: choice.firstKeyRenewalOperationID, verifiedOrigin: baseURL,
+                        apnsEnvironment: environment,
                         installationProof: { [weak self] in
                         guard let self, current() else { throw CancellationError() }
                         let proof: String = try await self.sendCompanionHARequest(.watchWidgetBootstrap,
@@ -1786,6 +1800,9 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
         watchWidgetGrant = response.grant_id
         let now = Date(), uptime = ProcessInfo.processInfo.systemUptime
         guard response.passive_session.isCurrent(at: now) else { clearOwnWatchWidget(); return nil }
+        guard scope.acceptsFrame(mood: response.passive_session.mood.revision,
+            sequence: response.passive_session.delivery_sequence,
+            previousSequence: watchWidgetDeliverySequence) else { return nil }
         var cache = try DJConnectWatchWidgetCache(projection: response.passive_session, at: now, uptime: uptime)
         guard let defaults = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier),
               let store = DJConnectWatchWidgetTimelineStore() else { return nil }
@@ -1794,6 +1811,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
                 old.projection.delivery_sequence <= cache.projection.delivery_sequence else { return nil }
             if old.projection == cache.projection { cache = old }
         }
+        watchWidgetDeliverySequence = cache.projection.delivery_sequence
         return (cache, defaults, store, now)
     }
 
@@ -3824,7 +3842,7 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
     }
     @Published private(set) var watchMomentOpenIntent: DJConnectWatchMomentOpenIntent?
     func openWatchMoment(_ intent: DJConnectWatchMomentOpenIntent) {
-        guard intent.isPending(), let scope = signedWatchMomentPair?.digest,
+        guard intent.canRequestOriginalHistory(), let scope = signedWatchMomentPair?.digest,
               currentSignedWatchMomentIntent?.enabled != false else { return }
         guard signedWatchMomentConsentOn else {
             // A cold notification tap may precede the current preference GET.
@@ -3834,7 +3852,12 @@ final class DJConnectWatchModel: NSObject, ObservableObject {
             return
         }
         watchMomentOpenIntent = intent
-        UserDefaults.standard.set(try? JSONEncoder().encode(intent), forKey: "watch.moment.open.intent.v1")
+        // An explicit history tap after transport expiry is in-memory navigation only.
+        if intent.isPending() {
+            UserDefaults.standard.set(try? JSONEncoder().encode(intent), forKey: "watch.moment.open.intent.v1")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "watch.moment.open.intent.v1")
+        }
     }
     func clearWatchMomentIntent() {
         pendingScopedWatchMomentOpen = nil

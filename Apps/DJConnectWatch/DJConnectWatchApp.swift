@@ -98,7 +98,7 @@ final class DJConnectWatchApplicationDelegate: NSObject, WKApplicationDelegate, 
             }
             return
         }
-        guard let intent = try? DJConnectWatchMomentOpenIntent(notification: payload) else { return }
+        guard let intent = try? DJConnectWatchMomentOpenIntent(notification: payload, retainedHistoryTap: true) else { return }
         await MainActor.run {
             if let model { model.openWatchMoment(intent) }
             else { pendingAskDJOpen = nil; pendingPrivateAskDJOpen = nil; pendingOpen = intent }

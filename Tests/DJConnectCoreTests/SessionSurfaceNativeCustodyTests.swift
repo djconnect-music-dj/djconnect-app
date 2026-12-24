@@ -28,6 +28,29 @@ import Testing
         #expect(!queued.isOwnerCurrent && !attenuated.isOwnerCurrent)
         #expect(custody.capture().currentSnapshot() == nil && !custody.capture().canPublish())
     }
+    @Test func snapshotExpiryCanRetainOnlyTheOriginalEnrollingActivity() throws {
+        let custody = SessionSurfaceNativeCustody()
+        let scope = SessionSurfaceNativeCustody.Scope(installation: "install", binding: "profile",
+            session: "session", settingsGeneration: "generation", settingsRevision: 1)
+        let presentation = "presentation"
+        custody.bind(scope: scope, presentationID: presentation,
+            snapshot: .init(observedAt: Date(), theme: .party), foreground: true, confirmedForeground: true)
+        let original = custody.capture()
+        let generation = try #require(original.originalPresentationGeneration)
+
+        custody.bind(scope: scope, presentationID: presentation, snapshot: nil, foreground: false)
+        let expired = custody.capture()
+        #expect(expired.retainsActivityDuringEnrollment(presentationID: presentation, generation: generation))
+        #expect(!expired.canPublish() && !expired.canStart)
+        #expect(!expired.retainsActivityDuringEnrollment(presentationID: "different", generation: generation))
+        #expect(!original.retainsActivityDuringEnrollment(presentationID: presentation, generation: generation))
+
+        custody.suppressPrivateFields()
+        #expect(!custody.capture().retainsActivityDuringEnrollment(presentationID: presentation, generation: generation))
+        custody.withdraw()
+        #expect(!custody.capture().retainsActivityDuringEnrollment(presentationID: presentation, generation: generation))
+    }
+
     @MainActor private final class Handle: SessionSurfaceRetirableHandle {
         private(set) var isRetired = false
         func retire() { isRetired = true }

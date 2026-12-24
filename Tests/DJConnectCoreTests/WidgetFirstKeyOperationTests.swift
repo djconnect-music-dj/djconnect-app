@@ -34,8 +34,13 @@ import Testing
     var challengeWall: Int64 = 1_800_000_000_000
     var operationID = "12345678-1234-4234-8234-123456789abc"
     var replaceExpiredUnsubmittedAttempt = false
+    var pairingBinding = Data(repeating: 2, count: 32)
+    var generation = "model-pair"
+    var credential = "model-credential"
+    var thumbprint = String(repeating: "4", count: 64)
     var hold: Stage?
     var failure: Stage?
+    var statusConflict = false
     var failedWrite: WidgetFirstKeyOperation.Phase?
     let latch = WidgetFirstKeyLatch()
     var events: [String] = []
@@ -47,6 +52,7 @@ import Testing
     private func called(_ stage: Stage) async throws {
         calls[stage, default: 0] += 1; events.append("effect." + stage.rawValue)
         if hold == stage { await latch.wait() }
+        if stage == .status && statusConflict { throw DJConnectError.server(statusCode: 409, message: nil) }
         if failure == stage { throw Injected.unavailable }
     }
     func record() throws -> WidgetFirstKeyOperation.Record? {
@@ -55,8 +61,8 @@ import Testing
     func challenge() throws -> DJConnectClient.WidgetFirstKeyChallenge {
         let op = operationID, audience = "djc-native-push/1"
         let nonce = String(repeating: "A", count: 43), expiry = challengeWall + 60_000
-        let ids = ["model-install", "model-credential", "model-challenge", "model-pair"]
-        let digests = (1...4).map { String(repeating: String($0), count: 64) }
+        let ids = ["model-install", credential, "model-challenge", generation]
+        let digests = (1...3).map { String(repeating: String($0), count: 64) } + [thumbprint]
         let transcript: [Any] = ["djc-native-pair-witness/1", audience, "POST", "/v1/push/native/key/register", "widget-first-key", op,
             ids[0], ids[1], ids[2], nonce, expiry, 0, ids[3]] + digests
         let hash = Data(SHA256.hash(data: try JSONSerialization.data(withJSONObject: transcript, options: [.withoutEscapingSlashes])))
@@ -65,7 +71,7 @@ import Testing
             "api_installation_id": ids[0], "install_credential_id": ids[1], "challenge_id": ids[2], "pairing_generation": ids[3],
             "pair_binding": digests[0], "owner_binding": digests[1], "device_binding": digests[2], "core_key_thumbprint": digests[3]]
         return try DJConnectClient.WidgetFirstKeyChallenge.parse(JSONSerialization.data(withJSONObject: object),
-            nowMS: challengeWall, requestedUptime: 100, uptime: 101, pairingBinding: Data(repeating: 2, count: 32))
+            nowMS: challengeWall, requestedUptime: 100, uptime: 101, pairingBinding: pairingBinding)
     }
     func ports() -> WidgetFirstKeyOperation.Ports {
         .init(load: { try self.record() }, save: { record in
@@ -575,4 +581,154 @@ func widgetFirstKeyResumesPreparedProofAndReadsOnlyStatusAfterLostResponse() asy
     #expect(try restarted.record()?.phase == .ready)
     #expect(try restarted.record()?.operationID == restarted.replacementOperation)
     #expect(try restarted.record()?.keyIdentifier == original.key)
+}
+
+@Test(.isolatedClientResources, arguments: [WidgetReauthorizationOperation.Phase.challengeReceived, .assertionStarted, .assertionReady])
+@MainActor func widgetReauthorizationReplacesOnlyExpiredUnsentAttempts(_ phase: WidgetReauthorizationOperation.Phase) async throws {
+    let source = try WidgetReauthorizationFixture()
+    source.fail = .assertion
+    await #expect(throws: WidgetReauthorizationFixture.Failure.modeled) { try await source.run() }
+    var record = try #require(try source.record())
+    record.phase = phase
+    if phase == .assertionReady { record.proof = Data("discarded model proof".utf8) }
+    let retry = try WidgetReauthorizationFixture()
+    retry.bytes = try JSONEncoder().encode(record)
+    retry.replacementOperation = "018e1234-5678-7abc-9123-123456789abc"
+    let earliest = source.operationTimeMS + 150_000
+
+    // A live nonce, different publication or incomplete reservation never authorizes recovery.
+    await #expect(throws: WidgetReauthorizationOperation.Failure.unknown) { try await retry.run(nowMS: earliest) }
+    retry.expired = true
+    await #expect(throws: WidgetReauthorizationOperation.Failure.unknown) { try await retry.run(nowMS: earliest - 1) }
+    await #expect(throws: WidgetReauthorizationOperation.Failure.unknown) {
+        try await WidgetReauthorizationOperation.run(key: retry.key, receipt: retry.producer.receipt,
+            priorProjectPublication: retry.replacementOperation, nowMS: earliest, ports: retry.ports())
+    }
+    #expect(retry.calls.isEmpty)
+    try await retry.run(nowMS: earliest)
+    #expect(retry.calls == [.challenge: 1, .assertion: 1, .register: 1])
+    #expect(try retry.record()?.operationID == retry.replacementOperation)
+    #expect(try retry.record()?.keyIdentifier == source.key)
+    #expect(try retry.record()?.phase == .ready)
+    #expect(try retry.record()?.proof == nil)
+}
+
+@Test(.isolatedClientResources, arguments: ["verified", "unknown", "different", "http", "pair", "key", "credential"])
+@MainActor func widgetFirstKeyNewOriginRequiresFreshChallengeAndStableServerScope(_ mode: String) async throws {
+    let source = WidgetFirstKeyFixture()
+    source.failedWrite = .registrationStarted
+    await #expect(throws: WidgetFirstKeyFixture.Injected.write) {
+        try await WidgetFirstKeyOperation.run(source.ports())
+    }
+    let prior = try #require(try source.record())
+    #expect(prior.phase == .proofReady)
+    let next = WidgetFirstKeyFixture()
+    next.bytes = source.bytes
+    next.pairingBinding = Data(repeating: 3, count: 32)
+    next.operationID = "12345678-1234-4234-8234-123456789aba"
+    next.currentWall = prior.challenge.expiresAtMS
+    next.challengeWall = next.currentWall
+    if mode == "pair" { next.generation = "other" }
+    if mode == "key" { next.thumbprint = String(repeating: "5", count: 64) }
+    if mode == "credential" { next.credential = "other" }
+    let origin = try #require(URL(string: mode == "http" ? "http://new.invalid" : "https://new.invalid"))
+    let verified = mode == "unknown" ? nil : (mode == "different" ? URL(string: "https://other.invalid") : origin)
+    var ports = next.ports()
+    ports.canReplaceExpiredUnsubmittedAttempt = { expired, retry in
+        next.currentWall >= retry && expired.permitsFreshChallenge(binding: next.pairingBinding,
+            clientURL: origin, verifiedOrigin: verified)
+    }
+    if mode == "verified" {
+        try await WidgetFirstKeyOperation.run(ports)
+        #expect(next.calls == [.challenge: 1, .generate: 1, .attest: 1, .register: 1])
+        #expect(try next.record()?.replacesUnsubmittedOperationID == prior.challenge.operationID)
+    } else {
+        await #expect(throws: WidgetFirstKeyOperation.Failure.self) { try await WidgetFirstKeyOperation.run(ports) }
+        #expect(next.bytes == source.bytes)
+        #expect(next.calls == (["pair", "key", "credential"].contains(mode) ? [.challenge: 1] : [:]))
+    }
+}
+
+@Test(.isolatedClientResources, arguments: ["expired", "same", "unknown", "sameKey", "sameOperation", "pair", "live", "corrupt"])
+@MainActor func widgetReauthorizationKeepsUncertainLegacyJournalUnlessKeyWasReplaced(_ mode: String) async throws {
+    let fixture = try WidgetReauthorizationFixture()
+    fixture.fail = .register
+    await #expect(throws: WidgetReauthorizationFixture.Failure.modeled) { try await fixture.run() }
+    var prior = try #require(try fixture.record())
+    #expect(prior.phase == .registrationStarted)
+    var fields = try #require(JSONSerialization.jsonObject(with: prior.receipt) as? [String: Any])
+    if mode != "same" && mode != "sameOperation" { fields["operation_id"] = "12345678-1234-4234-8234-123456789aba" }
+    if mode == "pair" { fields["pairing_generation"] = "other" }
+    let key = mode == "same" || mode == "sameKey" ? fixture.key : Data(repeating: 8, count: 32).base64EncodedString()
+    let receipt = try WidgetReauthorizationOperation.canonical(fields)
+    if mode == "corrupt" {
+        prior = .init(operationID: prior.operationID, keyIdentifier: prior.keyIdentifier, receipt: Data(),
+                      phase: prior.phase, challenge: prior.challenge, proof: prior.proof)
+    }
+    func load() throws -> WidgetReauthorizationOperation.Record? {
+        try WidgetReauthorizationOperation.legacyRecord(prior, key: key, receipt: receipt, replaced: mode != "unknown",
+            nowMS: mode == "live" ? 0 : Int64.max)
+    }
+    if mode == "expired" {
+        #expect(try load() == nil)
+    } else if mode == "same" {
+        #expect(try load()?.phase == .registrationStarted)
+    } else {
+        #expect(throws: (any Error).self) { try load() }
+    }
+}
+
+@Test(.isolatedClientResources, arguments: ["statusRecovered", "expired", "expiredUnsubmitted", "ownerGone"])
+@MainActor func widgetFirstKeyStatusConflictNeverReplaysTheProof(_ mode: String) async throws {
+    let source = WidgetFirstKeyFixture()
+    source.failedWrite = .registrationStarted
+    await #expect(throws: WidgetFirstKeyFixture.Injected.write) { try await WidgetFirstKeyOperation.run(source.ports()) }
+    let prior = try #require(try source.record())
+    #expect(prior.phase == .proofReady)
+    let retry = WidgetFirstKeyFixture()
+    retry.bytes = source.bytes
+    retry.replaceExpiredUnsubmittedAttempt = true
+    if mode != "expiredUnsubmitted" {
+        retry.failure = .register
+        await #expect(throws: WidgetFirstKeyFixture.Injected.unavailable) {
+            try await WidgetFirstKeyOperation.run(retry.ports())
+        }
+        let spent = retry.bytes
+        retry.statusConflict = true
+        do {
+            try await WidgetFirstKeyOperation.run(retry.ports())
+            Issue.record("Expected an unavailable original operation")
+        } catch DJConnectError.server(statusCode: 409, message: _) {}
+        #expect(retry.bytes == spent)
+        #expect(retry.calls == [.register: 1, .status: 1])
+        retry.failure = nil
+        retry.statusConflict = false
+    }
+    if mode == "statusRecovered" {
+        try await WidgetFirstKeyOperation.run(retry.ports())
+        #expect(try retry.record()?.phase == .registered)
+        #expect(retry.calls == [.register: 1, .status: 2])
+        return
+    }
+    retry.currentWall = prior.challenge.expiresAtMS
+    retry.challengeWall = retry.currentWall
+    retry.operationID = "12345678-1234-4234-8234-123456789aba"
+    retry.key = Data(repeating: 9, count: 32).base64EncodedString()
+    retry.owner = mode != "ownerGone"
+    var ports = retry.ports()
+    ports.canReplaceExpiredSubmittedAttempt = { record, retryAfter in
+        retry.owner && retry.currentWall >= retryAfter && record.phase == .registrationStarted && record.receipt == nil
+    }
+    if mode == "ownerGone" {
+        await #expect(throws: WidgetFirstKeyOperation.Failure.closed) { try await WidgetFirstKeyOperation.run(ports) }
+        #expect(retry.calls == [.register: 1, .status: 1])
+        return
+    }
+    try await WidgetFirstKeyOperation.run(ports)
+    let next = try #require(try retry.record())
+    #expect(next.phase == .registered && next.keyIdentifier != prior.keyIdentifier)
+    #expect(next.replacesUnsubmittedOperationID == prior.challenge.operationID)
+    #expect(retry.calls[.challenge] == 1 && retry.calls[.attest] == 1)
+    #expect(retry.calls[.register] == (mode == "expiredUnsubmitted" ? 1 : 2))
+    #expect(retry.calls[.status, default: 0] == (mode == "expiredUnsubmitted" ? 0 : 1))
 }

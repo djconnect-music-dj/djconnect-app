@@ -60,6 +60,13 @@ import DJConnectCore
         // the genuine original source and actual OS Activity/cache choice.
         var canStartStatus: Bool { isCurrent && owner?.foreground == true && owner?.awaitingForegroundConfirmation == false && dispatchCapture != nil }
         var privateFieldsSuppressed: Bool { owner?.privateFieldsSuppressed != false }
+        /// Keeps the original OS handle while enrollment completes. This grants no
+        /// content publication or new Activity request after the snapshot expires.
+        func retainsActivityDuringEnrollment(presentationID: String, generation: String) -> Bool {
+            isCurrent && !privateFieldsSuppressed && owner?.scope != nil &&
+                owner?.presentationID == presentationID && originalPresentationGeneration == generation
+        }
+
         /// Negative-only guard against retiring a newer OS update when an older
         /// local timer fires. This never renews a frame or creates a native owner.
         func retainsNewerPlayback(_ frame: DJConnectDirectActivityPlayback,
