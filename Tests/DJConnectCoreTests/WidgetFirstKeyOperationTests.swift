@@ -208,10 +208,12 @@ func widgetFirstKeyPreservesUnacknowledgedProofUntilRelayAdmitsExpiredSuccessor(
     resumed.operationID = "12345678-1234-4234-8234-123456789abd"
     resumed.key = Data(repeating: 8, count: 32).base64EncodedString()
     resumed.failure = .attest
-    await #expect(throws: WidgetFirstKeyOperation.Failure.self) {
-        try await WidgetFirstKeyOperation.run(resumed.ports())
+    if phase != .proofReady {
+        await #expect(throws: WidgetFirstKeyOperation.Failure.self) {
+            try await WidgetFirstKeyOperation.run(resumed.ports())
+        }
+        #expect(resumed.calls.isEmpty)
     }
-    #expect(resumed.calls.isEmpty)
 
     resumed.currentWall = previous.challenge.expiresAtMS
     resumed.challengeWall = resumed.currentWall
@@ -242,6 +244,38 @@ func widgetFirstKeyPreservesUnacknowledgedProofUntilRelayAdmitsExpiredSuccessor(
     #expect(try finished.record()?.phase == .registered)
     #expect(try finished.record()?.replacesUnsubmittedOperationID == replacement.challenge.operationID)
     #expect(finished.calls == [.challenge: 1, .generate: 1, .attest: 1, .register: 1])
+}
+
+@Test(.isolatedClientResources) @MainActor
+func widgetFirstKeyResumesPreparedProofAndReadsOnlyStatusAfterLostResponse() async throws {
+    let interrupted = WidgetFirstKeyFixture()
+    interrupted.failedWrite = .registrationStarted
+    await #expect(throws: WidgetFirstKeyFixture.Injected.write) {
+        try await WidgetFirstKeyOperation.run(interrupted.ports())
+    }
+    #expect(try interrupted.record()?.phase == .proofReady)
+    #expect(interrupted.calls[.register] == nil)
+
+    let resumed = WidgetFirstKeyFixture()
+    resumed.bytes = interrupted.bytes
+    resumed.owner = false
+    await #expect(throws: WidgetFirstKeyOperation.Failure.closed) {
+        try await WidgetFirstKeyOperation.run(resumed.ports())
+    }
+    #expect(resumed.calls.isEmpty)
+
+    resumed.owner = true
+    resumed.failure = .register
+    await #expect(throws: WidgetFirstKeyFixture.Injected.unavailable) {
+        try await WidgetFirstKeyOperation.run(resumed.ports())
+    }
+    #expect(resumed.events == ["store.registrationStarted", "effect.register"])
+    #expect(try resumed.record()?.phase == .registrationStarted)
+
+    resumed.failure = nil
+    try await WidgetFirstKeyOperation.run(resumed.ports())
+    #expect(resumed.calls == [.register: 1, .status: 1])
+    #expect(try resumed.record()?.phase == .registered)
 }
 
 @Test(.isolatedClientResources) @MainActor func widgetFirstKeyLostRegistrationUsesOnlyOriginalStatusAndDeadline() async throws {
