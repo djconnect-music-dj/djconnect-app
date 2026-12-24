@@ -3001,6 +3001,9 @@ public final class DJConnectAppModel: ObservableObject {
     @Published public var logLevel = "off" {
         didSet {
             defaults.set(logLevel, forKey: logLevelKey)
+            if startBackgroundTasks && !isMonkeyTestingMode {
+                DJConnectWidgetOnlineRead.setTimelineDebug(shouldLog(.debug))
+            }
             log(.info, "Log level changed to \(logLevel)")
             watchLoggingEpoch = UUID()
             publishWatchLoggingConfiguration()
@@ -4223,6 +4226,7 @@ public final class DJConnectAppModel: ObservableObject {
         // before a new explicit foreground Session choice can authorize it.
         if startBackgroundTasks, !monkeyTestingMode, !isUITesting,
            let shared = UserDefaults(suiteName: DJConnectLocalization.appGroupIdentifier) {
+            DJConnectWidgetOnlineRead.setTimelineDebug(shouldLog(.debug))
             for surface in DJConnectPassiveSurface.allCases { try? DJConnectPassiveSurfaceCache.replace(nil, surface: surface, in: shared) }
         }
         profileDJSettingsObservation = profileDJSettings.objectWillChange.sink { [weak self] in

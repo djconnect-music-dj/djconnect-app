@@ -72,6 +72,45 @@ struct WidgetReadCompletionTests {
         #expect(Outcome.widget(cache).refreshDate(at: last) == nil)
     }
 
+    @Test func onlineWidgetRequestsFreshReadAtValidatedTrackEndWithoutChangingExpiry() throws {
+        func sample(state: String = "playing", position: Int = 142_000,
+                    retainShortContribution: Bool = false) throws -> DJConnectPassiveSurfaceCache {
+            let frame = try passiveCurrentWidgetV4 { projection in
+                if !retainShortContribution {
+                    projection["contribution"] = NSNull()
+                    projection["contribution_status"] = ["state": "stale", "reason": "expired"]
+                }
+                projection["playback_state"] = state
+                var track = projection["now_playing"] as? [String: Any] ?? [:]
+                var progress = track["progress"] as? [String: Any] ?? [:]
+                progress["playback_state"] = state
+                progress["position_ms"] = position
+                progress["duration_ms"] = 195_000
+                track["progress"] = progress
+                projection["now_playing"] = track
+            }.passive_session
+            return try DJConnectPassiveSurfaceCache(projection: frame, at: Date())
+        }
+        typealias Outcome = DJConnectWidgetOnlineRead.Result
+        let playing = try sample()
+        let track = try #require(playing.projection.now_playing)
+        let observed = try #require(DJConnectHistoryEntry.date(track.observed_at))
+        let expectedEnd = observed.addingTimeInterval(53)
+        let expiry = try #require(playing.projection.deadlines.first)
+        let result = Outcome.widget(playing)
+        #expect(result.refreshDate(at: playing.receivedAt.addingTimeInterval(10)) == expectedEnd)
+        #expect(result.refreshDate(at: expectedEnd) == expiry.addingTimeInterval(-15))
+        #expect(playing.projection.currentPlayback(at: expiry) == nil)
+        #expect(result.refreshDate(at: expiry.addingTimeInterval(2)) == nil)
+
+        for sample in try [sample(state: "paused"), sample(position: -1), sample(position: 0),
+                           sample(position: 195_000), sample(retainShortContribution: true)] {
+            let first = try #require(sample.projection.deadlines.first)
+            let lead = min(15, first.timeIntervalSince(sample.receivedAt) / 4)
+            #expect(Outcome.widget(sample).refreshDate(at: sample.receivedAt) == first.addingTimeInterval(-lead))
+        }
+    }
+
     @Test func validSmartStackPlaybackRequestsRefreshBeforeExpiry() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Fixtures/watch-widget-v2-core-wire.json")

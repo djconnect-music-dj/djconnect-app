@@ -360,6 +360,7 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
         func fetch(_ path: String, cover: String? = nil,
                    whileValid valid: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
             guard valid(), !Task.isCancelled else { throw CancellationError() }
+            DJConnectWidgetOnlineRead.trace(cover == nil ? .readAttempt : .coverAttempt)
             do {
                 return try await sendRead(path: path, registrationID: auth.registration.registration_id,
                     credential: auth.credential, coverAuthorization: cover, isCurrent: valid)
@@ -385,6 +386,7 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
         } else {
             data = try await fetch("widget/read-online", whileValid: current)
         }
+        DJConnectWidgetOnlineRead.trace(.responseReceived)
         let now = Date()
         guard current() else { throw CancellationError() }
         if auth.registration.platform == "watchos" {
@@ -417,7 +419,10 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
               authorization.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
               let artwork = frame.cover, let artworkExpiry = DJConnectHistoryEntry.date(artwork.expires_at),
               let qualifiedProjection = try? frame.passive_session.admittingOnlineWidgetCover(artwork, at: now)
-        else { return .widget(cache) }
+        else {
+            DJConnectWidgetOnlineRead.trace(frame.cover == nil ? .coverAbsent : .coverRejected)
+            return .widget(cache)
+        }
         let coveredCache = try DJConnectPassiveSurfaceCache(projection: qualifiedProjection, at: now)
         let coverCurrent: @MainActor @Sendable () -> Bool = {
             let time = Date()
@@ -436,6 +441,7 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
         } catch DJConnectError.server(statusCode: 410, message: _) {
             throw CancellationError()
         } catch {
+            DJConnectWidgetOnlineRead.trace(.coverUnavailable)
             guard !Task.isCancelled, current(), cache.isCurrent(at: Date()) else { throw CancellationError() }
             return .widget(cache)
         }
