@@ -725,6 +725,7 @@ public extension DJConnectClient {
     /// Activity transport lifetime can select only an isolated mobile journal.
     @MainActor func enrollNeutralPairedTransport(
         expectedInstallation: String,
+        alertTransportEpoch: String? = nil,
         installationProof: @escaping @MainActor @Sendable (DJConnectPushEnvironment) async throws -> String,
         reportPhase: @MainActor (String) -> Void = { _ in },
         isCurrent: @escaping @MainActor @Sendable () -> Bool
@@ -751,7 +752,7 @@ public extension DJConnectClient {
             throw DJConnectError.invalidResponse
         }
         let scopeDigest = try neutralPairedKeyScope(installation: expectedInstallation, environment: environment,
-                                               token: token, profile: profile)
+            token: token, profile: profile, alertTransportEpoch: alertTransportEpoch)
         reportPhase("key custody")
         let journal = try NeutralPairedTransportJournal(name: scopeDigest)
         let lock = try journal.lock()
@@ -810,7 +811,7 @@ public extension DJConnectClient {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue(identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
             request.setValue(clientType, forHTTPHeaderField: "X-DJConnect-Client-Type")
-            try bindActivityTransportEpoch(to: &request, action: action)
+            try bindActivityTransportEpoch(to: &request, action: action, alertTransportEpoch: alertTransportEpoch)
             if action == "status" {
                 request.setValue(requestsExpiredEvidenceStatus ? "3" : "2", forHTTPHeaderField: "X-DJConnect-Paired-Transport-Status")
             }
@@ -1289,17 +1290,31 @@ extension DJConnectClient {
         return epoch
     }
 
-    func bindActivityTransportEpoch(to request: inout URLRequest, action: String) throws {
-        guard let epoch = try checkedActivityTransportEpoch() else { return }
+    private func checkedAlertTransportEpoch(_ epoch: String?) throws -> String? {
+        guard let epoch else { return nil }
+        guard activityTransportEpoch == nil, [.ios, .macos].contains(identity.clientType),
+              Self.isWidgetConsentEpoch(epoch) else { throw DJConnectError.invalidResponse }
+        return epoch
+    }
+
+    func bindActivityTransportEpoch(to request: inout URLRequest, action: String,
+                                    alertTransportEpoch: String? = nil) throws {
+        let alert = try checkedAlertTransportEpoch(alertTransportEpoch)
+        guard let epoch = try checkedActivityTransportEpoch() ?? alert else { return }
         guard ["bootstrap", "challenge", "status", "register", "retire", "restore-evidence", "renew"].contains(action),
-              request.url?.path == NeutralPairedTransportChallenge.path + action else {
+              request.url?.path == NeutralPairedTransportChallenge.path + action,
+              request.value(forHTTPHeaderField: "X-DJConnect-Activity-Transport-Epoch") == nil,
+              request.value(forHTTPHeaderField: OrdinaryAlertConsent.epochHeader) == nil else {
             throw DJConnectError.invalidResponse
         }
-        request.setValue(epoch, forHTTPHeaderField: "X-DJConnect-Activity-Transport-Epoch")
+        request.setValue(epoch, forHTTPHeaderField: alert == nil
+            ? "X-DJConnect-Activity-Transport-Epoch" : OrdinaryAlertConsent.epochHeader)
     }
 
     func neutralPairedKeyScope(installation: String, environment: String, token: String,
-                               profile: NeutralPairedTransportAttestationProfile? = nil) throws -> String {
+                               profile: NeutralPairedTransportAttestationProfile? = nil,
+                               alertTransportEpoch: String? = nil) throws -> String {
+        let alert = try checkedAlertTransportEpoch(alertTransportEpoch)
         var identityFields = [installation, identity.deviceID, identity.clientType.rawValue, environment, token]
         if let profile { identityFields.append(profile.rawValue) }
         #if os(macOS)
@@ -1308,9 +1323,13 @@ extension DJConnectClient {
             identityFields.append("ordinary-project-release")
         }
         #endif
-        if let epoch = try checkedActivityTransportEpoch() {
-            guard profile == nil else { throw DJConnectError.invalidResponse }
-            identityFields.append(contentsOf: ["live-activity-transport-v2", epoch])
+        if let epoch = try checkedActivityTransportEpoch() ?? alert {
+            guard identity.clientType == .ios ? profile == nil : profile == .macProjectRelease
+            else { throw DJConnectError.invalidResponse }
+            // One neutral original per physical generation. Keep the existing
+            // mobile journal name, including when Activity is disabled.
+            let name = identity.clientType == .ios ? "live-activity-transport-v2" : "mac-alert-transport-v2"
+            identityFields.append(contentsOf: [name, epoch])
         }
         let scope = identityFields.map { "\($0.utf8.count):\($0)" }.joined()
         return OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: Data(scope.utf8))))
@@ -1446,10 +1465,70 @@ extension DJConnectClient {
         #endif
     }
 
+    @MainActor private func alertExchange(_ path: String, body: Data?, origin: URL, token: String,
+        epoch: String?, pairedCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForResource = 35
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        var target = URLComponents(url: origin, resolvingAgainstBaseURL: false)
+        target?.percentEncodedPath = path
+        guard let url = target?.url else { throw DJConnectError.invalidResponse }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 35)
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(self.identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
+        request.setValue(self.identity.clientType.rawValue, forHTTPHeaderField: "X-DJConnect-Client-Type")
+        try OrdinaryAlertConsent.bind(&request, epoch: epoch)
+        let reply = try await DJConnectBoundedHTTPTransport.send(
+            request, using: session, maximumBytes: 4096,
+            beforeDispatch: { guard pairedCurrent() else { throw CancellationError() } },
+            validateResponse: { response in
+                guard [200, 409].contains(response.statusCode), response.mimeType?.lowercased() == "application/json",
+                      response.value(forHTTPHeaderField: "Cache-Control") == "no-store"
+                else { throw DJConnectError.invalidResponse }
+                return "application/json"
+            })
+        guard pairedCurrent() else { throw CancellationError() }
+        if reply.statusCode == 409 {
+            let fields = try DirectRichWireJSON.parse(reply.data, maximumBytes: 4096).object
+            if let fields, Set(fields.keys) == ["error", "operation_id"],
+               fields["error"] == .string("ordinary_alert_not_dispatched"),
+               let operation = fields["operation_id"]?.string {
+                throw OrdinaryAlertConsent.Failure.notDispatched(operation)
+            }
+            throw DJConnectError.invalidResponse
+        }
+        return reply.data
+    }
+
+    /// The caller has verified this TLS origin against the paired installation.
+    /// Discovery identifies a transport generation only. It never authorizes an alert.
+    @MainActor public func discoverAlertTransportEpoch(
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> String? {
+        guard activityTransportEpoch == nil, supportsNeutralPairedTransport,
+              !DJConnectLocalization.isQualificationProcess, let origin = Self.neutralPairedHTTPSOrigin(baseURL),
+              let token = try tokenStore.loadToken(), !token.isEmpty, isCurrent()
+        else { throw DJConnectError.invalidResponse }
+        let data = try await alertExchange(OrdinaryAlertConsent.path, body: nil, origin: origin, token: token,
+            epoch: nil, pairedCurrent: {
+                !Task.isCancelled && isCurrent() && (try? self.tokenStore.loadToken()) == token
+            })
+        return try OrdinaryAlertConsent.discovery(data)
+    }
+
     /// Reconcile visible app-alert choices on the original verified Apple pairing.
     @MainActor public func reconcileOrdinaryAlertConsent(askDJ: Bool, moments: Bool, nativeToken: Data?,
         registrationID: String?, installation: String,
         isCurrent: @escaping @MainActor @Sendable () -> Bool,
+        recoveredChoices: (String?, Set<DJConnectPushChannel>) throws -> Set<DJConnectPushChannel> = { _, _ in [] },
         reportPartialFailure: (DJConnectPushChannel, any Error) -> Void = { _, _ in }) async throws -> DJConnectOrdinaryAlertConfirmation {
         guard activityTransportEpoch == nil else { throw DJConnectError.invalidResponse }
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
@@ -1458,9 +1537,18 @@ extension DJConnectClient {
               identity.clientType != .macos || environment == "sandbox",
               let token = try tokenStore.loadToken(), !token.isEmpty, isCurrent()
         else { throw DJConnectError.invalidResponse }
+        try await validateNeutralTransportOrigin(expectedInstallationID: installation, isCurrent: isCurrent)
+        let epoch = try await discoverAlertTransportEpoch(isCurrent: isCurrent)
+        guard isCurrent(), try tokenStore.loadToken() == token else { throw CancellationError() }
+        // A prior receipt can still be awaiting withdrawal. Recheck the
+        // current choice for every recovered ON before selecting a key.
+        let wanted = Set<OrdinaryAlertConsent.Channel>([askDJ ? .askDJ : nil, moments ? .moments : nil].compactMap { $0 })
+        let requested = Set(wanted.map(\.pushChannel))
+        let admitted = try recoveredChoices(epoch, requested)
+        guard isCurrent(), epoch == nil || admitted == requested else { throw CancellationError() }
         let profile: NeutralPairedTransportAttestationProfile? = identity.clientType == .macos ? .macProjectRelease : nil
         let neutralScope = try neutralPairedKeyScope(installation: installation, environment: environment,
-                                               token: token, profile: profile)
+                                               token: token, profile: profile, alertTransportEpoch: epoch)
         let established = NeutralPairedTransportEstablishedKey(scope: neutralScope)
         guard let key = try established.load(), key.publicSPKI != nil else { throw DJConnectError.invalidResponse }
         let (journal, _) = try NeutralPairedTransportJournal(name: neutralScope).current()
@@ -1481,55 +1569,10 @@ extension DJConnectClient {
                 && Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment
                 && (try? self.tokenStore.loadToken()) == token && (try? established.load()) == key
         }
-        try await validateNeutralTransportOrigin(expectedInstallationID: installation, isCurrent: pairedCurrent)
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCredentialStorage = nil
-        config.timeoutIntervalForResource = 35
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-        func exchange(_ path: String, _ body: Data?) async throws -> Data {
-            var target = URLComponents(url: origin, resolvingAgainstBaseURL: false)
-            target?.percentEncodedPath = path
-            guard let url = target?.url else { throw DJConnectError.invalidResponse }
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 35)
-            request.httpMethod = body == nil ? "GET" : "POST"
-            request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            request.setValue(self.identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
-            request.setValue(self.identity.clientType.rawValue, forHTTPHeaderField: "X-DJConnect-Client-Type")
-            let reply = try await DJConnectBoundedHTTPTransport.send(
-                request, using: session, maximumBytes: 4096,
-                beforeDispatch: { guard pairedCurrent() else { throw CancellationError() } },
-                validateResponse: { response in
-                    guard [200, 409].contains(response.statusCode), response.mimeType?.lowercased() == "application/json",
-                          response.value(forHTTPHeaderField: "Cache-Control") == "no-store"
-                    else { throw DJConnectError.invalidResponse }
-                    return "application/json"
-                })
-            if reply.statusCode == 409 {
-                let fields = try DirectRichWireJSON.parse(reply.data, maximumBytes: 4096).object
-                if let fields, Set(fields.keys) == ["error", "operation_id"],
-                   fields["error"] == .string("ordinary_alert_not_dispatched"),
-                   let operation = fields["operation_id"]?.string {
-                    throw OrdinaryAlertConsent.Failure.notDispatched(operation)
-                }
-                throw DJConnectError.invalidResponse
-            }
-            return reply.data
-        }
-        let support = try await exchange(OrdinaryAlertConsent.path, nil)
-        guard try DirectRichWireJSON.parse(support, maximumBytes: 4096).object
-            == ["version": .integer(1), "not_dispatched_readback": .bool(true)]
-        else { throw DJConnectError.invalidResponse }
-        let wanted = Set<OrdinaryAlertConsent.Channel>([askDJ ? .askDJ : nil, moments ? .moments : nil].compactMap { $0 })
         let channels = try await OrdinaryAlertConsent.reconcile(wanted: wanted, nativeToken: nativeToken, registrationID: registrationID,
             scope: scope, transport: pairing.operation, pairingGeneration: pairing.generation, environment: environment,
             storage: .keychain(scope: scope), isCurrent: pairedCurrent, reportPartialFailure: reportPartialFailure) { path, body in
-                try await exchange(path, body)
+                try await alertExchange(path, body: body, origin: origin, token: token, epoch: epoch, pairedCurrent: pairedCurrent)
             }
         guard pairedCurrent() else { throw CancellationError() }
         return .init(channels: channels, expiresAtMilliseconds: pairing.expiresAt)

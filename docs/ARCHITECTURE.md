@@ -777,6 +777,27 @@ widget render. A v3 track Live Activity omits unrendered contribution text and
 retains the original outer lease, while each track/cover/progress deadline still
 applies. This does not extend a contribution's shorter publication lease.
 
+#### Alert recovery after Widget registration changes
+
+Ask DJ and Moments use the paired alert consent GET with
+`X-DJConnect-Alert-Consent-Contract: 2` at the verified HTTPS origin.
+An ordinary pair keeps its original journal and accepts the exact legacy
+discovery reply. On a recovered pair, the returned `alert_transport_epoch`
+selects the same neutral key for that physical generation, even when the
+Activity switch is off. Mac retains its project signing requirement. An
+alert request sends exactly one `X-DJConnect-Alert-Transport-Epoch` on
+paired transport, consent and receipt lookups. Activity requests keep their
+own selector. An Activity-only fallback cannot confirm an alert.
+
+The generation identifies a key. Each channel needs its own current choice.
+An existing channel receipt is usable only inside its original owner and
+generation. Bare switches from an earlier installation cannot authorize a
+new operation on a recovered pair. An explicit switch change binds to the
+current Profile and pairing, then to the discovered generation. A fresh
+unbound enable expires on backgrounding. Turning one switch off removes
+that intent without changing the other. The existing journal handles
+uncertain operations through status readback and independent withdrawals.
+
 #### Live Activity consent and background artwork
 
 The paired v2 Live Activity consent GET and POST use the same installation.

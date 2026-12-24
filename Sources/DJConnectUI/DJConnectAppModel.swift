@@ -2194,10 +2194,23 @@ public final class DJConnectAppModel: ObservableObject {
     private var ordinaryAlertConsentTask: Task<Void, Never>?
     private var ordinaryAlertConsentNeedsReconcile = false
     private var ordinaryAlertChoiceEpoch = UUID()
+    private static let recoveredAlertChoiceKey = "DJConnectRecoveredAlertChoices.v1"
+    private var freshAlertChoices: [String: RecoveredAlertChoice] = [:]
+    struct RecoveredAlertChoice: Codable, Equatable {
+        let pairing: String
+        let owner: String
+        let generation: String?
+
+        func permits(pairing: String, owner: String, generation: String, fresh: Bool) -> Bool {
+            self.pairing == pairing && self.owner == owner &&
+                (self.generation == generation || (self.generation == nil && fresh))
+        }
+    }
     private struct OrdinaryAlertReadbackScope: Equatable {
         let pairing: String
         let pairingEpoch: UUID
         let ownerEpoch: UUID
+        let owner: String?
         let tokenEpoch: UUID
         let choiceEpoch: UUID
         let routeEpoch: UUID
@@ -3355,6 +3368,7 @@ public final class DJConnectAppModel: ObservableObject {
     private var privateAskDJNoticeID: UUID?
     private var privateAskDJNoticeExpiry: Task<Void, Never>?
     private static let askDJNotificationsKey = "DJConnectAskDJNotificationsEnabled"
+    private var alertPermissionRequestID = UUID()
     private var requestedNotificationSettings: (pairing: UUID, askDJ: Bool, moments: Bool)?
     @Published private(set) var pendingMomentOpen: DJConnectWatchMomentOpenIntent?
     @Published private(set) var pendingAskDJReply: AskDJReplyLocator?
@@ -5146,6 +5160,7 @@ public final class DJConnectAppModel: ObservableObject {
         }
         personaReactions.cancel(.background)
         isAppInForeground = false
+        freshAlertChoices.removeAll()
         freshLiveActivityChoice = nil
         liveActivityConsentTask?.cancel()
         cancelPushRegistrationRetry()
@@ -10503,10 +10518,19 @@ public final class DJConnectAppModel: ObservableObject {
         if sessionHistory.authorizedProfileID == nil { suspendLegacyCastObservation() }
         invalidateAskDJHelpObservationContext()
         // This callback is owned by the actual conversation ownerScope change.
+        // Fence in-flight alert reads across an A → B → A owner change.
+        freshAlertChoices.removeAll()
+        invalidatePendingAlertPermission()
+        ordinaryAlertChoiceEpoch = UUID()
+        ordinaryAlertReadback = nil
         sessionHistory.cancelTextSubmissions()
         bindProfileDJSettings(active: isAppInForeground)
         bindPassiveSessionSurfaces()
         guard sessionHistory.hasAuthorizedOwner else { invalidateActiveVoiceInventory(); return }
+        // The first GET can precede Profile authorization on a cold launch.
+        if askDJNotificationsEnabled || momentNotificationsEnabled || ordinaryAlertConsentTask != nil {
+            reconcileOrdinaryAlertChoices()
+        }
         if let scope = currentVoiceScope {
             if activeVoicePreference.scope != scope { activeVoiceRetryAfter = nil }
             activeVoicePreference.bind(scope)
@@ -13784,6 +13808,10 @@ public final class DJConnectAppModel: ObservableObject {
         return candidate.origin
     }
 
+    static func usesAlertDiscovery(activityEpoch: String?, askDJ: Bool, moments: Bool) -> Bool {
+        activityEpoch == nil || askDJ || moments
+    }
+
     private func refreshNeutralPairedTransport() {
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
         #if os(iOS) && canImport(ActivityKit)
@@ -13796,16 +13824,17 @@ public final class DJConnectAppModel: ObservableObject {
               let installation = defaults.string(forKey: haInstallIDKey),
               let pairing = nativePushConsentPairing,
               let origin = neutralHTTPSOriginForVerification(pairing: pairing) else { return }
-        let transportEpoch = confirmedActivityTransportEpoch
-        let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore,
-                                     activityTransportEpoch: transportEpoch)
+        let activityEpoch = confirmedActivityTransportEpoch
+        let discoverAlerts = Self.usesAlertDiscovery(activityEpoch: activityEpoch,
+            askDJ: askDJNotificationsEnabled, moments: momentNotificationsEnabled)
+        let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
         guard client.supportsNeutralPairedTransport,
               neutralPairedTransportRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true else { return }
         let pairingAttempt = pairingTaskGeneration
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
             return self.isAppInForeground && !self.isDemoMode && !self.isPresentingLiveGuest &&
-                self.confirmedActivityTransportEpoch == transportEpoch &&
+                self.confirmedActivityTransportEpoch == activityEpoch &&
                 self.pairingStatus == .paired && self.pairingTaskGeneration == pairingAttempt &&
                 self.nativePushConsentPairing == pairing && self.neutralHTTPSOriginForVerification(pairing: pairing) == origin
         }
@@ -13819,6 +13848,7 @@ public final class DJConnectAppModel: ObservableObject {
                 if current() { self?.reconcileLiveActivityEnrollment() }
                 #endif
             }
+            var selectedTransport = false
             var stage = "Paired HTTPS verification"
             do {
                 try await client.validateNeutralTransportOrigin(expectedInstallationID: installation, isCurrent: current)
@@ -13828,8 +13858,27 @@ public final class DJConnectAppModel: ObservableObject {
                 if previousOrigin != self.neutralHTTPSOrigin(pairing: pairing) {
                     self.refreshWidgetConsent(force: true)
                 }
+                // A requested alert can renew without a working Activity
+                // receipt. An older Core may only accept the Activity path.
+                stage = "Alert transport discovery"
+                var alertEpoch: String?
+                if discoverAlerts {
+                    do {
+                        alertEpoch = try await client.discoverAlertTransportEpoch(isCurrent: current)
+                    } catch {
+                        guard activityEpoch != nil, current() else { throw error }
+                        self.logPushRegistrationFailure(stage, error)
+                    }
+                }
+                guard current(), !Task.isCancelled else { return }
+                let transportClient = alertEpoch == nil && activityEpoch != nil
+                    ? DJConnectClient(baseURL: origin, identity: client.identity, tokenStore: client.tokenStore,
+                                      activityTransportEpoch: activityEpoch)
+                    : client
+                selectedTransport = true
                 stage = "Paired push key"
-                try await client.enrollNeutralPairedTransport(expectedInstallation: installation, installationProof: { [weak self] environment in
+                try await transportClient.enrollNeutralPairedTransport(expectedInstallation: installation,
+                    alertTransportEpoch: alertEpoch, installationProof: { [weak self] environment in
                     guard let self, current(), let issuer = self.trustedPairingIssuerBaseURL,
                           let pairedSession = self.defaults.string(forKey: self.pairingSessionIDKey),
                           !pairedSession.isEmpty, let bundle = Bundle.main.bundleIdentifier else { throw CancellationError() }
@@ -13844,9 +13893,13 @@ public final class DJConnectAppModel: ObservableObject {
                     return try Self.validatedIssuerBootstrapProof(response)
                 }, reportPhase: { stage = "Paired push key \($0)" }, isCurrent: current)
                 guard current() else { return }
-                if transportEpoch == nil { self.reconcileOrdinaryAlertChoices() }
+                self.reconcileOrdinaryAlertChoices()
             } catch {
-                if current() { self?.logPushRegistrationFailure(stage, error) }
+                if current() {
+                    self?.logPushRegistrationFailure(stage, error)
+                    // A stale Activity must not suppress a pending alert OFF.
+                    if selectedTransport { self?.reconcileOrdinaryAlertChoices() }
+                }
                 // Incomplete or stale server/service state never opens a role.
                 // The original journal prevents a later poll creating a new SDK key.
             }
@@ -13877,8 +13930,64 @@ public final class DJConnectAppModel: ObservableObject {
         guard pairingStatus == .paired, !isDemoMode, !isPresentingLiveGuest,
               let pairing = nativePushConsentPairing, let origin = neutralHTTPSOrigin(pairing: pairing) else { return nil }
         return .init(pairing: pairing, pairingEpoch: pairingTaskGeneration, ownerEpoch: sessionHistory.responseEpoch,
-            tokenEpoch: hostWakeAPNSTokenEpoch, choiceEpoch: ordinaryAlertChoiceEpoch,
+            owner: alertChoiceOwner, tokenEpoch: hostWakeAPNSTokenEpoch, choiceEpoch: ordinaryAlertChoiceEpoch,
             routeEpoch: pushChannelReadbackFence.generation, origin: origin, recipient: ordinaryAlertRecipientID)
+    }
+
+    private var alertChoiceOwner: String? {
+        guard let profile = sessionHistory.authorizedProfileID, !profile.isEmpty else { return nil }
+        return Self.pushTokenHash(profile)
+    }
+
+    private var savedAlertChoices: [String: RecoveredAlertChoice] {
+        get {
+            defaults.data(forKey: Self.recoveredAlertChoiceKey).flatMap {
+                try? JSONDecoder().decode([String: RecoveredAlertChoice].self, from: $0)
+            } ?? [:]
+        }
+        set {
+            if newValue.isEmpty { defaults.removeObject(forKey: Self.recoveredAlertChoiceKey) }
+            else { defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.recoveredAlertChoiceKey) }
+        }
+    }
+
+    private func recordAlertSwitch(_ channel: DJConnectPushChannel, enabled: Bool) {
+        savedAlertChoices[channel.rawValue] = nil
+        freshAlertChoices[channel.rawValue] = nil
+        guard enabled, isAppInForeground, let pairing = nativePushConsentPairing, let owner = alertChoiceOwner else { return }
+        // No unbound enable survives suspension. The first paired discovery
+        // pins a new user choice to this one transport generation.
+        freshAlertChoices[channel.rawValue] = .init(pairing: pairing, owner: owner, generation: nil)
+    }
+
+    func recoveredAlertChoices(epoch: String?, pairing: String, owner: String?,
+                               requested: Set<DJConnectPushChannel>) throws -> Set<DJConnectPushChannel> {
+        guard let epoch else {
+            freshAlertChoices.removeAll()
+            savedAlertChoices = [:]
+            return []
+        }
+        guard !requested.isEmpty else { freshAlertChoices.removeAll(); return [] }
+        guard let owner else { throw CancellationError() }
+        var allowed = Set<DJConnectPushChannel>()
+        for channel in requested {
+            let key = channel.rawValue
+            let fresh = freshAlertChoices.removeValue(forKey: key)
+            if let choice = fresh ?? savedAlertChoices[key],
+               choice.permits(pairing: pairing, owner: owner, generation: epoch, fresh: fresh != nil) {
+                savedAlertChoices[key] = .init(pairing: pairing, owner: owner, generation: epoch)
+                allowed.insert(channel)
+            }
+        }
+        let expired = requested.subtracting(allowed)
+        if !expired.isEmpty {
+            // Only switches without a current owner choice return
+            // to OFF. The changed scope schedules an independent reconciliation.
+            saveVisiblePushChoices(askDJ: askDJNotificationsEnabled && !expired.contains(.askDJ),
+                                   moments: momentNotificationsEnabled && !expired.contains(.moments))
+            throw CancellationError()
+        }
+        return allowed
     }
 
     private func reconcileOrdinaryAlertChoices() {
@@ -13918,7 +14027,11 @@ public final class DJConnectAppModel: ObservableObject {
             do {
                 let confirmation = try await client.reconcileOrdinaryAlertConsent(askDJ: askDJ, moments: moments,
                     nativeToken: nativeToken, registrationID: registrationID, installation: installation, isCurrent: current,
-                    reportPartialFailure: { channel, error in
+                    recoveredChoices: { epoch, requested in
+                        guard let self, current() else { throw CancellationError() }
+                        return try self.recoveredAlertChoices(epoch: epoch, pairing: scope.pairing,
+                                                              owner: scope.owner, requested: requested)
+                    }, reportPartialFailure: { channel, error in
                         self?.logPushRegistrationFailure(channel == .askDJ ? "Ask DJ" : "Moments", error)
                     })
                 guard current() else { return }
@@ -14944,6 +15057,10 @@ public final class DJConnectAppModel: ObservableObject {
                 pending.confirmedConsentEpoch = confirmedEpoch
                 saveWidgetConsentIntent(pending)
                 if renewing {
+                    // The previous transport generation is retired. Discover the
+                    // successor independently of Widget permissions and placement.
+                    neutralPairedTransportRetryAfter = nil
+                    refreshNeutralPairedTransport()
                     defaults.removeObject(forKey: Self.widgetRevokedPairingKey)
                     defaults.removeObject(forKey: Self.widgetRevokedConsentEpochKey)
                 }
@@ -17504,11 +17621,7 @@ public final class DJConnectAppModel: ObservableObject {
         state.revokedCategories = categories
         state.canReplace = false
         saveVisiblePushRegistration(state)
-        requestedNotificationSettings = nil
-        if case .functionalNotifications? = pendingPermissionRequest {
-            pendingPermissionRequest = nil
-            isShowingPermissionExplanation = false
-        }
+        invalidatePendingAlertPermission()
         saveVisiblePushChoices(askDJ: askDJNotificationsEnabled && !categories.contains("ask_dj"),
                                moments: momentNotificationsEnabled && !categories.contains("dj_moments_v1"),
                                updatesRegistration: false)
@@ -18518,7 +18631,7 @@ public final class DJConnectAppModel: ObservableObject {
 
     func setVisiblePushChoices(askDJ: Bool, moments: Bool) {
         guard pairingStatus == .paired, !isDemoMode, completedFirstSessionPushSetup else { return }
-        requestedNotificationSettings = nil
+        invalidatePendingAlertPermission()
         if !askDJ || !moments {
             saveVisiblePushChoices(askDJ: askDJ && askDJNotificationsEnabled,
                                    moments: moments && momentNotificationsEnabled)
@@ -18540,19 +18653,30 @@ public final class DJConnectAppModel: ObservableObject {
         }
     }
 
-    private func clearVisiblePushChoicesForRetiredPairing() {
+    private func invalidatePendingAlertPermission() {
+        // Includes a system permission dialog that has already left the app.
+        alertPermissionRequestID = UUID()
         requestedNotificationSettings = nil
         if case .functionalNotifications? = pendingPermissionRequest {
             pendingPermissionRequest = nil
             isShowingPermissionExplanation = false
         }
+    }
+
+    private func clearVisiblePushChoicesForRetiredPairing() {
+        invalidatePendingAlertPermission()
         defaults.removeObject(forKey: Self.visiblePushRegistrationKey)
+        freshAlertChoices.removeAll()
+        savedAlertChoices = [:]
         saveVisiblePushChoices(askDJ: false, moments: false, updatesRegistration: false)
     }
 
     private func saveVisiblePushChoices(askDJ: Bool, moments: Bool, updatesRegistration: Bool = true) {
         let choicesChanged = askDJ != askDJNotificationsEnabled || moments != momentNotificationsEnabled
         if choicesChanged {
+            invalidatePendingAlertPermission()
+            if askDJ != askDJNotificationsEnabled { recordAlertSwitch(.askDJ, enabled: askDJ) }
+            if moments != momentNotificationsEnabled { recordAlertSwitch(.moments, enabled: moments) }
             ordinaryAlertChoiceEpoch = UUID()
             ordinaryAlertReadback = nil
         }
@@ -22493,6 +22617,7 @@ public final class DJConnectAppModel: ObservableObject {
             return
         }
         isRequestingPermissions = true
+        let requestID = alertPermissionRequestID
         let pairing = pairingTaskGeneration
         Task { @MainActor in
             defer { isRequestingPermissions = false }
@@ -22515,7 +22640,9 @@ public final class DJConnectAppModel: ObservableObject {
             }
             if notificationGranted {
                 if let choices {
-                    saveVisiblePushChoices(askDJ: choices.askDJ, moments: choices.moments)
+                    if requestID == alertPermissionRequestID {
+                        saveVisiblePushChoices(askDJ: choices.askDJ, moments: choices.moments)
+                    }
                 } else if !visiblePushCategories.isEmpty {
                     registerForSystemRemoteNotifications()
                 }
