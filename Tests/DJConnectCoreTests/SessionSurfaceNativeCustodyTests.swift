@@ -745,7 +745,8 @@ extension SessionSurfaceNativeCustodyTests {
     @Test func registeredArtworkWaitsForForegroundReleaseAndRechecksAuthority() async throws {
         let scope = DJConnectAppModel.OrdinaryActivityScope(origin: try #require(URL(string: "https://paired.invalid")),
             installation: "install", pairing: "pair", binding: "profile", session: "session", consent: UUID(),
-            revision: 1, activityID: "activity", presentationID: "presentation", presentationGeneration: "generation",
+            revision: 1, consentEpoch: String(repeating: "a", count: 64), activityTransportEpoch: nil,
+            activityID: "activity", presentationID: "presentation", presentationGeneration: "generation",
             updateScope: .privateExistingActivityPlayback)
         let enrollment = DJConnectAppModel.OrdinaryActivityEnrollment(scope: scope)
         #expect(await enrollment.claimArtwork(registeredWake: false, live: { true }))

@@ -78,12 +78,14 @@ import UIKit
     }
 
     public func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
-        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID, previousOperation: String?,
+        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID,
+        consentEpoch: String, previousOperation: String?,
         updateScope: DJConnectOrdinaryLiveActivityUpdateScope? = nil,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryLiveActivityRegistration {
         try await resumeOrdinaryActivity(intentIsCurrent: intentIsCurrent)
         return try await custody.registerOrdinaryLiveActivity(target: target, installation: installation,
-            readiness: readiness, consentRevision: consentRevision, consentGeneration: consentGeneration, previousOperation: previousOperation,
+            readiness: readiness, consentRevision: consentRevision, consentGeneration: consentGeneration,
+            consentEpoch: consentEpoch, previousOperation: previousOperation,
             updateScope: updateScope, intentIsCurrent: intentIsCurrent)
     }
 
@@ -128,7 +130,7 @@ import UIKit
     }
 
     @MainActor public func enrollOrdinaryLiveActivityWake(installation: String, hostToken: Data,
-        consentRevision: Int64, consentGeneration: UUID,
+        consentRevision: Int64, consentGeneration: UUID, consentEpoch: String,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard let captureHostWakeAttempt, !hasRegisteredHostWakeRead, !registeredReadRetired else {
             throw CancellationError()
@@ -146,10 +148,11 @@ import UIKit
         try custody.beginOrdinaryWake(token: hostToken)
         defer { custody.finishOrdinaryWakePreparation() }
         let role = try await custody.verifyOrdinaryHostWakeRole(installation: installation, consentRevision: consentRevision,
-            consentGeneration: consentGeneration, intentIsCurrent: current)
+            consentGeneration: consentGeneration, consentEpoch: consentEpoch, intentIsCurrent: current)
         let origin = try await custody.verifyOrdinaryHostWakeOrigin(role: role, consentGeneration: consentGeneration,
-            intentIsCurrent: current)
-        try await custody.retainOrdinaryLiveActivityWake(role: role, origin: origin, hostToken: hostToken, isCurrent: current)
+            consentEpoch: consentEpoch, intentIsCurrent: current)
+        try await custody.retainOrdinaryLiveActivityWake(role: role, origin: origin, hostToken: hostToken,
+            consentGeneration: consentGeneration, consentEpoch: consentEpoch, isCurrent: current)
         registeredTokenIsCurrent = tokenIsCurrent
     }
     /// An OS hint may read only an already transferred warm original. It never
@@ -269,9 +272,9 @@ import UIKit
     var firstKeySurfaceData: String { custody.firstKeySurfaceData }
     var firstKeyPairSourceIsCurrent: Bool { custody.firstKeyPairSourceIsCurrent }
 
-    func confirmPairedLiveActivityReadiness(revision: Int64, platform: String, environment: String,
+    func confirmPairedLiveActivityReadiness(expected: DJConnectClient.LiveActivityPushConsent, platform: String, environment: String,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectClient.PairedLiveActivityReadiness {
-        try await custody.confirmPairedLiveActivityReadiness(revision: revision, platform: platform,
+        try await custody.confirmPairedLiveActivityReadiness(expected: expected, platform: platform,
             environment: environment, intentIsCurrent: intentIsCurrent)
     }
     var originalPurposeContext: DirectRichReadCustody.OriginalPurposeContext? { custody.originalPurposeContext }

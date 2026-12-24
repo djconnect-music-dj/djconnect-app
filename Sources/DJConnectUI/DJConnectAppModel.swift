@@ -1907,12 +1907,137 @@ public final class DJConnectAppModel: ObservableObject {
     }
     @Published private var nativePushConsent: [String: NativePushChoice]
     private static let nativePushConsentKey = "DJConnectNativeSurfacePushConsent.v1"
-    private struct LiveActivityConsentIntent: Codable {
+    /// A gesture may survive a transient read failure only in this foreground.
+    /// Never serialize this permission to bind a previously unseen lifetime.
+    struct FreshLiveActivityChoice {
+        let pairing: String
+        let attempt: UUID
+        let operation: UUID
+        let expires: ContinuousClock.Instant
+
+        func permits(_ intent: LiveActivityConsentIntent, attempt: UUID, foreground: Bool,
+                     now: ContinuousClock.Instant = .now) -> Bool {
+            foreground && self.attempt == attempt && pairing == intent.pairing &&
+                operation == intent.operationID && now < expires
+        }
+
+        func cancelsUnsentEnable(_ intent: LiveActivityConsentIntent, attempt: UUID, foreground: Bool) -> Bool {
+            permits(intent, attempt: attempt, foreground: foreground) &&
+                intent.enabled && intent.expectedRevision == nil && intent.expectedEpoch == nil &&
+                intent.confirmedRevision == nil && intent.previousOperationID == nil
+        }
+    }
+
+    struct LiveActivityConsentIntent: Codable, Equatable {
         let pairing: String
         let enabled: Bool
         let operationID: UUID
         var expectedRevision: Int64?
         var confirmedRevision: Int64?
+        var expectedEpoch: String?
+        var activityTransportEpoch: String?
+        var previousOperationID: UUID?
+        var awaitingPreviousCommit: Bool?
+        var precedingOffOperationID: UUID?
+        var enableAfterWithdrawal: Bool?
+
+        enum Decision { case confirm, submit, withdrawBeforeCommit, superseded }
+
+        mutating func queueBehindWithdrawal(enabled: Bool, pairing: String) -> Bool {
+            guard self.pairing == pairing, !self.enabled, confirmedRevision == nil else { return false }
+            enableAfterWithdrawal = enabled ? true : nil
+            return true
+        }
+
+        func mayStartTarget(transportRequested: Bool, transportRunning: Bool) -> Bool {
+            activityTransportEpoch == nil || (!transportRequested && !transportRunning)
+        }
+
+        static func choice(pairing: String, enabled: Bool, operationID: UUID, replacing previous: Self?) -> Self {
+            var next = Self(pairing: pairing, enabled: enabled, operationID: operationID)
+            guard let previous, previous.pairing == pairing else { return next }
+            next.expectedEpoch = previous.expectedEpoch
+            next.activityTransportEpoch = previous.activityTransportEpoch
+            // A temporary failure on the first GET must not lose an explicit
+            // withdrawal. The retry still has to observe this exact predecessor.
+            if !enabled && previous.enabled {
+                next.previousOperationID = previous.operationID
+                if let revision = previous.confirmedRevision {
+                    next.expectedRevision = revision
+                } else if let base = previous.expectedRevision, (0..<9_007_199_254_740_991).contains(base) {
+                    // The preceding POST may still commit after OFF was chosen.
+                    next.expectedRevision = base + 1
+                    next.awaitingPreviousCommit = true
+                    next.precedingOffOperationID = previous.previousOperationID
+                }
+            } else if previous.expectedEpoch != nil, let revision = previous.confirmedRevision {
+                next.expectedRevision = revision
+                next.previousOperationID = previous.operationID
+            }
+            return next
+        }
+
+        func matches(_ scope: OrdinaryActivityScope) -> Bool {
+            enabled && pairing == scope.pairing && operationID == scope.consent &&
+                confirmedRevision == scope.revision && expectedEpoch == scope.consentEpoch &&
+                activityTransportEpoch == scope.activityTransportEpoch
+        }
+
+        /// A local preference never authorizes a write by itself. Only a
+        /// current gesture may bind the first read. Retries keep that binding.
+        mutating func reconcile(_ observed: DJConnectClient.LiveActivityPushConsent,
+                                freshChoice: Bool) -> Decision {
+            guard expectedEpoch == nil || (expectedEpoch == observed.epoch &&
+                activityTransportEpoch == observed.activityTransportEpoch) else { return .superseded }
+            let matches = observed.enabled == enabled && observed.operationID == operationID
+            if let confirmedRevision {
+                // A v1 receipt can be recognized by its exact original operation.
+                // No legacy operation is ever submitted to a new lifetime.
+                guard matches, confirmedRevision == observed.revision, activityTransportEpoch == observed.activityTransportEpoch,
+                      expectedRevision == observed.revision - 1 else { return .superseded }
+                expectedEpoch = observed.epoch
+                return .confirm
+            }
+            if let expectedRevision {
+                if awaitingPreviousCommit == true, !enabled, expectedEpoch != nil,
+                   matches, observed.revision == expectedRevision {
+                    // The OFF that fenced an in-flight ON committed before
+                    // that ON. Its acknowledgement may also have been lost.
+                    self.expectedRevision = observed.revision - 1
+                    confirmedRevision = observed.revision
+                    awaitingPreviousCommit = nil
+                    return .confirm
+                }
+                if expectedEpoch != nil, matches && expectedRevision == observed.revision - 1 {
+                    confirmedRevision = observed.revision
+                    return .confirm
+                }
+                if !enabled, awaitingPreviousCommit == true, expectedEpoch != nil, !observed.enabled,
+                   observed.revision == expectedRevision - 1, observed.operationID == precedingOffOperationID {
+                    // OFF wins the CAS or a subsequent GET must prove the
+                    // exact intervening ON. No indefinite wait for a lost POST.
+                    return .withdrawBeforeCommit
+                }
+                guard expectedRevision == observed.revision, observed.operationID == previousOperationID,
+                      observed.operationID != operationID
+                else { return .superseded }
+                if expectedEpoch == nil {
+                    // A legacy OFF may bind only to its exact, still-enabled
+                    // ordinary predecessor. An unbound ON can never migrate.
+                    guard !enabled, observed.enabled, previousOperationID != nil,
+                          observed.activityTransportEpoch == nil else { return .superseded }
+                    expectedEpoch = observed.epoch
+                }
+                awaitingPreviousCommit = nil
+            } else {
+                guard freshChoice, previousOperationID == nil, observed.operationID != operationID else { return .superseded }
+                expectedEpoch = observed.epoch
+                activityTransportEpoch = observed.activityTransportEpoch
+                expectedRevision = observed.revision
+                previousOperationID = observed.operationID
+            }
+            return .submit
+        }
     }
     private static let liveActivityConsentIntentKey = "DJConnectLiveActivityConsentIntent.v1"
     private static let neutralActivityUpdatePairingKey = "DJConnectNeutralActivityUpdatePairing.v1"
@@ -2044,7 +2169,11 @@ public final class DJConnectAppModel: ObservableObject {
         }
     }
     private var liveActivityConsentTask: Task<Void, Never>?
+    private var freshLiveActivityChoice: FreshLiveActivityChoice?
+    private var verifiedLiveActivityIntent: LiveActivityConsentIntent?
+    private var requiresLiveActivityReadback = true
     private var neutralPairedTransportTask: Task<Void, Never>?
+    private var pendingActivityTransportRefresh = false
     private var neutralPairedTransportRetryAfter: ContinuousClock.Instant?
     private var ordinaryAlertConsentTask: Task<Void, Never>?
     private var ordinaryAlertConsentNeedsReconcile = false
@@ -3421,6 +3550,8 @@ public final class DJConnectAppModel: ObservableObject {
         let session: String
         let consent: UUID
         let revision: Int64
+        let consentEpoch: String
+        let activityTransportEpoch: String?
         let activityID: String
         let presentationID: String
         let presentationGeneration: String
@@ -3445,6 +3576,17 @@ public final class DJConnectAppModel: ObservableObject {
         var retryAfter: ContinuousClock.Instant?
 
         init(scope: OrdinaryActivityScope) { self.scope = scope }
+
+        /// Preserve a verified, still-current private registration during a
+        /// readback interruption. This never begins or renews enrollment.
+        func retainsPlayback(_ verified: LiveActivityConsentIntent?, stored: LiveActivityConsentIntent?,
+                             token: DJConnectActivityPushToken, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Bool {
+            guard !retired, let verified, verified == stored, verified.matches(scope),
+                  scope.updateScope == .privateExistingActivityPlayback,
+                  token.activityID == scope.activityID, token.presentationID == scope.presentationID,
+                  let registration, registration.target.matchesDeliveryTarget(token) else { return false }
+            return registration.receipt.isCurrent(updateScope: .privateExistingActivityPlayback, nowMilliseconds: now)
+        }
 
         // Both children must use the original paired purpose. A closed or
         // uncertain parent is terminal, even if the same token appears again.
@@ -4860,6 +5002,7 @@ public final class DJConnectAppModel: ObservableObject {
     public func markActiveSession() {
         endpointStatusRefreshAt = nil
         isAppInForeground = true
+        requiresLiveActivityReadback = true
         refreshLiveActivityConsent(force: true)
         refreshWidgetConsent(force: true)
         #if os(iOS) && canImport(WatchConnectivity)
@@ -4987,6 +5130,8 @@ public final class DJConnectAppModel: ObservableObject {
         }
         personaReactions.cancel(.background)
         isAppInForeground = false
+        freshLiveActivityChoice = nil
+        liveActivityConsentTask?.cancel()
         cancelPushRegistrationRetry()
         #if os(iOS) && canImport(WatchConnectivity)
         clearInteractiveWatchPairingResult()
@@ -13635,21 +13780,26 @@ public final class DJConnectAppModel: ObservableObject {
               let installation = defaults.string(forKey: haInstallIDKey),
               let pairing = nativePushConsentPairing,
               let origin = neutralHTTPSOriginForVerification(pairing: pairing) else { return }
-        let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
+        let transportEpoch = confirmedActivityTransportEpoch
+        let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore,
+                                     activityTransportEpoch: transportEpoch)
         guard client.supportsNeutralPairedTransport,
               neutralPairedTransportRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true else { return }
         let pairingAttempt = pairingTaskGeneration
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
             return self.isAppInForeground && !self.isDemoMode && !self.isPresentingLiveGuest &&
+                self.confirmedActivityTransportEpoch == transportEpoch &&
                 self.pairingStatus == .paired && self.pairingTaskGeneration == pairingAttempt &&
                 self.nativePushConsentPairing == pairing && self.neutralHTTPSOriginForVerification(pairing: pairing) == origin
         }
+        pendingActivityTransportRefresh = false
         neutralPairedTransportRetryAfter = ContinuousClock.now.advanced(by: .seconds(120))
         neutralPairedTransportTask = Task { [weak self] in
             defer {
                 self?.neutralPairedTransportTask = nil
                 #if os(iOS) && canImport(ActivityKit)
+                if self?.pendingActivityTransportRefresh == true { self?.refreshNeutralPairedTransport() }
                 if current() { self?.reconcileLiveActivityEnrollment() }
                 #endif
             }
@@ -13678,7 +13828,7 @@ public final class DJConnectAppModel: ObservableObject {
                     return try Self.validatedIssuerBootstrapProof(response)
                 }, reportPhase: { stage = "Paired push key \($0)" }, isCurrent: current)
                 guard current() else { return }
-                self.reconcileOrdinaryAlertChoices()
+                if transportEpoch == nil { self.reconcileOrdinaryAlertChoices() }
             } catch {
                 if current() { self?.logPushRegistrationFailure(stage, error) }
                 // Incomplete or stale server/service state never opens a role.
@@ -13876,7 +14026,7 @@ public final class DJConnectAppModel: ObservableObject {
                     enrollment.scope.binding == profileDJSettings.response?.binding &&
                     enrollment.scope.presentationGeneration == native.originalPresentationGeneration &&
                     enrollment.scope.activityID == native.activityID &&
-                    enrollment.scope.consent == intent.operationID && enrollment.scope.revision == intent.confirmedRevision &&
+                    intent.matches(enrollment.scope) &&
                     registration.target.matchesDeliveryTarget(activityToken) &&
                     registration.receipt.isCurrent(updateScope: desiredOrdinaryActivityUpdateScope)
             } else { false }
@@ -14214,6 +14364,9 @@ public final class DJConnectAppModel: ObservableObject {
             if let queued = queuedWidgetEnableIntent, queued.pairing == nativePushConsentPairing { return true }
             return widgetConsentIntent?.pairing == nativePushConsentPairing && widgetConsentIntent?.enabled == true
         }
+        if role == .liveActivityUpdate, let intent = storedLiveActivityConsentIntent,
+           !intent.enabled, intent.confirmedRevision == nil, intent.enableAfterWithdrawal == true,
+           intent.pairing == nativePushConsentPairing { return true }
         return nativePushConsentGeneration(role) != nil
     }
 
@@ -14275,6 +14428,26 @@ public final class DJConnectAppModel: ObservableObject {
             return
         }
         if role == .liveActivityUpdate {
+            if !enabled, let previous = storedLiveActivityConsentIntent,
+               previous.pairing == nativePushConsentPairing, previous.operationID == nativePushConsentGeneration(role),
+               freshLiveActivityChoice?.cancelsUnsentEnable(previous, attempt: pairingTaskGeneration,
+                                                           foreground: isAppInForeground) == true {
+                // No POST can start until its predecessor has been persisted.
+                // Cancel the read locally so a later gesture owns a new UUID.
+                discardSupersededLiveActivityChoice()
+                hasSyncedSessionSurfaceActivity = false
+                syncSessionSurfaces(allowNewActivity: false)
+                return
+            }
+            if let pairing = nativePushConsentPairing, var previous = storedLiveActivityConsentIntent,
+               previous.queueBehindWithdrawal(enabled: enabled, pairing: pairing) {
+                // The switch reflects the queued preference. No positive
+                // generation exists until the original OFF is acknowledged.
+                saveLiveActivityConsentIntent(previous)
+                refreshLiveActivityConsent(force: true)
+                objectWillChange.send()
+                return
+            }
             if !enabled { withdrawLiveActivityPlaybackChoice() }
             let pairing = nativePushConsentPairing
             let action = LiveActivitySwitchUpdateIntent.changing(to: enabled, alreadyOn: nativePushAllowed(role),
@@ -14311,7 +14484,12 @@ public final class DJConnectAppModel: ObservableObject {
             }
             #endif
             let operation = nativePushConsent[role.rawValue]?.generation ?? UUID()
-            saveLiveActivityConsentIntent(.init(pairing: pairing, enabled: enabled, operationID: operation))
+            verifiedLiveActivityIntent = nil
+            pendingActivityTransportRefresh = false
+            freshLiveActivityChoice = isAppInForeground ? .init(pairing: pairing, attempt: pairingTaskGeneration,
+                operation: operation, expires: ContinuousClock.now.advanced(by: .seconds(90))) : nil
+            saveLiveActivityConsentIntent(.choice(pairing: pairing, enabled: enabled, operationID: operation,
+                                                  replacing: storedLiveActivityConsentIntent))
             refreshLiveActivityConsent(force: true)
         }
         hasSyncedSessionSurfaceActivity = false
@@ -14329,6 +14507,9 @@ public final class DJConnectAppModel: ObservableObject {
         withdrawOnlineWidgetCustody()
         persistLiveActivitySwitchUpdateIntent(.revoke, pairing: nil)
         liveActivityConsentTask?.cancel()
+        freshLiveActivityChoice = nil
+        verifiedLiveActivityIntent = nil
+        pendingActivityTransportRefresh = false
         #if os(iOS) && canImport(ActivityKit)
         ordinaryActivityEnrollment?.retire()
         ordinaryActivityEnrollment = nil
@@ -14439,9 +14620,21 @@ public final class DJConnectAppModel: ObservableObject {
         } else { saveWidgetConsentIntent(nil) }
     }
 
-    private var liveActivityConsentIntent: LiveActivityConsentIntent? {
+    private var storedLiveActivityConsentIntent: LiveActivityConsentIntent? {
         guard let data = defaults.data(forKey: Self.liveActivityConsentIntentKey) else { return nil }
         return try? JSONDecoder().decode(LiveActivityConsentIntent.self, from: data)
+    }
+
+    private var liveActivityConsentIntent: LiveActivityConsentIntent? {
+        guard !requiresLiveActivityReadback, let intent = verifiedLiveActivityIntent, intent.expectedEpoch != nil,
+              intent == storedLiveActivityConsentIntent else { return nil }
+        return intent
+    }
+
+    private var confirmedActivityTransportEpoch: String? {
+        guard let intent = liveActivityConsentIntent, intent.enabled, intent.pairing == nativePushConsentPairing,
+              intent.operationID == nativePushConsentGeneration(.liveActivityUpdate) else { return nil }
+        return intent.activityTransportEpoch
     }
 
     private func saveLiveActivityConsentIntent(_ intent: LiveActivityConsentIntent) {
@@ -14454,20 +14647,18 @@ public final class DJConnectAppModel: ObservableObject {
         guard startBackgroundTasks, isAppInForeground, !privateSurfaceFallbackSuppressed,
               liveActivityConsentTask == nil, let pairing = nativePushConsentPairing,
               force || nextLiveActivityConsentAttempt.map({ $0 <= Date() }) != false else { return }
-        if liveActivityConsentIntent == nil,
-           let choice = nativePushConsent[DJConnectSurfacePushTaskOwner.Role.liveActivityUpdate.rawValue],
-           choice.pairing == pairing {
-            // Carry forward the original explicit choice for this exact pairing after an upgrade.
-            saveLiveActivityConsentIntent(.init(pairing: pairing, enabled: true, operationID: choice.generation))
+        guard let intent = storedLiveActivityConsentIntent, intent.pairing == pairing else {
+            // A legacy preference without an acknowledgement has no generation.
+            if nativePushAllowed(.liveActivityUpdate) { discardSupersededLiveActivityChoice() }
+            return
         }
-        guard let intent = liveActivityConsentIntent, intent.pairing == pairing,
-              intent.confirmedRevision == nil else { return }
         nextLiveActivityConsentAttempt = Date().addingTimeInterval(30)
         liveActivityConsentTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 liveActivityConsentTask = nil
-                if let newIntent = liveActivityConsentIntent, newIntent.operationID != intent.operationID {
+                if let newIntent = storedLiveActivityConsentIntent,
+                   newIntent.operationID != intent.operationID || (Task.isCancelled && isAppInForeground) {
                     refreshLiveActivityConsent(force: true)
                 }
             }
@@ -14476,13 +14667,35 @@ public final class DJConnectAppModel: ObservableObject {
         #endif
     }
 
+    private func discardSupersededLiveActivityChoice() {
+        // This is a local fence, never a request to change the new owner's choice.
+        verifiedLiveActivityIntent = nil
+        pendingActivityTransportRefresh = false
+        freshLiveActivityChoice = nil
+        defaults.removeObject(forKey: Self.liveActivityConsentIntentKey)
+        nativePushConsent.removeValue(forKey: DJConnectSurfacePushTaskOwner.Role.liveActivityUpdate.rawValue)
+        if let data = try? JSONEncoder().encode(nativePushConsent) {
+            defaults.set(data, forKey: Self.nativePushConsentKey)
+        }
+        withdrawLiveActivityPlaybackChoice()
+        persistLiveActivitySwitchUpdateIntent(.revoke, pairing: nil)
+        #if os(iOS) && canImport(ActivityKit)
+        ordinaryActivityEnrollment?.retire()
+        ordinaryActivityEnrollment = nil
+        #endif
+        directSessionSelected[DJConnectPassiveSurface.liveActivity.rawValue]?.retire()
+        bindNativePushOwners()
+    }
+
     private func reconcileLiveActivityConsent(_ intent: LiveActivityConsentIntent) async {
         let verifiedOrigin = neutralHTTPSOrigin(pairing: intent.pairing)
+        let attempt = pairingTaskGeneration
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
             return !Task.isCancelled && self.isAppInForeground && self.nativePushConsentPairing == intent.pairing
-                && self.liveActivityConsentIntent?.operationID == intent.operationID
-                && self.nativePushAllowed(.liveActivityUpdate) == intent.enabled
+                && self.pairingTaskGeneration == attempt
+                && self.storedLiveActivityConsentIntent?.operationID == intent.operationID
+                && self.nativePushConsentGeneration(.liveActivityUpdate) == (intent.enabled ? intent.operationID : nil)
                 && self.neutralHTTPSOrigin(pairing: intent.pairing) == verifiedOrigin
         }
         var phase = "consent read"
@@ -14499,25 +14712,62 @@ public final class DJConnectAppModel: ObservableObject {
                     return (client, observed)
                 }
             }
-            guard current() else { return }
-            var pending = intent
-            if pending.expectedRevision == nil {
-                pending.expectedRevision = observed.revision
+            guard current(), var pending = storedLiveActivityConsentIntent else { return }
+            let freshChoice = freshLiveActivityChoice?.permits(pending, attempt: attempt, foreground: isAppInForeground) == true
+            let decision = pending.reconcile(observed, freshChoice: freshChoice)
+            switch decision {
+            case .superseded:
+                discardSupersededLiveActivityChoice()
+                return
+            case .confirm:
+                break
+            case .submit, .withdrawBeforeCommit:
+                guard let expected = pending.expectedRevision, let epoch = pending.expectedEpoch else { return }
+                let revision = decision == .withdrawBeforeCommit ? observed.revision : expected
                 saveLiveActivityConsentIntent(pending)
+                guard current(), storedLiveActivityConsentIntent == pending else { return }
+                freshLiveActivityChoice = nil
+                phase = "consent confirmation"
+                let confirmed = try await client.confirmLiveActivityPushConsent(
+                    enabled: pending.enabled, operationID: pending.operationID, expectedRevision: revision,
+                    expectedEpoch: epoch, expectedTransport: pending.activityTransportEpoch, isCurrent: current)
+                guard current() else { return }
+                pending.expectedRevision = revision
+                pending.awaitingPreviousCommit = nil
+                pending.confirmedRevision = confirmed.revision
             }
-            guard let revision = pending.expectedRevision, current() else { return }
-            phase = "consent confirmation"
-            let confirmed = try await client.confirmLiveActivityPushConsent(
-                enabled: pending.enabled, operationID: pending.operationID, expectedRevision: revision, isCurrent: current)
-            guard current() else { return }
-            pending.confirmedRevision = confirmed.revision
+            freshLiveActivityChoice = nil
+            pending.enableAfterWithdrawal = storedLiveActivityConsentIntent?.enableAfterWithdrawal
+            let formerTransport = confirmedActivityTransportEpoch
             saveLiveActivityConsentIntent(pending)
+            verifiedLiveActivityIntent = pending
+            requiresLiveActivityReadback = false
+            if !pending.enabled && pending.enableAfterWithdrawal == true {
+                setNativePushAllowed(true, for: .liveActivityUpdate)
+                return
+            }
             #if os(iOS) && canImport(ActivityKit)
+            if let epoch = confirmedActivityTransportEpoch, epoch != formerTransport {
+                pendingActivityTransportRefresh = true
+                neutralPairedTransportRetryAfter = nil
+                // The old operation drains before a new Keychain owner starts.
+                neutralPairedTransportTask?.cancel()
+                refreshNeutralPairedTransport()
+            }
             if pending.enabled { reconcileLiveActivityEnrollment() }
             #endif
         } catch {
             // Recover only the same durable operation. A conflict can't authorize a fresh opt-in.
-            if current() { logPushRegistrationFailure("Live Activity \(phase)", error) }
+            if current() {
+                requiresLiveActivityReadback = true
+                if case .server(statusCode: 503, message: _) = error as? DJConnectError {
+                    // Only an already committed wake can read its current
+                    // cover. Core still validates the exact frame on each GET.
+                } else if !(error is URLError || error is CancellationError) {
+                    verifiedLiveActivityIntent = nil
+                }
+                logPushRegistrationFailure("Live Activity \(phase)", error)
+            }
         }
     }
 
@@ -15769,6 +16019,8 @@ public final class DJConnectAppModel: ObservableObject {
     /// retained native Activity. The separately reviewed pilot also pins its
     /// original direct ActivityKit token.
     private func reconcileLiveActivityEnrollment() {
+        guard liveActivityConsentIntent?.mayStartTarget(transportRequested: pendingActivityTransportRefresh,
+            transportRunning: neutralPairedTransportTask != nil) != false else { return }
         reconcileCurrentOrdinaryActivityTerminalTarget()
         let usesDirectPlayback = desiredOrdinaryActivityUpdateScope == .privateExistingActivityPlayback
         // An existing direct APNs writer only allows a background wake for artwork.
@@ -15856,11 +16108,14 @@ public final class DJConnectAppModel: ObservableObject {
         enrollment.wakeRetryAfter = ContinuousClock.now.advanced(by: .seconds(30))
         enrollment.wakeTask = Task { [weak self, weak enrollment] in
             guard let self, let enrollment else { return }
-            defer { enrollment.wakeTask = nil }
+            defer {
+                enrollment.wakeTask = nil
+                if self.pendingActivityTransportRefresh { self.refreshNeutralPairedTransport() }
+            }
             do {
                 guard wakeIsCurrent() else { return }
                 try await runtime.enrollOrdinaryLiveActivityWake(installation: enrollment.scope.installation, hostToken: hostToken,
-                    consentRevision: revision, consentGeneration: consent,
+                    consentRevision: revision, consentGeneration: consent, consentEpoch: enrollment.scope.consentEpoch,
                     intentIsCurrent: wakeIsCurrent)
             } catch {
                 // A failed role preflight can retry. A target with no receipt
@@ -15882,7 +16137,21 @@ public final class DJConnectAppModel: ObservableObject {
             binding: binding, session: session, signedEnvironment: environment)
     }
 
-    private func currentActivityEnrollment(identity: String)
+    /// Do not query hasRegisteredHostWakeRead here. Its own terminal owner
+    /// predicate calls this check, including while a foreground GET is pending.
+    private func existingPlaybackConsent(_ enrollment: OrdinaryActivityEnrollment) -> LiveActivityConsentIntent? {
+        if let current = liveActivityConsentIntent { return current }
+        guard let wake = directActivityWake, wake.runtime === enrollment.runtime,
+              directSessionSelected[DJConnectPassiveSurface.liveActivity.rawValue] === wake.runtime,
+              wake.consent.retains(enrollment.scope.consent),
+              let token = DJConnectSessionSurfaceActivityController.currentNativePushToken(
+                presentationID: enrollment.scope.presentationID),
+              enrollment.retainsPlayback(verifiedLiveActivityIntent, stored: storedLiveActivityConsentIntent, token: token)
+        else { return nil }
+        return verifiedLiveActivityIntent
+    }
+
+    private func currentActivityEnrollment(identity: String, retainingPlayback: Bool = false)
         -> (OrdinaryActivityEnrollment, DJConnectActivityPushToken)? {
         guard !isPresentingLiveGuest, !privateSurfaceFallbackSuppressed, sessionSurfaceIdentity == identity,
               let enrollment = ordinaryActivityEnrollment, !enrollment.retired, enrollment.scope.presentationID == identity,
@@ -15892,8 +16161,9 @@ public final class DJConnectAppModel: ObservableObject {
               let settings = profileDJSettings.response, settings.isValid, settings.binding == enrollment.scope.binding,
               let session = activeDJSession, session.runtimeState == "active", session.id == enrollment.scope.session,
               settings.snapshot.session?.session_id == session.id,
-              let consent = liveActivityConsentIntent, consent.enabled, consent.pairing == pairing,
-              consent.operationID == enrollment.scope.consent, consent.confirmedRevision == enrollment.scope.revision,
+              let consent = retainingPlayback ? existingPlaybackConsent(enrollment) : liveActivityConsentIntent,
+              consent.enabled, consent.pairing == pairing,
+              consent.matches(enrollment.scope),
               nativePushConsentGeneration(.liveActivityUpdate) == consent.operationID,
               enrollment.scope.updateScope == desiredOrdinaryActivityUpdateScope,
               let native = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: identity),
@@ -15905,7 +16175,7 @@ public final class DJConnectAppModel: ObservableObject {
     }
 
     private func hasCurrentRegisteredActivityTarget(identity: String) -> Bool {
-        guard let (enrollment, token) = currentActivityEnrollment(identity: identity),
+        guard let (enrollment, token) = currentActivityEnrollment(identity: identity, retainingPlayback: true),
               let updateScope = enrollment.scope.updateScope,
               let registration = enrollment.registration else { return false }
         return registration.receipt.isCurrent(updateScope: updateScope,
@@ -15932,12 +16202,15 @@ public final class DJConnectAppModel: ObservableObject {
               profileDJSettings.response?.snapshot.session?.session_id == session,
               activeDJSession?.id == session, activeDJSession?.runtimeState == "active",
               let consent = liveActivityConsentIntent, consent.enabled, consent.pairing == pairing,
+              consent.mayStartTarget(transportRequested: pendingActivityTransportRefresh,
+                                     transportRunning: neutralPairedTransportTask != nil),
               nativePushConsentGeneration(.liveActivityUpdate) == consent.operationID,
-              let revision = consent.confirmedRevision, revision > 0,
+              let revision = consent.confirmedRevision, revision > 0, let epoch = consent.expectedEpoch,
               let native = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: token.presentationID),
               native.activityID == token.activityID, let generation = native.originalPresentationGeneration else { return }
         let scope = OrdinaryActivityScope(origin: origin, installation: installation, pairing: pairing, binding: binding,
-            session: session, consent: consent.operationID, revision: revision,
+            session: session, consent: consent.operationID, revision: revision, consentEpoch: epoch,
+            activityTransportEpoch: consent.activityTransportEpoch,
             activityID: native.activityID, presentationID: token.presentationID, presentationGeneration: generation,
             updateScope: desiredOrdinaryActivityUpdateScope)
         let enrollment: OrdinaryActivityEnrollment
@@ -15977,8 +16250,8 @@ public final class DJConnectAppModel: ObservableObject {
                   let settings = self.profileDJSettings.response, settings.isValid, settings.binding == scope.binding,
                   settings.snapshot.session?.session_id == scope.session,
                   self.activeDJSession?.id == scope.session, self.activeDJSession?.runtimeState == "active",
-                  let intent = self.liveActivityConsentIntent, intent.enabled, intent.pairing == scope.pairing,
-                  intent.operationID == scope.consent, intent.confirmedRevision == scope.revision,
+                  let intent = self.existingPlaybackConsent(enrollment), intent.enabled, intent.pairing == scope.pairing,
+                  intent.matches(scope),
                   self.nativePushConsentGeneration(.liveActivityUpdate) == scope.consent,
                   self.desiredOrdinaryActivityUpdateScope == scope.updateScope else { return false }
             return self.sessionSurfaceIdentity == native.presentationID
@@ -15991,7 +16264,7 @@ public final class DJConnectAppModel: ObservableObject {
             return { [weak self] in
                 guard let self else { return false }
                 return self.directSessionAttemptEpoch == epoch && self.isAppInForeground &&
-                    self.profileDJSettings.active && ownsScope()
+                    self.profileDJSettings.active && self.liveActivityConsentIntent?.matches(scope) == true && ownsScope()
             }
         }
         let attempt = foreground()
@@ -16001,7 +16274,8 @@ public final class DJConnectAppModel: ObservableObject {
         }
         guard current() else { return }
 
-        let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
+        let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore,
+                                     activityTransportEpoch: scope.activityTransportEpoch)
         let target = DJConnectOrdinaryLiveActivityTarget(observation: token, presentationGeneration: generation,
             attributesUTF8: native.originalAttributes)
         enrollment.retryAfter = ContinuousClock.now.advanced(by: .seconds(30))
@@ -16048,7 +16322,8 @@ public final class DJConnectAppModel: ObservableObject {
                 stage = "Live Activity target"
                 let registration = try await runtime.registerOrdinaryLiveActivity(target: target,
                     installation: scope.installation, readiness: readiness, consentRevision: scope.revision,
-                    consentGeneration: scope.consent, previousOperation: enrollment.registration?.receipt.operationID,
+                    consentGeneration: scope.consent, consentEpoch: scope.consentEpoch,
+                    previousOperation: enrollment.registration?.receipt.operationID,
                     updateScope: scope.updateScope, intentIsCurrent: current)
                 guard current() else { return }
                 enrollment.registration = (token, registration)
@@ -18648,8 +18923,9 @@ public final class DJConnectAppModel: ObservableObject {
                   self.desiredOrdinaryActivityUpdateScope == .privateExistingActivityPlayback,
                   scope.updateScope == .privateExistingActivityPlayback,
                   !self.isPresentingLiveGuest, !self.privateSurfaceFallbackSuppressed,
-                  let intent = self.liveActivityConsentIntent, intent.enabled, intent.pairing == scope.pairing,
-                  intent.confirmedRevision == scope.revision, intent.operationID == scope.consent,
+                  let intent = wake == nil ? self.liveActivityConsentIntent : self.existingPlaybackConsent(enrollment),
+                  intent.enabled, intent.pairing == scope.pairing,
+                  intent.matches(scope),
                   enrollment.registration?.receipt.operationID == registration.receipt.operationID,
                   registration.receipt.isCurrent(updateScope: .privateExistingActivityPlayback),
                   DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: scope.presentationID) === target,
@@ -18664,7 +18940,8 @@ public final class DJConnectAppModel: ObservableObject {
         guard await enrollment.claimArtwork(registeredWake: wake != nil, live: live) else { return false }
         defer { enrollment.readingArtwork = false }
         var retriedNetworkRead = false
-        let client = DJConnectClient(baseURL: scope.origin, identity: identity, tokenStore: tokenStore)
+        let client = DJConnectClient(baseURL: scope.origin, identity: identity, tokenStore: tokenStore,
+                                     activityTransportEpoch: scope.activityTransportEpoch)
         for delay in [0, 400, 1000, 2000] {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard live() else {

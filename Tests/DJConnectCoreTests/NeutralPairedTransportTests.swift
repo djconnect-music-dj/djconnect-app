@@ -9,6 +9,50 @@ import Testing
     private let operation = "fixture-operation"
     private let environment = "sandbox"
 
+    @Test func activityTransportSeparatesRecoveredMobileKeyAndLeavesOrdinaryCustodyUnchanged() async throws {
+        let host = try #require(URL(string: "https://paired.invalid"))
+        let device = "djconnect-ios-ABCDEF123456"
+        let epoch = String(repeating: "a", count: 64)
+        func client(_ value: String?, type: DJConnectClientType = .ios) -> DJConnectClient {
+            DJConnectClient(baseURL: host,
+                identity: .init(deviceID: device, deviceName: "Fixture", clientType: type, firmware: "4.1.0",
+                                platform: type == .macos ? .macos : .ios),
+                tokenStore: DJConnectInMemoryTokenStore(token: "synthetic"), activityTransportEpoch: value)
+        }
+        func scope(_ client: DJConnectClient) throws -> String {
+            try client.neutralPairedKeyScope(installation: expectedInstallation, environment: environment, token: "synthetic")
+        }
+        let ordinary = client(nil), activity = client(epoch)
+        let previous = [expectedInstallation, device, "ios", environment, "synthetic"]
+            .map { "\($0.utf8.count):\($0)" }.joined()
+        let oldScope = SHA256.hash(data: Data(previous.utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(try scope(ordinary) == oldScope)
+        let dedicated = try scope(activity)
+        #expect(dedicated != oldScope)
+        #expect(try scope(client(epoch)) == dedicated)
+        #expect(try scope(client(String(repeating: "b", count: 64))) != dedicated)
+        let header = "X-DJConnect-Activity-Transport-Epoch"
+        for action in ["bootstrap", "challenge", "status", "register", "retire", "restore-evidence", "renew"] {
+            var request = URLRequest(url: host.appendingPathComponent(NeutralPairedTransportChallenge.path + action))
+            try ordinary.bindActivityTransportEpoch(to: &request, action: action)
+            #expect(request.value(forHTTPHeaderField: header) == nil)
+            try activity.bindActivityTransportEpoch(to: &request, action: action)
+            #expect(request.value(forHTTPHeaderField: header) == epoch)
+        }
+        for rejected in [client(""), client(epoch.uppercased()), client(String(epoch.dropLast())),
+                         client(epoch + "0"), client(epoch, type: .macos), client(epoch, type: .watchos)] {
+            #expect(throws: DJConnectError.self) { _ = try scope(rejected) }
+        }
+        #expect(throws: DJConnectError.self) {
+            var request = URLRequest(url: host.appendingPathComponent("alerts/status"))
+            try activity.bindActivityTransportEpoch(to: &request, action: "status")
+        }
+        await #expect(throws: DJConnectError.self) {
+            _ = try await activity.reconcileOrdinaryAlertConsent(askDJ: true, moments: false, nativeToken: nil,
+                registrationID: nil, installation: self.expectedInstallation, isCurrent: { true })
+        }
+    }
+
     @Test func activityReadinessRecoversAfterTwoUnavailableReads() async throws {
         var attempts = 0
         var delays: [Duration] = []

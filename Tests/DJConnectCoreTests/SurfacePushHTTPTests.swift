@@ -751,6 +751,29 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
         if post { payload["operation_id"] = operation.uuidString.lowercased() }
         if readback && ["withdrawn", "conflict"].contains(scenario) { payload["enabled"] = false; payload["revision"] = 2 }
         if readback && scenario == "mismatch" { payload["enabled"] = false }
+        if request.url?.lastPathComponent == "live-activity" {
+            if scenario == "activityUnavailable" { return (503, Data()) }
+            if scenario == "activityV1" { return (200, try JSONSerialization.data(withJSONObject: payload)) }
+            let epoch = String(repeating: "a", count: 64)
+            let changed = String(repeating: "b", count: 64)
+            payload["contract_version"] = 2
+            payload["consent_epoch"] = readback && scenario == "changedEpoch" ? changed : epoch
+            if count > 1 { payload["operation_id"] = operation.uuidString.lowercased() }
+            if scenario == "widgetOnly" || (scenario == "changedTransport" && readback) {
+                payload["activity_transport_epoch"] = epoch
+            }
+            if scenario == "changedOperation", readback { payload["operation_id"] = UUID().uuidString.lowercased() }
+            if scenario == "activityInvalidEpoch" { payload["consent_epoch"] = epoch.uppercased() }
+            if scenario == "activityInvalidTransport" { payload["activity_transport_epoch"] = changed }
+            if scenario == "activityNullTransport" { payload["activity_transport_epoch"] = NSNull() }
+            if scenario == "activityZeroOperation" { payload["operation_id"] = operation.uuidString.lowercased() }
+            if scenario == "activityExtra" { payload["extra"] = true }
+            if scenario == "activityNoOperation" { payload["revision"] = 1 }
+            if scenario == "activityBadOperation" {
+                payload["revision"] = 1
+                payload["operation_id"] = "12345678-1234-7234-8234-123456789abc"
+            }
+        }
         return (200, try JSONSerialization.data(withJSONObject: payload))
     }
     func client(clientType: DJConnectClientType = .ios) -> DJConnectClient {
@@ -761,7 +784,8 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-ordinary-device-token"), session: URLSession(configuration: configuration))
     }
 }
-@Test(.isolatedClientResources, arguments: ["committed", "withdrawn", "conflict", "auth", "owner"])
+@Test(.isolatedClientResources, arguments: ["committed", "widgetOnly", "withdrawn", "conflict", "auth", "owner",
+                                            "changedEpoch", "changedOperation", "changedTransport", "temporaryPOST", "lost"])
 @MainActor func liveActivityConsentUsesOrdinaryPairingAndRequiresCurrentReadback(_ scenario: String) async throws {
     let fixture = OrdinaryWidgetConsentFixture(scenario)
     OrdinaryWidgetConsentWire.install(fixture)
@@ -770,10 +794,30 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
     let current: @MainActor @Sendable () -> Bool = { fixture.current }
     let initial = try await client.readLiveActivityPushConsent(isCurrent: current)
     #expect(!initial.enabled && initial.revision == 0)
+    #expect(initial.epoch == String(repeating: "a", count: 64) && initial.operationID == nil)
+    #expect(initial.activityTransportEpoch == (scenario == "widgetOnly" ? initial.epoch : nil))
     let consent = try? await client.confirmLiveActivityPushConsent(enabled: true, operationID: fixture.operation,
-                                                                   expectedRevision: initial.revision, isCurrent: current)
-    #expect((consent?.enabled == true) == (scenario == "committed"))
+        expectedRevision: initial.revision, expectedEpoch: initial.epoch,
+        expectedTransport: initial.activityTransportEpoch, isCurrent: current)
+    #expect((consent?.enabled == true) == ["committed", "widgetOnly"].contains(scenario))
+    if let consent {
+        #expect(consent.authorizes(epoch: initial.epoch, revision: 1, operation: fixture.operation,
+                                   transport: initial.activityTransportEpoch))
+        #expect(!consent.authorizes(epoch: initial.epoch, revision: 1, operation: UUID(),
+                                    transport: initial.activityTransportEpoch))
+        #expect(!consent.authorizes(epoch: String(repeating: "b", count: 64), revision: 1,
+                                    operation: fixture.operation, transport: initial.activityTransportEpoch))
+        #expect(!consent.authorizes(epoch: initial.epoch, revision: 1, operation: fixture.operation,
+                                    transport: initial.activityTransportEpoch == nil ? initial.epoch : nil))
+    }
+    if scenario == "lost" {
+        let recovered = try await client.readLiveActivityPushConsent(isCurrent: current)
+        #expect(recovered.operationID == fixture.operation && recovered.epoch == initial.epoch)
+    }
     let calls = fixture.requests
+    #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "X-DJConnect-Live-Activity-Consent-Contract") == "2" })
+    #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "X-DJConnect-Widget-Consent-Contract") == nil })
+    #expect(calls.filter { $0.httpMethod == "POST" }.count == 1)
     #expect(calls.allSatisfy { $0.url?.path == "/api/djconnect/v1/push/native/consent/live-activity" })
     #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "X-DJConnect-Device-ID") == "djconnect-ios-ABCDEF123456" })
     #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-ordinary-device-token" })
@@ -781,6 +825,21 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
     let request = try #require(JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
     #expect(request["operation_id"] as? String == fixture.operation.uuidString.lowercased())
     #expect(request["expected_revision"] as? Int == 0)
+    #expect(request["contract_version"] as? Int == 2 && request["expected_epoch"] as? String == initial.epoch)
+    #expect(request.count == 5)
+}
+
+@Test(.isolatedClientResources, arguments: ["activityUnavailable", "activityV1", "activityInvalidEpoch",
+    "activityInvalidTransport", "activityNullTransport", "activityZeroOperation", "activityNoOperation",
+    "activityBadOperation", "activityExtra"])
+@MainActor func liveActivityConsentRejectsUnknownGenerationWithoutDowngrade(_ scenario: String) async {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let result = try? await fixture.client().readLiveActivityPushConsent(isCurrent: { fixture.current })
+    #expect(result == nil)
+    #expect(fixture.requests.map(\.httpMethod) == ["GET"])
+    #expect(fixture.requests.first?.value(forHTTPHeaderField: "X-DJConnect-Live-Activity-Consent-Contract") == "2")
 }
 
 @Test(.isolatedClientResources, arguments: [

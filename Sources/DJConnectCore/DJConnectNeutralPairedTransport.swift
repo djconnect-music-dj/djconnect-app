@@ -721,8 +721,8 @@ private struct NeutralPairedTransportEstablishedKey {
 #endif
 
 public extension DJConnectClient {
-    /// An actual signed Apple host App Attest operation. An existing Widget,
-    /// Live Activity or Moments choice has no input to this enrollment.
+    /// The ordinary pairing keeps its original custody. A separate verified
+    /// Activity transport lifetime can select only an isolated mobile journal.
     @MainActor func enrollNeutralPairedTransport(
         expectedInstallation: String,
         installationProof: @escaping @MainActor @Sendable (DJConnectPushEnvironment) async throws -> String,
@@ -750,7 +750,7 @@ public extension DJConnectClient {
                                                               apnsEnvironment: environment) else {
             throw DJConnectError.invalidResponse
         }
-        let scopeDigest = neutralPairedKeyScope(installation: expectedInstallation, environment: environment,
+        let scopeDigest = try neutralPairedKeyScope(installation: expectedInstallation, environment: environment,
                                                token: token, profile: profile)
         reportPhase("key custody")
         let journal = try NeutralPairedTransportJournal(name: scopeDigest)
@@ -810,6 +810,7 @@ public extension DJConnectClient {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue(identity.deviceID, forHTTPHeaderField: "X-DJConnect-Device-ID")
             request.setValue(clientType, forHTTPHeaderField: "X-DJConnect-Client-Type")
+            try bindActivityTransportEpoch(to: &request, action: action)
             if action == "status" {
                 request.setValue(requestsExpiredEvidenceStatus ? "3" : "2", forHTTPHeaderField: "X-DJConnect-Paired-Transport-Status")
             }
@@ -1279,9 +1280,26 @@ struct OrdinaryLiveActivityTargetProof: Sendable {
     }
 }
 
-private extension DJConnectClient {
+extension DJConnectClient {
+    private func checkedActivityTransportEpoch() throws -> String? {
+        guard let epoch = activityTransportEpoch else { return nil }
+        guard identity.clientType == .ios, Self.isWidgetConsentEpoch(epoch) else {
+            throw DJConnectError.invalidResponse
+        }
+        return epoch
+    }
+
+    func bindActivityTransportEpoch(to request: inout URLRequest, action: String) throws {
+        guard let epoch = try checkedActivityTransportEpoch() else { return }
+        guard ["bootstrap", "challenge", "status", "register", "retire", "restore-evidence", "renew"].contains(action),
+              request.url?.path == NeutralPairedTransportChallenge.path + action else {
+            throw DJConnectError.invalidResponse
+        }
+        request.setValue(epoch, forHTTPHeaderField: "X-DJConnect-Activity-Transport-Epoch")
+    }
+
     func neutralPairedKeyScope(installation: String, environment: String, token: String,
-                               profile: NeutralPairedTransportAttestationProfile? = nil) -> String {
+                               profile: NeutralPairedTransportAttestationProfile? = nil) throws -> String {
         var identityFields = [installation, identity.deviceID, identity.clientType.rawValue, environment, token]
         if let profile { identityFields.append(profile.rawValue) }
         #if os(macOS)
@@ -1290,6 +1308,10 @@ private extension DJConnectClient {
             identityFields.append("ordinary-project-release")
         }
         #endif
+        if let epoch = try checkedActivityTransportEpoch() {
+            guard profile == nil else { throw DJConnectError.invalidResponse }
+            identityFields.append(contentsOf: ["live-activity-transport-v2", epoch])
+        }
         let scope = identityFields.map { "\($0.utf8.count):\($0)" }.joined()
         return OrdinaryLiveActivityTargetProof.hex(Data(SHA256.hash(data: Data(scope.utf8))))
     }
@@ -1336,7 +1358,7 @@ extension DJConnectClient {
         }
         let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
         let keyStore = NeutralPairedTransportEstablishedKey(
-            scope: neutralPairedKeyScope(installation: installation, environment: environment, token: token))
+            scope: try neutralPairedKeyScope(installation: installation, environment: environment, token: token))
         guard let pairedKey = try keyStore.load(), pairedKey.publicSPKI != nil else { throw DJConnectError.invalidResponse }
         let current: @MainActor @Sendable () -> Bool = {
             isCurrent() && Self.neutralPhysicalHostEnvironment(self.identity.clientType) == environment &&
@@ -1380,7 +1402,7 @@ extension DJConnectClient {
               DirectRichRequest.matches(build, "[1-9][0-9]{0,15}") else { throw DJConnectError.invalidResponse }
         let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
         let keyStore = NeutralPairedTransportEstablishedKey(
-            scope: neutralPairedKeyScope(installation: installation, environment: environment, token: token))
+            scope: try neutralPairedKeyScope(installation: installation, environment: environment, token: token))
         guard let pairedKey = try keyStore.load(), let publicSPKI = pairedKey.publicSPKI,
               readiness.installation == installation, readiness.session == session, readiness.revision == consentRevision,
               readiness.transportOperation == pairedKey.operation, readiness.environment == environment,
@@ -1429,6 +1451,7 @@ extension DJConnectClient {
         registrationID: String?, installation: String,
         isCurrent: @escaping @MainActor @Sendable () -> Bool,
         reportPartialFailure: (DJConnectPushChannel, any Error) -> Void = { _, _ in }) async throws -> DJConnectOrdinaryAlertConfirmation {
+        guard activityTransportEpoch == nil else { throw DJConnectError.invalidResponse }
         #if (os(iOS) && !targetEnvironment(simulator)) || os(macOS)
         guard !DJConnectLocalization.isQualificationProcess, let origin = Self.neutralPairedHTTPSOrigin(baseURL),
               let environment = Self.neutralPhysicalHostEnvironment(identity.clientType),
@@ -1436,7 +1459,7 @@ extension DJConnectClient {
               let token = try tokenStore.loadToken(), !token.isEmpty, isCurrent()
         else { throw DJConnectError.invalidResponse }
         let profile: NeutralPairedTransportAttestationProfile? = identity.clientType == .macos ? .macProjectRelease : nil
-        let neutralScope = neutralPairedKeyScope(installation: installation, environment: environment,
+        let neutralScope = try neutralPairedKeyScope(installation: installation, environment: environment,
                                                token: token, profile: profile)
         let established = NeutralPairedTransportEstablishedKey(scope: neutralScope)
         guard let key = try established.load(), key.publicSPKI != nil else { throw DJConnectError.invalidResponse }
@@ -1528,7 +1551,7 @@ extension DJConnectClient {
               let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
             throw DJConnectError.invalidResponse
         }
-        let scope = neutralPairedKeyScope(installation: installation, environment: environment, token: token)
+        let scope = try neutralPairedKeyScope(installation: installation, environment: environment, token: token)
         let material = try ordinaryHostWakePairingMaterial(scope: scope, installation: installation, environment: environment)
         let (keyStore, pairedKey, publicSPKI, binding) = material
         let expected = OrdinaryHostWakeWire.Expected(pairing: binding, selectedOrigin: baseURL,
@@ -1703,7 +1726,7 @@ extension DJConnectClient {
               let environment = Self.neutralPhysicalHostEnvironment(identity.clientType), environment == expected.environment
         else { throw DJConnectError.invalidResponse }
         let installation = expected.pairing.installation
-        let scope = neutralPairedKeyScope(installation: installation, environment: environment, token: token)
+        let scope = try neutralPairedKeyScope(installation: installation, environment: environment, token: token)
         let (keyStore, pairedKey, publicSPKI, binding) = try ordinaryHostWakePairingMaterial(scope: scope,
             installation: installation, environment: environment)
         guard binding == expected.pairing else { throw DJConnectError.invalidResponse }

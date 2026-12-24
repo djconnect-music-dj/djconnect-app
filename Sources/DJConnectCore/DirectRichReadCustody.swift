@@ -238,7 +238,7 @@ import Foundation
         guard !Task.isCancelled, [.idle, .authorizing, .active].contains(state) else { return false }
         return state == .idle || originalLocalResourcesAreCurrent
     }
-    func confirmPairedLiveActivityReadiness(revision: Int64, platform: String, environment: String,
+    func confirmPairedLiveActivityReadiness(expected: DJConnectClient.LiveActivityPushConsent, platform: String, environment: String,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectClient.PairedLiveActivityReadiness {
         guard firstKeyPairSourceIsCurrent, firstKeySurfaceData == DJConnectPassiveSurface.liveActivity.rawValue,
               let origin = channel.receivingContext?.pairedOrigin, let identity = originalClientIdentity,
@@ -246,9 +246,11 @@ import Foundation
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             self?.firstKeyPairSourceIsCurrent == true && intentIsCurrent()
         }
-        let pairedClient = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
+        let pairedClient = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore,
+                                           activityTransportEpoch: activityTransportEpoch)
         let consent = try await pairedClient.readLiveActivityPushConsent(isCurrent: current)
-        guard current(), consent.enabled, consent.revision == revision else { throw CancellationError() }
+        guard current(), consent.enabled, consent == expected,
+              consent.activityTransportEpoch == activityTransportEpoch else { throw CancellationError() }
         return try await pairedClient.readPairedLiveActivityReadiness(sessionID: sessionID,
             platform: platform, environment: environment, isCurrent: current)
     }
@@ -268,39 +270,49 @@ import Foundation
     func finishOrdinaryWakePreparation() { ordinaryWake.endPreparation() }
 
     func verifyOrdinaryHostWakeRole(installation: String, consentRevision: Int64, consentGeneration: UUID,
-        intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> OrdinaryHostWakeWire.VerifiedRole {
+        consentEpoch: String, intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> OrdinaryHostWakeWire.VerifiedRole {
         guard let parent = originalPurposeContext, parent.isActive,
               parent.surface == DJConnectPassiveSurface.liveActivity.rawValue,
               authorization.fields["locked_display"] == .bool(true), intentIsCurrent() else { throw CancellationError() }
         let current: @MainActor @Sendable () -> Bool = { parent.isActive && intentIsCurrent() }
-        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
+        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore,
+                                     activityTransportEpoch: activityTransportEpoch)
         let consent = try await client.readLiveActivityPushConsent(isCurrent: current)
-        guard current(), consent.enabled, consent.revision == consentRevision else { throw CancellationError() }
+        guard current(), consent.authorizes(epoch: consentEpoch, revision: consentRevision, operation: consentGeneration,
+                                             transport: activityTransportEpoch)
+        else { throw CancellationError() }
         return try await client.verifyOrdinaryHostWakeRole(installation: installation, purpose: parent,
             consentRevision: consentRevision, consentGeneration: consentGeneration, isCurrent: current)
     }
 
     func verifyOrdinaryHostWakeOrigin(role: OrdinaryHostWakeWire.VerifiedRole,
-        consentGeneration: UUID, intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
+        consentGeneration: UUID, consentEpoch: String, intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
         -> OrdinaryHostWakeWire.VerifiedOrigin {
         guard let parent = originalPurposeContext, parent.isActive,
               parent.surface == DJConnectPassiveSurface.liveActivity.rawValue,
               role.expected.consentGeneration == consentGeneration.uuidString.lowercased(),
               authorization.fields["locked_display"] == .bool(true), intentIsCurrent() else { throw CancellationError() }
         let current: @MainActor @Sendable () -> Bool = { parent.isActive && role.deadline.isCurrent && intentIsCurrent() }
-        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
+        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore,
+                                     activityTransportEpoch: activityTransportEpoch)
         let consent = try await client.readLiveActivityPushConsent(isCurrent: current)
-        guard current(), consent.enabled, consent.revision == role.expected.consentRevision else { throw CancellationError() }
+        guard current(), consent.authorizes(epoch: consentEpoch, revision: role.expected.consentRevision,
+                                             operation: consentGeneration, transport: activityTransportEpoch)
+        else { throw CancellationError() }
         return try await client.verifyOrdinaryHostWakeOrigin(purpose: parent, role: role, isCurrent: current)
     }
 
     func retainOrdinaryLiveActivityWake(role: OrdinaryHostWakeWire.VerifiedRole, origin: OrdinaryHostWakeWire.VerifiedOrigin,
-        hostToken: Data, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        hostToken: Data, consentGeneration: UUID, consentEpoch: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard let parent = originalPurposeContext, parent.isActive, registeredRead == nil,
               parent.surface == DJConnectPassiveSurface.liveActivity.rawValue, isCurrent() else { throw CancellationError() }
-        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
+        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore,
+                                     activityTransportEpoch: activityTransportEpoch)
         let consent = try await client.readLiveActivityPushConsent(isCurrent: isCurrent)
-        guard parent.isActive, isCurrent(), consent.enabled, consent.revision == role.expected.consentRevision else {
+        guard parent.isActive, isCurrent(), role.expected.consentGeneration == consentGeneration.uuidString.lowercased(),
+              consent.authorizes(epoch: consentEpoch, revision: role.expected.consentRevision, operation: consentGeneration,
+                                  transport: activityTransportEpoch) else {
             throw CancellationError()
         }
         try ordinaryWake.claimTarget()
@@ -316,7 +328,8 @@ import Foundation
     private var ordinaryActivitySDKClaims: Set<Data> = []
 
     func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
-        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID, previousOperation: String?,
+        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID,
+        consentEpoch: String, previousOperation: String?,
         updateScope: DJConnectOrdinaryLiveActivityUpdateScope? = nil,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryLiveActivityRegistration {
         guard let parent = originalPurposeContext, parent.isActive,
@@ -327,9 +340,12 @@ import Foundation
         let current: @MainActor @Sendable () -> Bool = {
             parent.isActive && intentIsCurrent()
         }
-        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore)
+        let client = DJConnectClient(baseURL: parent.pairedOrigin, identity: parent.pairedIdentity, tokenStore: tokenStore,
+                                     activityTransportEpoch: activityTransportEpoch)
         let consent = try await client.readLiveActivityPushConsent(isCurrent: current)
-        guard current(), consent.enabled, consent.revision == consentRevision else { throw CancellationError() }
+        guard current(), consent.authorizes(epoch: consentEpoch, revision: consentRevision, operation: consentGeneration,
+                                             transport: activityTransportEpoch)
+        else { throw CancellationError() }
 
         let candidate = try DirectRichWireJSON.array([
             .string(target.observation.activityID), .string(target.presentationGeneration),
@@ -355,6 +371,7 @@ import Foundation
     private let channel: DirectRichHTTPSChannel
     private let authorization: DirectRichRequest
     private let tokenStore: any DJConnectTokenStore
+    private let activityTransportEpoch: String?
     private let originalPairedToken: String
     private let originalClientIdentity: DJConnectIdentity?
     private let pairedIsCurrent: @MainActor @Sendable () -> Bool
@@ -399,6 +416,7 @@ import Foundation
         authorization = try Self.intention(identity: client.identity, sessionID: sessionID, surface: surface, locked: lockedDisplay,
                                            profile: profile)
         tokenStore = client.tokenStore
+        activityTransportEpoch = surface == .liveActivity ? client.activityTransportEpoch : nil
         guard let token = try client.tokenStore.loadToken(), !token.isEmpty else { throw DJConnectError.invalidResponse }
         originalPairedToken = token
         self.pairedIsCurrent = pairedIsCurrent; self.ownerIsCurrent = ownerIsCurrent; self.captureAttempt = captureAttempt
@@ -412,6 +430,7 @@ import Foundation
          captureAttempt: @escaping @MainActor @Sendable () -> (@MainActor @Sendable () -> Bool)) throws {
         guard originalAuthorization.operation == .authorize, let token = try testTokenStore.loadToken() else { throw DJConnectError.invalidResponse }
         originalClientIdentity = nil // Synthetic transport cannot create a genuine original parent.
+        activityTransportEpoch = nil
         channel = testChannel; authorization = originalAuthorization; tokenStore = testTokenStore; originalPairedToken = token
         self.pairedIsCurrent = pairedIsCurrent; self.ownerIsCurrent = ownerIsCurrent; self.captureAttempt = captureAttempt
     }
