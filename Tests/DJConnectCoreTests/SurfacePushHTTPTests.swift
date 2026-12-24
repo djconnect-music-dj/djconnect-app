@@ -675,10 +675,29 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             if post { response["operation_id"] = operation.uuidString.lowercased() }
             return (200, try JSONSerialization.data(withJSONObject: response))
         }
-        if scenario == "widgetRegisterDenied" { return (403, Data()) }
+        if scenario.hasPrefix("widgetOnlineStatus") {
+            guard request.url?.lastPathComponent == "status" else { return (400, Data()) }
+            switch scenario {
+            case "widgetOnlineStatus403": return (403, Data())
+            case "widgetOnlineStatus401": return (401, Data())
+            case "widgetOnlineStatus404": return (404, Data())
+            case "widgetOnlineStatus503": return (503, Data())
+            default: break
+            }
+            let receipt: [String: Any] = ["registration_id": "surface-A", "generation": "generation-A",
+                "revision": scenario == "widgetOnlineStatusMismatch" ? 2 : 1,
+                "state": scenario == "widgetOnlineStatusWithdrawn" ? "withdrawn" : "registered",
+                "expires_at_ms": 2_000_000_000_000, "token_role": "widget", "platform": "ios",
+                "last_error": NSNull(), "cache_policy": "private,no-store"]
+            return (200, try JSONSerialization.data(withJSONObject: ["contract_version": 1, "success": true,
+                "registration": receipt]))
+        }
+        if scenario == "widgetRegisterDenied" || (scenario == "widgetSuccessorAccepted" && count == 1) {
+            return (403, Data())
+        }
         if scenario == "widgetRegisterOwnerLost" { lock.withLock { live = false }; throw URLError(.networkConnectionLost) }
         if scenario == "widgetRegisterUnavailable" { return (503, Data()) }
-        if ["widgetReadRecovery", "widgetRegistrationRecovery", "widgetReadDenied", "widgetReadOwnerLost"].contains(scenario) {
+        if ["widgetReadRecovery", "widgetRegistrationRecovery", "widgetReadDenied", "widgetReadOwnerLost", "widgetSuccessorAccepted"].contains(scenario) {
             if scenario == "widgetRegistrationRecovery", count == 1 { throw URLError(.networkConnectionLost) }
             if request.url?.lastPathComponent != "register-online" {
                 if scenario == "widgetReadOwnerLost" {
@@ -1012,6 +1031,104 @@ extension SurfacePushHTTPTests {
         negotiatingProjectRelease: true, isCurrent: { true })
     #expect(projectSupported == expected)
     #expect(fixture.requests.first?.value(forHTTPHeaderField: "X-DJConnect-Widget-Release-Contract") == "1")
+}
+
+@Test(.isolatedClientResources, arguments: ["Current", "Withdrawn", "Mismatch", "403", "401", "404", "503"])
+@MainActor func suspendedOnlineWidgetChecksExactPairedStatusOnly(_ scenario: String) async {
+    let fixture = OrdinaryWidgetConsentFixture("widgetOnlineStatus" + scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let client = fixture.client(clientType: .ios)
+    let result = await DJConnectSurfacePushTaskOwner.checkOnlineStatus(client, session: "fixture-session",
+        coordinate: .init(registration_id: "surface-A", generation: "generation-A", revision: 1),
+        platform: "ios", expiry: 2_000_000_000_000, current: { fixture.current })
+    switch scenario {
+    case "Current": #expect(result == .current)
+    case "Withdrawn", "403": #expect(result == .rejected)
+    default: #expect(result == .unconfirmed)
+    }
+    #expect(fixture.requests.compactMap { $0.url?.lastPathComponent } == ["status"])
+}
+
+@Test(.isolatedClientResources, arguments: [DJConnectClientType.ios, .macos], ["widgetRegisterDenied", "widgetSuccessorAccepted", "widgetRegisterUnavailable"])
+@MainActor func rejectedWidgetSubmitRequiresVerifiedSuccessorAndFreshInventory(
+    _ type: DJConnectClientType, _ scenario: String
+) async throws {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let client = fixture.client(clientType: type)
+    let owner = DJConnectSurfacePushTaskOwner(role: .widget)
+    let scope = try #require(DJConnectSurfacePushTaskOwner.Scope(installation: "installation", binding: "binding",
+        sessionID: "fixture-session", origin: client.baseURL, deviceID: client.identity.deviceID,
+        clientType: type.rawValue, consentGeneration: UUID()))
+    let bundle = type == .macos ? "dev.djconnect.mac" : "dev.djconnect.ios"
+    let candidate = try #require(DJConnectSurfacePushTaskOwner.Candidate(role: .widget, token: Data(repeating: 1, count: 32),
+        platform: type.rawValue, osVersion: "27.0", environment: "sandbox",
+        target: ["instance_id": "widget-A", "app_bundle_id": bundle, "extension_bundle_id": bundle + ".track-insight-widget",
+                 "widget_kind": "DJConnectSessionWidget"]))
+    typealias Evidence = DJConnectClient.WidgetFirstKeyEvidence
+    let original = Evidence(operationID: "key", expiresAtMS: 2_000_000_000_000, projectPublicationID: "first")
+    let successor = Evidence(operationID: "key", expiresAtMS: 2_000_000_000_000,
+        projectPublicationID: "second", replacedPublicationID: "first")
+    var recoveries = 0
+    func submit(_ evidence: Evidence, _ generation: UUID) async throws {
+        owner.registerOnline(using: client, observationGeneration: generation, lockedDisplay: false,
+            evidence: evidence, onRejection: { recoveries += 1 }, authorityIsCurrent: { fixture.current })
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while owner.hasOwnedTask && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(!owner.hasOwnedTask)
+    }
+    owner.bind(scope)
+    owner.observe(candidate)
+    try await submit(original, owner.observationGeneration)
+    let uncertain = try #require(owner.uncertainOperationID)
+    #expect(owner.phase == .uncertain)
+    owner.bind(nil)
+    #expect(!owner.acceptReplacementPreparation(successor))
+    owner.bind(scope)
+    if scenario == "widgetRegisterUnavailable" {
+        owner.observe(candidate)
+        try await submit(original, owner.observationGeneration)
+        #expect(!owner.acceptReplacementPreparation(successor))
+        #expect(recoveries == 0 && fixture.requests.count == 2 && owner.uncertainOperationID == uncertain)
+        #expect(fixture.requests.first?.httpBody == fixture.requests.last?.httpBody)
+        return
+    }
+    #expect(recoveries == 1)
+    for _ in 0..<2 {
+        owner.suspendOnlineWidget(ifMatching: scope)
+        owner.observe(candidate)
+        try await submit(original, owner.observationGeneration)
+        #expect(owner.uncertainOperationID == uncertain && fixture.requests.count == 1)
+    }
+    #expect(!owner.acceptReplacementPreparation(original))
+    #expect(!owner.acceptReplacementPreparation(.init(operationID: "key", expiresAtMS: 1,
+        projectPublicationID: "second", replacedPublicationID: "first")))
+    #expect(!owner.acceptReplacementPreparation(.init(operationID: "key", expiresAtMS: 2_000_000_000_000,
+        projectPublicationID: "second", replacedPublicationID: "other")))
+    let stale = owner.observationGeneration
+    #expect(owner.acceptReplacementPreparation(successor))
+    #expect(!owner.acceptReplacementPreparation(successor))
+    try await submit(successor, owner.observationGeneration)
+    owner.observe(candidate)
+    try await submit(successor, stale)
+    try await submit(original, owner.observationGeneration)
+    #expect(fixture.requests.count == 1)
+    try await submit(successor, owner.observationGeneration)
+    let submits = fixture.requests.filter { $0.url?.lastPathComponent == "register-online" }
+    try #require(submits.count == 2)
+    #expect(submits[0].httpBody != submits[1].httpBody)
+    #expect(recoveries == 1)
+    if scenario == "widgetSuccessorAccepted" {
+        // The authorized registration is acknowledged. The fixture withholds
+        // read custody to isolate registration from actual Keychain writes.
+        #expect(owner.phase == .registeredWithoutReadCustody && owner.uncertainOperationID == nil)
+        #expect(fixture.requests.last?.url?.lastPathComponent == "authorize-online-read")
+    } else {
+        #expect(owner.phase == .uncertain && owner.uncertainOperationID != uncertain)
+        #expect(fixture.requests.count == 2)
+    }
 }
 
 @Test(.isolatedClientResources, arguments: [("widgetRegisterDenied", 1), ("widgetRegisterOwnerLost", 1),
