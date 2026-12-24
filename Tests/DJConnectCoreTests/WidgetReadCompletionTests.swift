@@ -31,6 +31,30 @@ struct WidgetReadCompletionTests {
         #expect(!authorization(for: receipt(expires: 0)).isValid)
     }
 
+    @Test func suspendedWidgetStatusRequiresCurrentExactStoredRead() throws {
+        let origin = try #require(URL(string: "https://example.test"))
+        let other = try #require(URL(string: "https://other.example.test"))
+        let stored = DJConnectWidgetOnlineRead.Record(origin: origin, sessionID: "session-1",
+            environment: .sandbox, authorization: authorization(for: receipt()))
+        func matches(_ item: DJConnectWidgetOnlineRead.Record, at now: Int64 = 9_999,
+                     using expected: DJConnectSurfacePushReceipt? = nil) -> Bool {
+            let comparison = expected ?? receipt()
+            return item.matches(origin: origin, sessionID: "session-1", environment: .sandbox,
+                platform: "ipados", coordinate: comparison.coordinate, expiry: comparison.expires_at_ms, now: now)
+        }
+        #expect(matches(stored))
+        #expect(!matches(stored, at: 10_000))
+        #expect(!matches(stored, using: receipt(generation: "generation-2")))
+        #expect(!matches(stored, using: receipt(expires: 9_999)))
+        #expect(!matches(.init(origin: other, sessionID: "session-1", environment: .sandbox, authorization: stored.authorization)))
+        #expect(!matches(.init(origin: origin, sessionID: "session-2", environment: .sandbox, authorization: stored.authorization)))
+        #expect(!matches(.init(origin: origin, sessionID: "session-1", environment: .production, authorization: stored.authorization)))
+        #expect(!matches(.init(origin: origin, sessionID: "session-1", environment: .sandbox,
+                               authorization: authorization(for: receipt(platform: "watchos")))))
+        #expect(!matches(.init(origin: origin, sessionID: "session-1", environment: .sandbox,
+                               authorization: authorization(for: receipt(), scope: "session_write"))))
+    }
+
     @Test func onlyCurrentOrTemporaryOnlineResultsRequestEarlyRefresh() throws {
         let now = Date()
         typealias Outcome = DJConnectWidgetOnlineRead.Result

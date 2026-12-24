@@ -67,6 +67,7 @@ import Foundation
     static func run(_ ports: Ports) async throws {
         try Task.checkCancellation()
         guard ports.ownerCurrent() else { throw Failure.closed }
+        var abandonedChallenge: DJConnectClient.WidgetFirstKeyChallenge?
         var abandonedOperation: String?
         var priorAbandonedOperation: String?
         if var previous = try ports.load() {
@@ -81,6 +82,7 @@ import Foundation
             if expiredUnsubmitted || expiredSubmitted {
                 // A fresh server challenge is required before replacing the
                 // journal. The submitted proof is never replayed.
+                abandonedChallenge = previous.challenge
                 abandonedOperation = previous.challenge.operationID
                 priorAbandonedOperation = previous.replacesUnsubmittedOperationID
             } else {
@@ -100,7 +102,8 @@ import Foundation
         }
 
         let challenge = try await ports.challenge()
-        guard challenge.operationID != abandonedOperation, challenge.operationID != priorAbandonedOperation else {
+        guard abandonedChallenge?.permitsSuccessor(challenge) != false,
+              challenge.operationID != abandonedOperation, challenge.operationID != priorAbandonedOperation else {
             throw Failure.invalidRecord
         }
         var record = Record(challenge: challenge, phase: .generationStarted,

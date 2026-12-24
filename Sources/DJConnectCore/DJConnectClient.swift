@@ -744,6 +744,25 @@ public final class DJConnectClient: Sendable {
                          pairingBinding: pairingBinding)
         }
 
+        // The journal is already scoped by device, client, token, realm and
+        // renewal. A verified origin change can request a NEW challenge only.
+        // Old proofs, status and registration still require the exact binding.
+        func permitsFreshChallenge(binding: Data, clientURL: URL, verifiedOrigin: URL?) -> Bool {
+            pairingBinding == binding || (pairingBinding.count == 32 && binding.count == 32
+                && verifiedOrigin?.absoluteString == clientURL.absoluteString
+                && DJConnectHybridTransport.trustedOrigin(clientURL))
+        }
+
+        func permitsSuccessor(_ next: Self) -> Bool {
+            guard next.pairingBinding != pairingBinding else { return true }
+            // api_installation_id is allocated per operation. Check the stable
+            // server coordinates before saving anything or invoking the SDK.
+            return ["install_credential_id", "pairing_generation", "core_key_thumbprint"].allSatisfy {
+                guard let value = receiptBindings[$0], !value.isEmpty else { return false }
+                return value == next.receiptBindings[$0]
+            }
+        }
+
         func receiptEvidenceExpiry(_ data: Data) -> Int64? {
             guard (try? validateReceipt(data)) != nil,
                   let fields = try? RendezvousFlatJSON.parse(data, maximumBytes: 4096),
@@ -886,6 +905,7 @@ public final class DJConnectClient: Sendable {
     public func enrollWidgetFirstKey(
         sourceReference: String? = nil,
         renewedRegistration: UUID? = nil,
+        verifiedOrigin: URL? = nil,
         apnsEnvironment: DJConnectPushEnvironment? = nil,
         installationProof: (@MainActor @Sendable () async throws -> String)? = nil,
         reportPhase: @escaping @MainActor @Sendable (String) -> Void = { _ in },
@@ -965,10 +985,12 @@ public final class DJConnectClient: Sendable {
         }, ownerCurrent: ownerCurrent, current: { challenge in
             ownerCurrent() && challenge.isCurrent() && challenge.pairingBinding == binding
         }, canReplaceExpiredUnsubmittedAttempt: { expired, retryAfter in
-            ownerCurrent() && expired.pairingBinding == binding
+            ownerCurrent() && expired.permitsFreshChallenge(binding: binding,
+                clientURL: self.baseURL, verifiedOrigin: verifiedOrigin)
                 && Int64(Date().timeIntervalSince1970 * 1000) >= retryAfter
         }, canReplaceExpiredSubmittedAttempt: { record, retryAfter in
-            guard ownerCurrent(), record.challenge.pairingBinding == binding,
+            guard ownerCurrent(), record.challenge.permitsFreshChallenge(binding: binding,
+                    clientURL: self.baseURL, verifiedOrigin: verifiedOrigin),
                   Int64(Date().timeIntervalSince1970 * 1000) >= retryAfter else { return false }
             return (record.phase == .registrationStarted && record.receipt == nil)
                 || expiredRegisteredEvidence(record)
@@ -1003,14 +1025,22 @@ public final class DJConnectClient: Sendable {
             }
             try original.challenge.validateReceipt(receipt)
             let realmSuffix = apnsEnvironment == .production ? "-production" : ""
-            let destination = directory.appendingPathComponent(
+            let legacy = directory.appendingPathComponent(
                 "reauthorization-" + sourceReference + realmSuffix + (projectRelease?.journalSuffix ?? ""))
-            let load: () throws -> WidgetReauthorizationOperation.Record? = {
+            let firstKeyScope = WidgetReauthorizationOperation.digest(Data(original.challenge.operationID.utf8))
+            let destination = directory.appendingPathComponent(legacy.lastPathComponent + "-" + firstKeyScope)
+            func readJournal(_ url: URL) throws -> WidgetReauthorizationOperation.Record? {
                 let bytes: Data
-                do { bytes = try Data(contentsOf:destination) }
+                do { bytes = try Data(contentsOf:url) }
                 catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
                 guard bytes.count <= 65536 else { throw DJConnectError.invalidResponse }
                 return try JSONDecoder().decode(WidgetReauthorizationOperation.Record.self,from:bytes)
+            }
+            let load: () throws -> WidgetReauthorizationOperation.Record? = {
+                if let scoped = try readJournal(destination) { return scoped }
+                guard let prior = try readJournal(legacy) else { return nil }
+                return try WidgetReauthorizationOperation.legacyRecord(prior, key: key, receipt: receipt,
+                    replaced: original.replacesUnsubmittedOperationID != nil)
             }
             // The first receipt's operation is only a lookup coordinate. Core
             // independently verifies the exact previously published release role.

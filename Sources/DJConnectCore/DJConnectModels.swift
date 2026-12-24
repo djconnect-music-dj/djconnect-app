@@ -9826,7 +9826,9 @@ public struct DJConnectWatchMomentOpenIntent: Codable, Equatable, Sendable {
     public let sessionID: String
     public let momentID: String
     public let transportExpiresAtMS: Int64
-    public init(notification: [AnyHashable: Any], at now: Date = Date()) throws {
+    /// Optional lookup deadline. Core independently authorizes the exact detail read.
+    public let locatorExpiresAtMS: Int64?
+    public init(notification: [AnyHashable: Any], at now: Date = Date(), retainedHistoryTap: Bool = false) throws {
         guard notification["version"] as? String == "djc-watch-moment/1",
               notification["event_type"] as? String == "dj_moment_published",
               notification["open_target"] as? String == "dj_moment",
@@ -9838,14 +9840,37 @@ public struct DJConnectWatchMomentOpenIntent: Codable, Equatable, Sendable {
               let deadline = notification["transport_expires_at_ms"] as? NSNumber,
               CFGetTypeID(deadline) != CFBooleanGetTypeID() else { throw DJConnectError.invalidResponse }
         let raw = deadline.doubleValue
-        guard raw.isFinite, raw.rounded() == raw, raw > now.timeIntervalSince1970 * 1000,
+        guard raw.isFinite, raw.rounded() == raw, raw > 0,
               raw <= now.timeIntervalSince1970 * 1000 + 300_000,
               [event, session, moment].allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 && !$0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) })
         else { throw DJConnectError.invalidResponse }
+        if let field = notification["locator_expires_at_ms"] {
+            guard let bound = field as? NSNumber, CFGetTypeID(bound) != CFBooleanGetTypeID(),
+                  bound.doubleValue.isFinite, bound.doubleValue.rounded() == bound.doubleValue,
+                  bound.doubleValue >= raw, bound.doubleValue - raw <= 300_000 else {
+                throw DJConnectError.invalidResponse
+            }
+            locatorExpiresAtMS = bound.int64Value
+        } else { locatorExpiresAtMS = nil }
         eventID = event; sessionID = session; momentID = moment; transportExpiresAtMS = deadline.int64Value
+        guard retainedHistoryTap ? canRequestOriginalHistory(at: now) : isPending(at: now) else {
+            throw DJConnectError.invalidResponse
+        }
+    }
+
+    /// The app can ask paired history for an exact retained entry on an explicit tap.
+    /// A transport lease limits delivery. A separate locator deadline is always binding.
+    public func canRequestOriginalHistory(at now: Date = Date()) -> Bool {
+        guard locatorExpiresAtMS == nil else { return isPending(at: now) }
+        return transportExpiresAtMS > 0 && Double(transportExpiresAtMS) <= now.timeIntervalSince1970 * 1000 + 300_000
+            && [eventID, sessionID, momentID].allSatisfy {
+                !$0.isEmpty && $0.utf8.count <= 256 && !$0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+            }
     }
     public func isPending(at date: Date = Date()) -> Bool {
-        let remaining = Double(transportExpiresAtMS) - date.timeIntervalSince1970 * 1000
+        let until = locatorExpiresAtMS ?? transportExpiresAtMS
+        guard transportExpiresAtMS > 0, until >= transportExpiresAtMS, until - transportExpiresAtMS <= 300_000 else { return false }
+        let remaining = Double(until) - date.timeIntervalSince1970 * 1000
         return remaining > 0 && remaining <= 300_000
     }
 }

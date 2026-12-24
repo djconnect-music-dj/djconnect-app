@@ -1025,23 +1025,43 @@ extension SurfacePushHTTPTests {
 
 @Test(.isolatedClientResources, arguments: [DJConnectClientType.ios, .macos], ["widgetReadRecovery", "widgetRegistrationRecovery"])
 @MainActor func widgetReadRecoveryUsesTheAcknowledgedRegistration(_ clientType: DJConnectClientType, _ scenario: String) async throws {
+    for suspended in [false, true] {
+        try await checkWidgetReadRecovery(clientType, scenario, suspended: suspended)
+    }
+}
+
+@MainActor private func checkWidgetReadRecovery(_ clientType: DJConnectClientType, _ scenario: String, suspended: Bool) async throws {
     let fixture = OrdinaryWidgetConsentFixture(scenario)
     OrdinaryWidgetConsentWire.install(fixture)
     defer { OrdinaryWidgetConsentWire.remove(fixture) }
     let client = fixture.client(clientType: clientType)
     let bundle = clientType == .macos ? "dev.djconnect.mac" : "dev.djconnect.ios"
     let owner = DJConnectSurfacePushTaskOwner(role: .widget)
-    owner.bind(DJConnectSurfacePushTaskOwner.Scope(installation: "fixture-install",
+    let scope = DJConnectSurfacePushTaskOwner.Scope(installation: "fixture-install",
         binding: "fixture-binding", sessionID: "fixture-session", origin: client.baseURL,
-        deviceID: client.identity.deviceID, clientType: clientType.rawValue, consentGeneration: UUID()))
-    owner.observe(DJConnectSurfacePushTaskOwner.Candidate(role: .widget,
+        deviceID: client.identity.deviceID, clientType: clientType.rawValue, consentGeneration: UUID())
+    owner.bind(scope)
+    let candidate = DJConnectSurfacePushTaskOwner.Candidate(role: .widget,
         token: Data(repeating: 1, count: 32), platform: clientType.rawValue, osVersion: "27.0", environment: "production",
         target: ["instance_id": "widget-A", "app_bundle_id": bundle,
                  "extension_bundle_id": bundle + ".track-insight-widget",
-                 "widget_kind": "DJConnectSessionWidget"]))
+                 "widget_kind": "DJConnectSessionWidget"])
+    owner.observe(candidate)
 
     var reports: [DJConnectSurfacePushTaskOwner.Phase] = []
-    for _ in 0..<2 {
+    for attempt in 0..<2 {
+        if suspended && attempt == 1 {
+            let previous = owner.observationGeneration
+            owner.suspendOnlineWidget()
+            owner.suspendOnlineWidget(ifMatching: scope)
+            owner.suspendOnlineWidget(ifMatching: scope)
+            #expect(owner.phase == .withdrawn && !owner.hasCurrentOnlineReadCustody)
+            owner.bind(scope)
+            owner.observe(candidate)
+            owner.registerOnline(using: client, observationGeneration: previous,
+                lockedDisplay: false, authorityIsCurrent: { true })
+            #expect(!owner.hasOwnedTask && !owner.hasCurrentOnlineReadCustody)
+        }
         owner.registerOnline(using: client, observationGeneration: owner.observationGeneration,
             lockedDisplay: false, reportPhase: { reports.append($0) }, authorityIsCurrent: { true })
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))

@@ -61,6 +61,24 @@ struct DJConnectOnlineWidgetReadAuthorization: Codable, Sendable {
                 && DJConnectSurfacePushCoordinate.identifier(sessionID)
                 && authorization.isValid
         }
+
+        func matches(origin: URL, sessionID: String, environment: DJConnectPushEnvironment,
+                     platform: String, coordinate: DJConnectSurfacePushCoordinate, expiry: Int64, now: Int64) -> Bool {
+            let receipt = authorization.registration
+            return valid && self.origin == origin && self.sessionID == sessionID && self.environment == environment
+                && receipt.platform == platform && receipt.coordinate == coordinate
+                && receipt.expires_at_ms == expiry && now < expiry
+        }
+    }
+
+    /// Foreground status only. The extension still needs a fresh authorized read for every timeline.
+    static func hasRetainedRead(origin: URL, sessionID: String, environment: DJConnectPushEnvironment,
+                                platform: String, coordinate: DJConnectSurfacePushCoordinate, expiry: Int64) -> Bool {
+        guard hostBundle == Bundle.main.bundleIdentifier, signedEnvironment == environment,
+              let bytes = try? load(), bytes.count <= 4096,
+              let record = try? JSONDecoder().decode(Record.self, from: bytes) else { return false }
+        return record.matches(origin: origin, sessionID: sessionID, environment: environment, platform: platform,
+                              coordinate: coordinate, expiry: expiry, now: Int64(Date().timeIntervalSince1970 * 1000))
     }
 
     static func retain(_ record: Record) throws {
