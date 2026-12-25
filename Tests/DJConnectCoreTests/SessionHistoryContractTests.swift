@@ -5022,7 +5022,12 @@ func momentInsightCreditProvenanceDoesNotInventAnalysisOrParseDebugObjects(_ var
     if scenario != "unknown" { #expect(model.applyProfileConversationResponse(firstResponse, fallback: nil)) }
     #expect(model.applyProfileConversationResponse(selectedResponse, fallback: nil))
     if scenario != "unknown" { #expect(model.askDJMessages.contains { !$0.playbackActions.isEmpty }) }
-    try await Task.sleep(for: .milliseconds(450))
+    // Coverage can delay the main-actor expiry task past a fixed sleep.
+    // Wait for that task to run, well before a renewed 600-second grant could expire.
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while model.askDJMessages.contains(where: { !$0.playbackActions.isEmpty }), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
     #expect(model.askDJMessages.allSatisfy { $0.playbackActions.isEmpty }, "A selection reply cannot renew or invent its frozen result grant")
     #expect(fixture.requests.allSatisfy { $0.httpMethod == "GET" })
 }
