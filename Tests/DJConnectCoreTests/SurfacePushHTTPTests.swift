@@ -675,8 +675,7 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             if post { response["operation_id"] = operation.uuidString.lowercased() }
             return (200, try JSONSerialization.data(withJSONObject: response))
         }
-        if scenario.hasPrefix("widgetOnlineStatus") {
-            guard request.url?.lastPathComponent == "status" else { return (400, Data()) }
+        if scenario.hasPrefix("widgetOnlineStatus"), request.url?.lastPathComponent == "status" {
             switch scenario {
             case "widgetOnlineStatus403": return (403, Data())
             case "widgetOnlineStatus401": return (401, Data())
@@ -685,9 +684,10 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             default: break
             }
             let receipt: [String: Any] = ["registration_id": "surface-A", "generation": "generation-A",
-                "revision": scenario == "widgetOnlineStatusMismatch" ? 2 : 1,
-                "state": scenario == "widgetOnlineStatusWithdrawn" ? "withdrawn" : "registered",
-                "expires_at_ms": 2_000_000_000_000, "token_role": "widget", "platform": "ios",
+                "revision": scenario.hasSuffix("Mismatch") ? 2 : 1,
+                "state": scenario == "widgetOnlineStatusWithdrawn" ? "withdrawn" :
+                    (scenario.hasPrefix("widgetOnlineStatusRevoked") ? "revoked" : "registered"),
+                "expires_at_ms": 2_000_000_000_000, "token_role": "widget", "platform": scenario.hasSuffix("Mac") ? "macos" : "ios",
                 "last_error": NSNull(), "cache_policy": "private,no-store"]
             return (200, try JSONSerialization.data(withJSONObject: ["contract_version": 1, "success": true,
                 "registration": receipt]))
@@ -697,7 +697,7 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
         }
         if scenario == "widgetRegisterOwnerLost" { lock.withLock { live = false }; throw URLError(.networkConnectionLost) }
         if scenario == "widgetRegisterUnavailable" { return (503, Data()) }
-        if ["widgetReadRecovery", "widgetRegistrationRecovery", "widgetReadDenied", "widgetReadOwnerLost", "widgetSuccessorAccepted"].contains(scenario) {
+        if scenario.hasPrefix("widgetOnlineStatus") || ["widgetReadRecovery", "widgetRegistrationRecovery", "widgetReadDenied", "widgetReadOwnerLost", "widgetSuccessorAccepted"].contains(scenario) {
             if scenario == "widgetRegistrationRecovery", count == 1 { throw URLError(.networkConnectionLost) }
             if request.url?.lastPathComponent != "register-online" {
                 if scenario == "widgetReadOwnerLost" {
@@ -710,8 +710,9 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
             let operation = try #require(body["operation_id"] as? String)
             let platform = try #require(body["platform"] as? String)
+            let rotation = scenario == "widgetOnlineStatusCurrent" && body["expected_registration"] is [String: Any]
             let receipt: [String: Any] = ["registration_id": "surface-A", "generation": "generation-A",
-                "revision": 1, "state": "registered", "expires_at_ms": 2_000_000_000_000,
+                "revision": rotation ? 2 : 1, "state": "registered", "expires_at_ms": 2_000_000_000_000,
                 "token_role": "widget", "platform": platform, "last_error": NSNull(), "cache_policy": "private,no-store"]
             return (200, try JSONSerialization.data(withJSONObject: ["contract_version": 1, "success": true,
                 "operation_id": operation, "registration": receipt]))
@@ -750,6 +751,29 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
         if post { payload["operation_id"] = operation.uuidString.lowercased() }
         if readback && ["withdrawn", "conflict"].contains(scenario) { payload["enabled"] = false; payload["revision"] = 2 }
         if readback && scenario == "mismatch" { payload["enabled"] = false }
+        if request.url?.lastPathComponent == "live-activity" {
+            if scenario == "activityUnavailable" { return (503, Data()) }
+            if scenario == "activityV1" { return (200, try JSONSerialization.data(withJSONObject: payload)) }
+            let epoch = String(repeating: "a", count: 64)
+            let changed = String(repeating: "b", count: 64)
+            payload["contract_version"] = 2
+            payload["consent_epoch"] = readback && scenario == "changedEpoch" ? changed : epoch
+            if count > 1 { payload["operation_id"] = operation.uuidString.lowercased() }
+            if scenario == "widgetOnly" || (scenario == "changedTransport" && readback) {
+                payload["activity_transport_epoch"] = epoch
+            }
+            if scenario == "changedOperation", readback { payload["operation_id"] = UUID().uuidString.lowercased() }
+            if scenario == "activityInvalidEpoch" { payload["consent_epoch"] = epoch.uppercased() }
+            if scenario == "activityInvalidTransport" { payload["activity_transport_epoch"] = changed }
+            if scenario == "activityNullTransport" { payload["activity_transport_epoch"] = NSNull() }
+            if scenario == "activityZeroOperation" { payload["operation_id"] = operation.uuidString.lowercased() }
+            if scenario == "activityExtra" { payload["extra"] = true }
+            if scenario == "activityNoOperation" { payload["revision"] = 1 }
+            if scenario == "activityBadOperation" {
+                payload["revision"] = 1
+                payload["operation_id"] = "12345678-1234-7234-8234-123456789abc"
+            }
+        }
         return (200, try JSONSerialization.data(withJSONObject: payload))
     }
     func client(clientType: DJConnectClientType = .ios) -> DJConnectClient {
@@ -760,7 +784,8 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
             tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-ordinary-device-token"), session: URLSession(configuration: configuration))
     }
 }
-@Test(.isolatedClientResources, arguments: ["committed", "withdrawn", "conflict", "auth", "owner"])
+@Test(.isolatedClientResources, arguments: ["committed", "widgetOnly", "withdrawn", "conflict", "auth", "owner",
+                                            "changedEpoch", "changedOperation", "changedTransport", "temporaryPOST", "lost"])
 @MainActor func liveActivityConsentUsesOrdinaryPairingAndRequiresCurrentReadback(_ scenario: String) async throws {
     let fixture = OrdinaryWidgetConsentFixture(scenario)
     OrdinaryWidgetConsentWire.install(fixture)
@@ -769,10 +794,30 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
     let current: @MainActor @Sendable () -> Bool = { fixture.current }
     let initial = try await client.readLiveActivityPushConsent(isCurrent: current)
     #expect(!initial.enabled && initial.revision == 0)
+    #expect(initial.epoch == String(repeating: "a", count: 64) && initial.operationID == nil)
+    #expect(initial.activityTransportEpoch == (scenario == "widgetOnly" ? initial.epoch : nil))
     let consent = try? await client.confirmLiveActivityPushConsent(enabled: true, operationID: fixture.operation,
-                                                                   expectedRevision: initial.revision, isCurrent: current)
-    #expect((consent?.enabled == true) == (scenario == "committed"))
+        expectedRevision: initial.revision, expectedEpoch: initial.epoch,
+        expectedTransport: initial.activityTransportEpoch, isCurrent: current)
+    #expect((consent?.enabled == true) == ["committed", "widgetOnly"].contains(scenario))
+    if let consent {
+        #expect(consent.authorizes(epoch: initial.epoch, revision: 1, operation: fixture.operation,
+                                   transport: initial.activityTransportEpoch))
+        #expect(!consent.authorizes(epoch: initial.epoch, revision: 1, operation: UUID(),
+                                    transport: initial.activityTransportEpoch))
+        #expect(!consent.authorizes(epoch: String(repeating: "b", count: 64), revision: 1,
+                                    operation: fixture.operation, transport: initial.activityTransportEpoch))
+        #expect(!consent.authorizes(epoch: initial.epoch, revision: 1, operation: fixture.operation,
+                                    transport: initial.activityTransportEpoch == nil ? initial.epoch : nil))
+    }
+    if scenario == "lost" {
+        let recovered = try await client.readLiveActivityPushConsent(isCurrent: current)
+        #expect(recovered.operationID == fixture.operation && recovered.epoch == initial.epoch)
+    }
     let calls = fixture.requests
+    #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "X-DJConnect-Live-Activity-Consent-Contract") == "2" })
+    #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "X-DJConnect-Widget-Consent-Contract") == nil })
+    #expect(calls.filter { $0.httpMethod == "POST" }.count == 1)
     #expect(calls.allSatisfy { $0.url?.path == "/api/djconnect/v1/push/native/consent/live-activity" })
     #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "X-DJConnect-Device-ID") == "djconnect-ios-ABCDEF123456" })
     #expect(calls.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-ordinary-device-token" })
@@ -780,6 +825,21 @@ private final class OrdinaryWidgetConsentFixture: @unchecked Sendable {
     let request = try #require(JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
     #expect(request["operation_id"] as? String == fixture.operation.uuidString.lowercased())
     #expect(request["expected_revision"] as? Int == 0)
+    #expect(request["contract_version"] as? Int == 2 && request["expected_epoch"] as? String == initial.epoch)
+    #expect(request.count == 5)
+}
+
+@Test(.isolatedClientResources, arguments: ["activityUnavailable", "activityV1", "activityInvalidEpoch",
+    "activityInvalidTransport", "activityNullTransport", "activityZeroOperation", "activityNoOperation",
+    "activityBadOperation", "activityExtra"])
+@MainActor func liveActivityConsentRejectsUnknownGenerationWithoutDowngrade(_ scenario: String) async {
+    let fixture = OrdinaryWidgetConsentFixture(scenario)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let result = try? await fixture.client().readLiveActivityPushConsent(isCurrent: { fixture.current })
+    #expect(result == nil)
+    #expect(fixture.requests.map(\.httpMethod) == ["GET"])
+    #expect(fixture.requests.first?.value(forHTTPHeaderField: "X-DJConnect-Live-Activity-Consent-Contract") == "2")
 }
 
 @Test(.isolatedClientResources, arguments: [
@@ -1033,7 +1093,7 @@ extension SurfacePushHTTPTests {
     #expect(fixture.requests.first?.value(forHTTPHeaderField: "X-DJConnect-Widget-Release-Contract") == "1")
 }
 
-@Test(.isolatedClientResources, arguments: ["Current", "Withdrawn", "Mismatch", "403", "401", "404", "503"])
+@Test(.isolatedClientResources, arguments: ["Current", "Withdrawn", "Revoked", "Mismatch", "403", "401", "404", "503"])
 @MainActor func suspendedOnlineWidgetChecksExactPairedStatusOnly(_ scenario: String) async {
     let fixture = OrdinaryWidgetConsentFixture("widgetOnlineStatus" + scenario)
     OrdinaryWidgetConsentWire.install(fixture)
@@ -1044,10 +1104,93 @@ extension SurfacePushHTTPTests {
         platform: "ios", expiry: 2_000_000_000_000, current: { fixture.current })
     switch scenario {
     case "Current": #expect(result == .current)
-    case "Withdrawn", "403": #expect(result == .rejected)
+    case "Withdrawn", "Revoked", "403": #expect(result == .rejected)
     default: #expect(result == .unconfirmed)
     }
     #expect(fixture.requests.compactMap { $0.url?.lastPathComponent } == ["status"])
+}
+
+@Test(.isolatedClientResources, arguments: ["Current", "Revoked", "RevokedMac", "RevokedMismatch", "503", "WatchGrant"], [false, true])
+@MainActor func widgetOriginalMustBeCheckedBeforeReuseOrRotation(_ mode: String, _ rotate: Bool) async throws {
+    let watch = mode == "WatchGrant"
+    let revoked = mode == "Revoked" || mode == "RevokedMac"
+    let fixture = OrdinaryWidgetConsentFixture(watch ? "widgetReadRecovery" : "widgetOnlineStatus" + mode)
+    OrdinaryWidgetConsentWire.install(fixture)
+    defer { OrdinaryWidgetConsentWire.remove(fixture) }
+    let client = fixture.client(clientType: watch ? .watchos : (mode == "RevokedMac" ? .macos : .ios))
+    let owner = DJConnectSurfacePushTaskOwner(role: .widget)
+    let platform = client.identity.clientType.rawValue
+    let scope = try #require(DJConnectSurfacePushTaskOwner.Scope(installation: "install", binding: "binding",
+        sessionID: "fixture-session", origin: client.baseURL, deviceID: client.identity.deviceID,
+        clientType: platform, consentGeneration: UUID()))
+    let bundle = watch ? "dev.djconnect.ios.watch" : (mode == "RevokedMac" ? "dev.djconnect.mac" : "dev.djconnect.ios")
+    let target = ["instance_id": "widget-A", "app_bundle_id": bundle,
+        "extension_bundle_id": bundle + (watch ? ".complications" : ".track-insight-widget"),
+        "widget_kind": watch ? "DJConnectComplication" : "DJConnectSessionWidget"]
+    func token(_ byte: UInt8) throws -> DJConnectSurfacePushTaskOwner.Candidate {
+        try #require(DJConnectSurfacePushTaskOwner.Candidate(role: .widget, token: Data(repeating: byte, count: 32),
+            platform: platform, osVersion: "27.0", environment: "sandbox", target: target))
+    }
+    typealias Evidence = DJConnectClient.WidgetFirstKeyEvidence
+    let first = Evidence(operationID: "key", expiresAtMS: 2_000_000_000_000, projectPublicationID: "first")
+    let next = Evidence(operationID: "key", expiresAtMS: 2_000_000_000_000,
+        projectPublicationID: "second", replacedPublicationID: "first")
+    var notifications = 0
+    func submit(_ evidence: Evidence, _ generation: UUID) async throws {
+        owner.registerOnline(using: client, observationGeneration: generation, lockedDisplay: watch,
+            evidence: evidence, onRejection: { notifications += 1 }, authorityIsCurrent: { fixture.current })
+        let limit = ContinuousClock.now.advanced(by: .seconds(3))
+        while owner.hasOwnedTask && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(!owner.hasOwnedTask)
+    }
+    owner.bind(scope)
+    owner.observe(try token(1))
+    try await submit(first, owner.observationGeneration)
+    try #require(owner.phase == .registeredWithoutReadCustody)
+    let old = try #require(owner.coordinate)
+    if watch {
+        owner.withdrawWatchWidgetGrant(first)
+        owner.bind(scope)
+        #expect(owner.coordinate == nil && !owner.hasCurrentOnlineReadCustody)
+    } else {
+        owner.observe(nil)
+        #expect(owner.phase == .withdrawn && owner.coordinate == old)
+    }
+    let fresh = try token(rotate ? 2 : 1)
+    owner.observe(fresh)
+    try await submit(first, owner.observationGeneration)
+    let writes = { fixture.requests.filter { $0.url?.lastPathComponent == "register-online" } }
+    #expect(fixture.requests.filter { $0.url?.lastPathComponent == "status" }.count == (watch ? 0 : 1))
+    #expect(notifications == (revoked ? 1 : 0))
+    if mode == "Current" {
+        #expect(writes().count == (rotate ? 2 : 1))
+        #expect(owner.coordinate?.revision == (rotate ? 2 : 1))
+        #expect(owner.phase == .registeredWithoutReadCustody)
+        // A simulated 503 permits one bounded retry of the identical read per round.
+        let reads = fixture.requests.filter { $0.url?.lastPathComponent == "authorize-online-read" }
+        try #require(reads.count == 4)
+        #expect(reads[0].httpBody == reads[1].httpBody)
+        #expect(reads[2].httpBody == reads[3].httpBody)
+        return
+    }
+    #expect(writes().count == 1)
+    if !watch && !revoked {
+        #expect(owner.rejectedOnlinePublicationID == nil && !owner.acceptReplacementPreparation(next))
+        return
+    }
+    #expect(owner.rejectedOnlinePublicationID == "first")
+    #expect(!owner.acceptReplacementPreparation(first))
+    let stale = owner.observationGeneration
+    try #require(owner.acceptReplacementPreparation(next))
+    owner.observe(fresh)
+    try await submit(next, stale)
+    #expect(writes().count == 1)
+    try await submit(next, owner.observationGeneration)
+    try #require(writes().count == 2)
+    let data = try #require(writes().last?.httpBody)
+    let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(body["expected_registration"] is NSNull)
+    #expect(owner.phase == .registeredWithoutReadCustody)
 }
 
 @Test(.isolatedClientResources, arguments: [DJConnectClientType.ios, .macos], ["widgetRegisterDenied", "widgetSuccessorAccepted", "widgetRegisterUnavailable"])
@@ -1220,7 +1363,7 @@ extension SurfacePushHTTPTests {
     }
 }
 
-@Test(.isolatedClientResources, arguments: ["expired", "suspended", "withdrawn", "widgetReadDenied",
+@Test(.isolatedClientResources, arguments: ["expired", "suspended", "missingToken", "withdrawn", "widgetReadDenied",
                                              "widgetReadOwnerLost", "widgetRegisterDenied"])
 @MainActor func widgetRegistrationExpiryRequiresNewInventoryAndNeverRevivesDenial(_ scenario: String) async throws {
     let fixture = OrdinaryWidgetConsentFixture(scenario.hasPrefix("widget") ? scenario : "widgetReadRecovery")
@@ -1258,7 +1401,14 @@ extension SurfacePushHTTPTests {
     #expect(fixture.requests.compactMap { $0.url?.lastPathComponent } == expectedCalls)
     if scenario == "withdrawn" || scenario == "suspended" { owner.suspendOnlineWidget() }
     if scenario == "withdrawn" { owner.withdrawLocally() }
-    let canRenew = scenario == "expired" || scenario == "suspended"
+    if scenario == "missingToken" {
+        let prior = try #require(owner.coordinate)
+        owner.observe(nil)
+        owner.observe(nil)
+        #expect(owner.phase == .withdrawn && owner.coordinate == prior && !owner.hasCurrentOnlineReadCustody)
+        #expect(owner.observationGeneration != original)
+    }
+    let canRenew = ["expired", "suspended", "missingToken"].contains(scenario)
     let hasRetirableReceipt = canRenew || scenario == "widgetReadOwnerLost"
     let expiry: Int64 = 2_000_000_000_000
     #expect(!owner.retireExpiredOnlineRegistration(atMS: expiry - 1))

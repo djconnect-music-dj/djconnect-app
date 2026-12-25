@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import Testing
 @testable import DJConnectCore
+@testable import DJConnectUI
 
 private final class DirectRichHTTPFixture: @unchecked Sendable {
     let host = "rich-" + UUID().uuidString.lowercased() + ".invalid"
@@ -292,6 +293,63 @@ private enum DirectRichModelTaskContext { @TaskLocal static var waiter: DirectRi
         #expect(next.originalCapture?.continuousTicks == originalPin && first.frame == nil)
         #expect(next.nativeQualificationInputs == nil) // New DATA is not a qualified clock/source permit.
         #expect(fixture.requests.filter { $0.url?.lastPathComponent == "authorize" }.count == 1)
+    }
+
+    @Test func ordinaryActivityWakeSharesOneOriginalAndRequiresCurrentTargetReceiptAndHTTPSOrigin() async throws {
+        let fixture = try wire(); defer { fixture.close() }
+        let runtime = DJConnectDirectSessionRuntime(testCustody: try owner(fixture, flags: DirectRichModelFlags()))
+        let origin = try #require(URL(string: "https://paired.invalid"))
+        let scope = DJConnectAppModel.OrdinaryActivityScope(origin: origin, installation: "install", pairing: "pair",
+            binding: "profile", session: "session", consent: UUID(), revision: 1,
+            consentEpoch: String(repeating: "a", count: 64), activityTransportEpoch: nil, activityID: "activity",
+            presentationID: "presentation", presentationGeneration: "generation", updateScope: .privateExistingActivityPlayback)
+        let enrollment = DJConnectAppModel.OrdinaryActivityEnrollment(scope: scope)
+        let token = try #require(DJConnectActivityPushToken(token: Data([1]), activityID: "activity", presentationID: "presentation"))
+        let next = try #require(DJConnectActivityPushToken(token: Data([2]), activityID: "activity", presentationID: "presentation"))
+        let first = try enrollment.authorization { runtime }
+        try await first.begin()
+        #expect(enrollment.wakeAuthorization(token: token, origin: origin, nowMilliseconds: 10) == nil)
+        enrollment.registration = (token, .init(operationID: "previous", expiresAtMilliseconds: 15,
+                                                updateScope: .privateExistingActivityPlayback))
+        let exact = DJConnectAppModel.LiveActivityConsentIntent(pairing: scope.pairing, enabled: true,
+            operationID: scope.consent, expectedRevision: 0, confirmedRevision: 1, expectedEpoch: scope.consentEpoch)
+        // A brief foreground or HTTP 503 can retain an already confirmed
+        // artwork owner. No cold or changed scope can borrow that ownership.
+        #expect(enrollment.retainsPlayback(exact, stored: exact, token: token, now: 10))
+        #expect(!enrollment.retainsPlayback(nil, stored: exact, token: token, now: 10))
+        #expect(!enrollment.retainsPlayback(exact, stored: nil, token: token, now: 10))
+        #expect(!enrollment.retainsPlayback(exact, stored: exact, token: next, now: 10))
+        #expect(!enrollment.retainsPlayback(exact, stored: exact, token: token, now: 15))
+        var mismatch = exact
+        mismatch.expectedEpoch = String(repeating: "b", count: 64)
+        #expect(!enrollment.retainsPlayback(mismatch, stored: mismatch, token: token, now: 10))
+        #expect(enrollment.wakeAuthorization(token: token, origin: nil, nowMilliseconds: 10) == nil)
+        #expect(enrollment.wakeAuthorization(token: token, origin: URL(string: "http://paired.invalid"), nowMilliseconds: 10) == nil)
+        #expect(enrollment.wakeAuthorization(token: token, origin: URL(string: "https://other.invalid"), nowMilliseconds: 10) == nil)
+        #expect(enrollment.wakeAuthorization(token: token, origin: origin, nowMilliseconds: 15) == nil)
+        #expect(enrollment.wakeAuthorization(token: next, origin: origin, nowMilliseconds: 10) == nil)
+        let wake = try #require(enrollment.wakeAuthorization(token: token, origin: origin, nowMilliseconds: 10))
+        #expect(wake === first)
+        #expect(!wake.hasRegisteredHostWakeRead) // A target receipt cannot authorize a background read.
+        try await wake.resumeOrdinaryActivity(intentIsCurrent: { true })
+        wake.suspend()
+        do { try await wake.resumeOrdinaryActivity(intentIsCurrent: { false }); Issue.record("Resumed without foreground") } catch {}
+        #expect(wake.phase == .suspended)
+        try await wake.resumeOrdinaryActivity(intentIsCurrent: { true })
+        #expect(wake.phase == .active)
+        let retained = try enrollment.authorization { throw CancellationError() }
+        #expect(retained === first)
+        enrollment.registration = (next, .init(operationID: "next", expiresAtMilliseconds: 15,
+                                               updateScope: .privateExistingActivityPlayback))
+        #expect(enrollment.wakeAuthorization(token: token, origin: origin, nowMilliseconds: 10) == nil)
+        #expect(enrollment.wakeAuthorization(token: next, origin: origin, nowMilliseconds: 10) === first)
+        enrollment.retire()
+        #expect(enrollment.registration == nil)
+        do { _ = try enrollment.authorization { runtime }; Issue.record("Recreated retired owner") } catch {}
+        #expect(enrollment.wakeAuthorization(token: next, origin: origin, nowMilliseconds: 10) == nil)
+        do { try await wake.resumeOrdinaryActivity(intentIsCurrent: { true }); Issue.record("Revived retired owner") } catch {}
+        #expect(fixture.requests.filter { $0.url?.lastPathComponent == "authorize" }.count == 1)
+        #expect(fixture.requests.filter { $0.url?.lastPathComponent == "read" }.count == 1)
     }
 
     @Test func syntheticFacadeSuspendsAndReadsSameOriginalWithoutReauthorization() async throws {

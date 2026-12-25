@@ -1195,6 +1195,14 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         }
     }
 
+    func isShowingNotificationMoment(_ intent: DJConnectWatchMomentOpenIntent) -> Bool {
+        guard let target = notificationMomentTarget, openTarget == target,
+              target.sessionID == intent.sessionID else { return false }
+        return timelines[target.sessionID]?.entries.contains {
+            $0.reference == target && $0.kind == .djMoment && $0.momentID == intent.momentID
+        } == true
+    }
+
     func openNotificationMoment(_ intent: DJConnectWatchMomentOpenIntent, isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
         await openSession(sessionID: intent.sessionID, entryID: nil, navigate: true, notificationMomentID: intent.momentID, isCurrent: isCurrent) {
             try await $0.openRetainedMomentSession(.init(sessionID: intent.sessionID, momentID: intent.momentID))

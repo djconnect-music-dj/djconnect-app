@@ -90,6 +90,7 @@ public final class DJConnectClient: Sendable {
     public let identity: DJConnectIdentity
     public let tokenStore: DJConnectTokenStore
     public let historyContractVersion: Int
+    let activityTransportEpoch: String?
 
     private let session: URLSession
     private let hybridTransport: DJConnectHybridTransport?
@@ -115,12 +116,14 @@ public final class DJConnectClient: Sendable {
         webSocketFastPath: (any DJConnectWebSocketFastPathTransport)? = nil,
         responseLogger: (@Sendable (_ requestSummary: String, _ statusCode: Int) -> Void)? = nil,
         failureLogger: (@Sendable (_ details: DJConnectAPIFailureLogDetails) -> Void)? = nil,
-        historyContractVersion: Int = 1
+        historyContractVersion: Int = 1,
+        activityTransportEpoch: String? = nil
     ) {
         self.baseURL = baseURL
         self.identity = identity
         self.tokenStore = tokenStore
         self.historyContractVersion = historyContractVersion == 2 ? 2 : 1
+        self.activityTransportEpoch = activityTransportEpoch
         self.session = session
         let helpConfiguration = session.configuration
         helpConfiguration.httpAdditionalHeaders = nil
@@ -463,47 +466,52 @@ public final class DJConnectClient: Sendable {
         return claim
     }
 
-    public struct LiveActivityPushConsent: Sendable, Decodable {
+    public struct LiveActivityPushConsent: Sendable, Equatable {
         public let enabled: Bool
         public let revision: Int64
-        fileprivate let contract_version: Int
-        fileprivate let operation_id: String?
+        public let epoch: String
+        public let operationID: UUID?
+        public let activityTransportEpoch: String?
+
+        func authorizes(epoch: String, revision: Int64, operation: UUID, transport: String?) -> Bool {
+            enabled && self.epoch == epoch && self.revision == revision && self.operationID == operation &&
+                activityTransportEpoch == transport
+        }
     }
 
     public func readLiveActivityPushConsent(
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> LiveActivityPushConsent {
-        let consent = try await liveActivityPushConsentExchange(body: nil, isCurrent: isCurrent)
-        guard consent.operation_id == nil else { throw DJConnectError.invalidResponse }
-        return consent
+        try await liveActivityPushConsentExchange(body: nil, isCurrent: isCurrent)
     }
 
     public func confirmLiveActivityPushConsent(
-        enabled: Bool, operationID: UUID, expectedRevision: Int64,
+        enabled: Bool, operationID: UUID, expectedRevision: Int64, expectedEpoch: String, expectedTransport: String? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> LiveActivityPushConsent {
         let operation = operationID.uuidString.lowercased()
-        guard (0..<Self.maximumWidgetConsentRevision).contains(expectedRevision),
+        guard Self.isWidgetConsentEpoch(expectedEpoch), expectedTransport == nil || expectedTransport == expectedEpoch,
+              (0..<Self.maximumWidgetConsentRevision).contains(expectedRevision),
               operation.dropFirst(14).first == "4",
               let variant = operation.dropFirst(19).first, "89ab".contains(variant) else {
             throw DJConnectError.invalidResponse
         }
         struct Intent: Encodable {
-            let contract_version = 1
+            let contract_version = 2
             let enabled: Bool
             let operation_id: String
             let expected_revision: Int64
+            let expected_epoch: String
         }
         let body = try JSONEncoder().encode(Intent(enabled: enabled, operation_id: operation,
-                                                   expected_revision: expectedRevision))
+            expected_revision: expectedRevision, expected_epoch: expectedEpoch))
         let receipt = try await liveActivityPushConsentExchange(body: body, isCurrent: isCurrent)
-        guard receipt.operation_id == operation, receipt.enabled == enabled,
+        guard receipt.epoch == expectedEpoch, receipt.activityTransportEpoch == expectedTransport,
+              receipt.operationID == operationID, receipt.enabled == enabled,
               receipt.revision == expectedRevision + 1 else { throw DJConnectError.invalidResponse }
         // Consent can be withdrawn after the write commits and before its reply reaches the app.
         let current = try await readLiveActivityPushConsent(isCurrent: isCurrent)
-        guard current.enabled == enabled, current.revision == receipt.revision else {
-            throw DJConnectError.invalidResponse
-        }
+        guard current == receipt else { throw DJConnectError.invalidResponse }
         return current
     }
 
@@ -540,10 +548,23 @@ public final class DJConnectClient: Sendable {
     ) async throws -> LiveActivityPushConsent {
         guard identity.clientType == .ios else { throw DJConnectError.invalidResponse }
         let data = try await widgetPairExchange(route: "consent/live-activity", body: body, isCurrent: isCurrent)
-        let consent = try JSONDecoder().decode(LiveActivityPushConsent.self, from: data)
-        guard consent.contract_version == 1, (0...Self.maximumWidgetConsentRevision).contains(consent.revision),
-              consent.revision > 0 || !consent.enabled else { throw DJConnectError.invalidResponse }
-        return consent
+        guard let fields = try DirectRichWireJSON.parse(data, maximumBytes: 1024).object,
+              fields["contract_version"] == .integer(2), case let .bool(enabled)? = fields["enabled"],
+              let revision = fields["revision"]?.integer, (0...Self.maximumWidgetConsentRevision).contains(revision),
+              let epoch = fields["consent_epoch"]?.string, Self.isWidgetConsentEpoch(epoch)
+        else { throw DJConnectError.invalidResponse }
+        let transport = fields["activity_transport_epoch"]
+        guard transport == nil || transport == .string(epoch) else { throw DJConnectError.invalidResponse }
+        let size = transport == nil ? 4 : 5
+        if revision == 0 {
+            guard !enabled, fields.count == size else { throw DJConnectError.invalidResponse }
+            return .init(enabled: false, revision: 0, epoch: epoch, operationID: nil, activityTransportEpoch: transport?.string)
+        }
+        guard fields.count == size + 1, let raw = fields["operation_id"]?.string,
+              let operation = UUID(uuidString: raw), operation.uuidString.lowercased() == raw,
+              raw.dropFirst(14).first == "4", let variant = raw.dropFirst(19).first, "89ab".contains(variant)
+        else { throw DJConnectError.invalidResponse }
+        return .init(enabled: enabled, revision: revision, epoch: epoch, operationID: operation, activityTransportEpoch: transport?.string)
     }
 
     public struct WidgetPushConsent: Sendable, Decodable {
@@ -1085,7 +1106,9 @@ public final class DJConnectClient: Sendable {
                     projectRelease:projectRelease,isCurrent:isCurrent)
             },status:{ challenge in
                 try await self.completeWidgetReauthorization("status",challenge:challenge,proof:nil,
-                    projectRelease:projectRelease,isCurrent:isCurrent)
+                    projectRelease:projectRelease,comparisonReceipt:receipt,isCurrent:isCurrent)
+            },canCompareSubmittedStatus:{ challenge in
+                challenge.permitsStatusComparison(receipt:receipt,projectRelease:projectRelease)
             })
             try await WidgetReauthorizationOperation.run(key:key,receipt:receipt,
                 priorProjectPublication: projectRelease == nil ? nil : previousPublication, ports:reauth)
@@ -1140,6 +1163,7 @@ public final class DJConnectClient: Sendable {
     }
     @MainActor private func completeWidgetReauthorization(_ action: String, challenge: WidgetReauthorizationOperation.Challenge,
         proof: [String:String]?, projectRelease: DJConnectWidgetProjectReleaseLocator?,
+        comparisonReceipt: Data? = nil,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard ["register","status"].contains(action) else { throw DJConnectError.invalidResponse }
         var object: [String:Any] = ["contract_version":1,"device_id":identity.deviceID,
@@ -1150,7 +1174,12 @@ public final class DJConnectClient: Sendable {
                   let encodedProof = proof["proof_b64"],let bytes = Data(base64Encoded:encodedProof),(1...16384).contains(bytes.count),bytes.base64EncodedString() == encodedProof else { throw DJConnectError.invalidResponse }
             object["apple_proof"] = proof
         } else if action == "register" { throw DJConnectError.invalidResponse }
-        let current: @MainActor @Sendable () -> Bool = { isCurrent() && challenge.isCurrent() }
+        let current: @MainActor @Sendable () -> Bool = {
+            guard isCurrent() else { return false }
+            if challenge.isCurrent() { return true }
+            guard action == "status", proof == nil, let comparisonReceipt else { return false }
+            return challenge.permitsStatusComparison(receipt: comparisonReceipt, projectRelease: projectRelease)
+        }
         let data = try await widgetPairExchange(route:action,body:WidgetReauthorizationOperation.canonical(object),reauthorization:true,isCurrent:current)
         try Self.validateWidgetReauthorizationReceipt(data, operationID: challenge.operationID,
                                                       projectRelease: projectRelease)
@@ -1454,6 +1483,9 @@ public final class DJConnectClient: Sendable {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
+        }
+        if route == "consent/live-activity" {
+            request.setValue("2", forHTTPHeaderField: "X-DJConnect-Live-Activity-Consent-Contract")
         }
         if negotiatingWidgetConsentEpoch {
             request.setValue("2", forHTTPHeaderField: "X-DJConnect-Widget-Consent-Contract")
@@ -4330,8 +4362,31 @@ public extension DJConnectClient {
     }
     @MainActor func surfacePushStatus(sessionID: String, registrationID: String,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectSurfacePushStatus {
+        try await readSurfaceStatus(identity: surfacePushIdentity(sessionID), registrationID: registrationID, isCurrent: isCurrent)
+    }
+
+    @MainActor func onlineWidgetStatus(sessionID: String, registrationID: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectSurfacePushStatus {
+        #if os(watchOS)
+        // Only the paired physical Watch host may compare its own WidgetKit
+        // receipt. Generic surface context, revoke and status stay closed.
+        guard isWatchWidgetFirstKeyHost, DJConnectSurfacePushCoordinate.identifier(sessionID),
+              Self.neutralPairedHTTPSOrigin(baseURL) == baseURL else { throw DJConnectError.invalidResponse }
+        let value = try await readSurfaceStatus(identity: ["contract_version": 1, "device_id": identity.deviceID,
+            "client_type": identity.clientType.rawValue, "session_id": sessionID], registrationID: registrationID,
+            isCurrent: isCurrent)
+        guard value.registration.token_role == "widget", value.registration.platform == "watchos"
+        else { throw DJConnectError.invalidResponse }
+        return value
+        #else
+        return try await surfacePushStatus(sessionID: sessionID, registrationID: registrationID, isCurrent: isCurrent)
+        #endif
+    }
+
+    @MainActor private func readSurfaceStatus(identity: [String: Any], registrationID: String,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectSurfacePushStatus {
         guard DJConnectSurfacePushCoordinate.identifier(registrationID) else { throw DJConnectError.invalidResponse }
-        var body = try surfacePushIdentity(sessionID); body["registration_id"] = registrationID
+        var body = identity; body["registration_id"] = registrationID
         let bytes = try await surfacePushPOST("status", body:body, isCurrent:isCurrent)
         guard let value = try? JSONDecoder().decode(DJConnectSurfacePushStatus.self,from:bytes),
               value.success, value.contract_version == 1,

@@ -15,6 +15,41 @@ extension OrdinaryAlertConsent.Channel {
 enum OrdinaryAlertConsent {
     static let path = "/api/djconnect/v1/push/native/installation/alerts/consent"
 
+    static let epochHeader = "X-DJConnect-Alert-Transport-Epoch"
+    static let contractHeader = "X-DJConnect-Alert-Consent-Contract"
+
+    static func discovery(_ data: Data) throws -> String? {
+        guard var fields = try DirectRichWireJSON.parse(data, maximumBytes: 4096).object,
+              fields.removeValue(forKey: "not_dispatched_readback") == .bool(true) else {
+            throw DJConnectError.invalidResponse
+        }
+        let version = fields.removeValue(forKey: "version")
+        // Old Core returns the original, exact v1 response on an ordinary pair.
+        if fields.isEmpty, version == .integer(1) || version == .integer(2) { return nil }
+        guard version == .integer(2), fields.count == 1, let epoch = fields["alert_transport_epoch"]?.string,
+              DJConnectClient.isWidgetConsentEpoch(epoch) else { throw DJConnectError.invalidResponse }
+        return epoch
+    }
+
+    static func bind(_ request: inout URLRequest, epoch: String?) throws {
+        guard let route = request.url?.path,
+              request.value(forHTTPHeaderField: "X-DJConnect-Activity-Transport-Epoch") == nil,
+              request.value(forHTTPHeaderField: epochHeader) == nil,
+              request.value(forHTTPHeaderField: contractHeader) == nil
+        else { throw DJConnectError.invalidResponse }
+        if request.httpMethod == "GET", route == path, epoch == nil, request.httpBody == nil {
+            request.setValue("2", forHTTPHeaderField: contractHeader)
+            return
+        }
+        guard request.httpMethod == "POST", route == path || route == path + "/status" else {
+            throw DJConnectError.invalidResponse
+        }
+        if let epoch {
+            guard DJConnectClient.isWidgetConsentEpoch(epoch) else { throw DJConnectError.invalidResponse }
+            request.setValue(epoch, forHTTPHeaderField: epochHeader)
+        }
+    }
+
     enum Channel: String, CaseIterable, Sendable {
         case askDJ = "ask_dj"
         case moments = "dj_moments_v1"

@@ -166,6 +166,14 @@ import WidgetKit
     }
     public func observe(_ next: Candidate?) {
         guard next != candidate else { return }
+        // A placed widget can temporarily lack currentPushInfo. Fence reads
+        // but retain the acknowledged coordinate for an exact comparison
+        // when the framework reports a token again. Removal uses withdrawal.
+        if next == nil, role == .widget, scope?.clientType != "watchos",
+           task == nil, onlineExpiryMS != nil, uncertainOperationID == nil {
+            suspendOnlineWidget()
+            return
+        }
         let resumeRead = phase == .withdrawn && pendingOnlineRead != nil && next != nil && next == attemptedCandidate
         if !resumeRead { pendingOnlineRead = nil }
         if role == .widget, scope?.clientType == "watchos", registered != nil {
@@ -241,6 +249,19 @@ import WidgetKit
         suspendOnlineWidget()
     }
 
+    /// The Watch's original passive grant is part of Core's push admission.
+    /// A later grant in the same Session cannot adopt the earlier reader.
+    /// Keep a comparison fence until a different authorized publication and
+    /// preparation have both been acknowledged. Never replay a pending write.
+    public func withdrawWatchWidgetGrant(_ evidence: DJConnectClient.WidgetFirstKeyEvidence?) {
+        guard role == .widget, let scope, scope.clientType == "watchos" else { return }
+        if let publication = evidence?.projectPublicationID, rejectedOnlinePublicationID == nil {
+            pendingPublicationScope = scope
+            rejectedOnlinePublicationID = publication
+        }
+        withdrawLocally()
+    }
+
     /// Called only after new consent readback. Core removes expired rows, so a
     /// fresh preparation must not rotate the old coordinate. Expiry itself is
     /// never admission: leave the owner withdrawn until new inventory arrives.
@@ -261,7 +282,7 @@ import WidgetKit
     // fence further submits, including after another foreground transition.
     private func rejectOnlinePublication(_ evidence: DJConnectClient.WidgetFirstKeyEvidence?,
                                          notify: @MainActor () -> Void) {
-        guard scope?.clientType != "watchos", let id = evidence?.projectPublicationID,
+        guard let id = evidence?.projectPublicationID,
               rejectedOnlinePublicationID == nil else { return }
         pendingPublicationScope = scope
         rejectedOnlinePublicationID = id
@@ -289,13 +310,13 @@ import WidgetKit
                                   coordinate: DJConnectSurfacePushCoordinate, platform: String, expiry: Int64,
                                   current: @escaping @MainActor @Sendable () -> Bool) async -> OnlineStatus {
         do {
-            let receipt = try await client.surfacePushStatus(sessionID: session,
+            let receipt = try await client.onlineWidgetStatus(sessionID: session,
                 registrationID: coordinate.registration_id, isCurrent: current).registration
             guard current(), receipt.coordinate == coordinate, receipt.token_role == "widget",
                   receipt.platform == platform, receipt.expires_at_ms == expiry else { return .unconfirmed }
             switch receipt.state {
             case "registered": return .current
-            case "withdrawn", "expired": return .rejected
+            case "withdrawn", "expired", "revoked": return .rejected
             default: return .unconfirmed
             }
         } catch DJConnectError.profile(_, 403, _) {
@@ -321,6 +342,50 @@ import WidgetKit
               registered == nil, let realm = candidate.environment,
               let environment = DJConnectPushEnvironment(rawValue: realm),
               onlineTarget == nil || onlineTarget == candidate.target else { return }
+        // A terminal rejection can arrive before WidgetCenter rotates its token.
+        // Verify the exact old coordinate before either reuse or rotation. Only
+        // a new authorized publication may replace a revoked generation.
+        if let coordinate, let onlineExpiryMS, evidence?.projectPublicationID != nil {
+            guard Int64(Date().timeIntervalSince1970 * 1000) < onlineExpiryMS else { return }
+            if phase == .registered { phase = .withdrawn }
+            let check = UUID()
+            statusGeneration = check
+            onlineStatusTask = Task { [weak self] in
+                guard let self else { return }
+                defer { if statusGeneration == check { onlineStatusTask = nil } }
+                let current: @MainActor @Sendable () -> Bool = {
+                    !Task.isCancelled && self.epoch == observationGeneration && self.statusGeneration == check &&
+                        self.scope == scope && self.candidate == candidate && self.coordinate == coordinate &&
+                        authorityIsCurrent()
+                }
+                let status = await Self.checkOnlineStatus(client, session: scope.sessionID, coordinate: coordinate,
+                    platform: candidate.platform, expiry: onlineExpiryMS, current: current)
+                guard current() else { return }
+                switch status {
+                case .current:
+                    guard Int64(Date().timeIntervalSince1970 * 1000) < onlineExpiryMS else { return }
+                    submitOnline(client, scope: scope, candidate: candidate, environment: environment,
+                        lockedDisplay: lockedDisplay, evidence: evidence, onRejection: onRejection,
+                        reportPhase: reportPhase, authorityIsCurrent: authorityIsCurrent)
+                case .rejected:
+                    rejectOnlinePublication(evidence, notify: onRejection)
+                    reportPhase(phase)
+                case .unconfirmed: break
+                }
+            }
+            return
+        }
+        submitOnline(client, scope: scope, candidate: candidate, environment: environment,
+            lockedDisplay: lockedDisplay, evidence: evidence, onRejection: onRejection,
+            reportPhase: reportPhase, authorityIsCurrent: authorityIsCurrent)
+    }
+
+    private func submitOnline(_ client: DJConnectClient, scope: Scope, candidate: Candidate,
+                              environment: DJConnectPushEnvironment, lockedDisplay: Bool,
+                              evidence: DJConnectClient.WidgetFirstKeyEvidence?,
+                              onRejection: @escaping @MainActor () -> Void,
+                              reportPhase: @escaping @MainActor (Phase) -> Void,
+                              authorityIsCurrent: @escaping @MainActor @Sendable () -> Bool) {
         let pending = pendingOnlineRead
         let request: DJConnectSurfacePushRequest
         if let pending {
@@ -333,47 +398,19 @@ import WidgetKit
                       DJConnectWidgetOnlineRead.hasRetainedRead(origin: scope.origin, sessionID: scope.sessionID,
                           environment: environment, platform: candidate.platform, coordinate: coordinate,
                           expiry: onlineExpiryMS), authorityIsCurrent() else { return }
-                // A stored reader may still be within its deadline after Core
-                // has withdrawn the purpose. Check once per suspension.
-                guard scope.clientType != "watchos", evidence?.projectPublicationID != nil else {
-                    phase = .registered
-                    reportPhase(phase)
-                    return
-                }
-                let check = UUID()
-                statusGeneration = check
-                onlineStatusTask = Task { [weak self] in
-                    guard let self else { return }
-                    defer { if statusGeneration == check { onlineStatusTask = nil } }
-                    let current: @MainActor @Sendable () -> Bool = {
-                        !Task.isCancelled && self.epoch == observationGeneration && self.statusGeneration == check &&
-                            self.scope == scope && self.candidate == candidate && authorityIsCurrent()
-                    }
-                    let status = await Self.checkOnlineStatus(client, session: scope.sessionID, coordinate: coordinate,
-                        platform: candidate.platform, expiry: onlineExpiryMS, current: current)
-                    guard current() else { return }
-                    switch status {
-                    case .current:
-                        guard DJConnectWidgetOnlineRead.hasRetainedRead(origin: scope.origin, sessionID: scope.sessionID,
-                            environment: environment, platform: candidate.platform, coordinate: coordinate,
-                            expiry: onlineExpiryMS) else { return }
-                        phase = .registered
-                    case .rejected: rejectOnlinePublication(evidence, notify: onRejection)
-                    case .unconfirmed: return
-                    }
-                    reportPhase(phase)
-                }
+                phase = .registered
+                reportPhase(phase)
                 return
             }
             let operation = DJConnectOperationIdentity.uuidV7(milliseconds: Int(Date().timeIntervalSince1970 * 1000))
             guard let registration = DJConnectSurfacePushRequest(identity: client.identity, sessionID: scope.sessionID,
                 operationID: operation, platform: candidate.platform, osVersion: candidate.osVersion,
-                target: candidate.target, token: candidate.token, environment: realm,
+                target: candidate.target, token: candidate.token, environment: environment.rawValue,
                 consent: ["background_read": true, "os_snapshot_cache": true, "locked_display": lockedDisplay,
                           "external_push_content": false, "allow_remote_start": false], expected: coordinate) else { return }
             request = registration
             attemptedCandidate = candidate; phase = .registering
-            if scope.clientType != "watchos", evidence?.projectPublicationID != nil { pendingPublicationScope = scope }
+            if evidence?.projectPublicationID != nil { pendingPublicationScope = scope }
             uncertainOperationID = operation
         }
         let captured = epoch
