@@ -9,6 +9,238 @@ import Testing
     private let operation = "fixture-operation"
     private let environment = "sandbox"
 
+    @Test func alertDiscoveryAcceptsOnlyTheExactOrdinaryOrRecoveredReply() throws {
+        let epoch = String(repeating: "a", count: 64)
+        func read(_ version: Int, extra: String = "") throws -> String? {
+            try OrdinaryAlertConsent.discovery(Data(
+                "{\"version\":\(version),\"not_dispatched_readback\":true\(extra)}".utf8))
+        }
+        let transport = ",\"alert_transport_epoch\":\"\(epoch)\""
+        #expect(try read(1) == nil)
+        #expect(try read(2) == nil)
+        #expect(try read(2, extra: transport) == epoch)
+        #expect(throws: DJConnectError.self) { _ = try read(1, extra: transport) }
+        #expect(throws: DJConnectError.self) { _ = try read(3) }
+        for extra in [",\"alert_transport_epoch\":null", ",\"enabled\":true",
+                      ",\"alert_transport_epoch\":\"\(epoch.uppercased())\"",
+                      ",\"activity_transport_epoch\":\"\(epoch)\"",
+                      ",\"alert_transport_epoch\":\"\(epoch.dropLast())\""] {
+            #expect(throws: DJConnectError.self) { _ = try read(2, extra: extra) }
+        }
+    }
+
+    @Test func alertConsentScopeNeverSelectsActivityOrAnotherRoute() throws {
+        typealias Alerts = OrdinaryAlertConsent
+        let host = try #require(URL(string: "https://paired.invalid"))
+        let epoch = String(repeating: "d", count: 64)
+        let path = host.appendingPathComponent(Alerts.path)
+        var discovery = URLRequest(url: path)
+        discovery.httpMethod = "GET"
+        try Alerts.bind(&discovery, epoch: nil)
+        #expect(discovery.value(forHTTPHeaderField: Alerts.contractHeader) == "2")
+        #expect(discovery.value(forHTTPHeaderField: Alerts.epochHeader) == nil)
+        #expect(throws: DJConnectError.self) { try Alerts.bind(&discovery, epoch: epoch) }
+        for url in [path, path.appendingPathComponent("status")] {
+            var post = URLRequest(url: url)
+            post.httpMethod = "POST"
+            try Alerts.bind(&post, epoch: nil)
+            #expect(post.value(forHTTPHeaderField: Alerts.epochHeader) == nil)
+            try Alerts.bind(&post, epoch: epoch)
+            #expect(post.value(forHTTPHeaderField: Alerts.epochHeader) == epoch)
+            #expect(post.value(forHTTPHeaderField: Alerts.contractHeader) == nil)
+            #expect(throws: DJConnectError.self) { try Alerts.bind(&post, epoch: epoch) }
+        }
+        var wrong = URLRequest(url: host.appendingPathComponent("status"))
+        wrong.httpMethod = "POST"
+        #expect(throws: DJConnectError.self) { try Alerts.bind(&wrong, epoch: epoch) }
+        wrong.url = path
+        wrong.setValue(epoch, forHTTPHeaderField: "X-DJConnect-Activity-Transport-Epoch")
+        #expect(throws: DJConnectError.self) { try Alerts.bind(&wrong, epoch: epoch) }
+    }
+
+    @Test func alertAndActivityShareOnlyTheNeutralJournalWithinOneGeneration() throws {
+        let host = try #require(URL(string: "https://paired.invalid"))
+        let epoch = String(repeating: "c", count: 64)
+        func client(_ kind: DJConnectClientType, activity: String? = nil) -> DJConnectClient {
+            DJConnectClient(baseURL: host,
+                identity: .init(deviceID: "device", deviceName: "Fixture", clientType: kind, firmware: "4.1.0",
+                                platform: kind == .macos ? .macos : .ios),
+                tokenStore: DJConnectInMemoryTokenStore(token: "synthetic"), activityTransportEpoch: activity)
+        }
+        func scope(_ client: DJConnectClient, _ value: String?, mac: Bool = false) throws -> String {
+            try client.neutralPairedKeyScope(installation: expectedInstallation, environment: environment,
+                token: "synthetic", profile: mac ? .macProjectRelease : nil, alertTransportEpoch: value)
+        }
+        let ordinary = client(.ios), activity = client(.ios, activity: epoch)
+        let recovered = try scope(ordinary, epoch)
+        #expect(try scope(activity, nil) == recovered)
+        #expect(try scope(ordinary, nil) != recovered)
+        #expect(try scope(ordinary, String(repeating: "b", count: 64)) != recovered)
+        #expect(throws: DJConnectError.self) { _ = try scope(activity, epoch) }
+        #expect(throws: DJConnectError.self) { _ = try scope(client(.watchos), epoch) }
+        #expect(throws: DJConnectError.self) { _ = try scope(client(.macos), epoch) }
+        let mac = client(.macos)
+        #expect(try scope(mac, epoch, mac: true) != scope(mac, nil, mac: true))
+        for action in ["bootstrap", "challenge", "status", "register", "retire", "restore-evidence", "renew"] {
+            var request = URLRequest(url: host.appendingPathComponent(NeutralPairedTransportChallenge.path + action))
+            try ordinary.bindActivityTransportEpoch(to: &request, action: action, alertTransportEpoch: epoch)
+            #expect(request.value(forHTTPHeaderField: OrdinaryAlertConsent.epochHeader) == epoch)
+            #expect(request.value(forHTTPHeaderField: "X-DJConnect-Activity-Transport-Epoch") == nil)
+            #expect(throws: DJConnectError.self) { try activity.bindActivityTransportEpoch(to: &request, action: action) }
+        }
+    }
+
+    @Test func alertRenewalDoesNotRequireActivityAndKeepsActivityOnlySelection() {
+        for epoch in [nil, "active-generation"] {
+            #expect(DJConnectAppModel.usesAlertDiscovery(activityEpoch: epoch, askDJ: true, moments: false))
+            #expect(DJConnectAppModel.usesAlertDiscovery(activityEpoch: epoch, askDJ: false, moments: true))
+            #expect(DJConnectAppModel.usesAlertDiscovery(activityEpoch: epoch, askDJ: true, moments: true))
+        }
+        #expect(DJConnectAppModel.usesAlertDiscovery(activityEpoch: nil, askDJ: false, moments: false))
+        #expect(!DJConnectAppModel.usesAlertDiscovery(activityEpoch: "active", askDJ: false, moments: false))
+    }
+
+    @Test func recoveredAlertChoiceCannotBindASecondPairProfileOrGeneration() throws {
+        typealias Choice = DJConnectAppModel.RecoveredAlertChoice
+        let fresh = Choice(pairing: "pair", owner: "owner", generation: nil)
+        #expect(fresh.permits(pairing: "pair", owner: "owner", generation: "one", fresh: true))
+        #expect(!fresh.permits(pairing: "pair", owner: "owner", generation: "one", fresh: false))
+        let bound = Choice(pairing: "pair", owner: "owner", generation: "one")
+        let restored = try JSONDecoder().decode(Choice.self, from: JSONEncoder().encode(bound))
+        #expect(restored.permits(pairing: "pair", owner: "owner", generation: "one", fresh: false))
+        #expect(!restored.permits(pairing: "pair", owner: "new", generation: "one", fresh: false))
+        #expect(!restored.permits(pairing: "other", owner: "owner", generation: "one", fresh: false))
+        #expect(!restored.permits(pairing: "pair", owner: "owner", generation: "two", fresh: true))
+    }
+
+    @Test(.isolatedClientResources, arguments: [DJConnectPushChannel.askDJ, .moments])
+    func alertWithdrawalClearsOnlyItsOwnChoiceBeforeAnyRegistration(_ off: DJConnectPushChannel) throws {
+        typealias Choice = DJConnectAppModel.RecoveredAlertChoice
+        let name = "alert-switch-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let storageKey = "DJConnectRecoveredAlertChoices.v1"
+        let choice = Choice(pairing: "pair", owner: "owner", generation: "one")
+        defaults.set(try JSONEncoder().encode(["ask_dj": choice, "moments": choice]), forKey: storageKey)
+        defaults.set("synthetic-install", forKey: "DJConnectHAInstallID")
+        defaults.set(true, forKey: "DJConnectFirstSessionPushSetupCompleted")
+        defaults.set(true, forKey: "DJConnectAskDJNotificationsEnabled")
+        defaults.set(true, forKey: "DJConnectMomentNotificationsEnabled")
+        func makeModel() -> DJConnectAppModel {
+            let model = DJConnectAppModel(defaults: defaults,
+                tokenStore: DJConnectInMemoryTokenStore(token: "synthetic"), startBackgroundTasks: false)
+            model.pairingStatus = .paired
+            return model
+        }
+        let model = makeModel()
+        defer { model.pairingStatus = .unpaired }
+        let remaining: DJConnectPushChannel = off == .askDJ ? .moments : .askDJ
+        #expect(model.askDJNotificationsEnabled && model.momentNotificationsEnabled)
+        #expect(model.pushChannelReadiness(off).state != .readyToVerify)
+        if off == .askDJ { model.setAskDJNotificationsEnabled(false) }
+        else { model.setMomentNotificationsEnabled(false) }
+        let data = try #require(defaults.data(forKey: storageKey))
+        #expect(try JSONDecoder().decode([String: Choice].self, from: data) == [remaining.rawValue: choice])
+        for app in [model, makeModel()] {
+            #expect(app.askDJNotificationsEnabled == (off != .askDJ))
+            #expect(app.momentNotificationsEnabled == (off != .moments))
+            #expect(app.pushChannelReadiness(off).state == .consentOff)
+            #expect(app.pushChannelReadiness(remaining).state != .consentOff)
+            #expect(app.pushChannelReadiness(remaining).state != .readyToVerify)
+        }
+    }
+
+    @Test(.isolatedClientResources)
+    func recoveredDiscoveryRejectsBareSwitchesAndForeignOwnersBeforeAKeyExists() throws {
+        let name = "alert-discovery-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let storageKey = "DJConnectRecoveredAlertChoices.v1"
+        let choice = DJConnectAppModel.RecoveredAlertChoice(pairing: "pair", owner: "owner", generation: "one")
+        defaults.set(try JSONEncoder().encode(["moments": choice]), forKey: storageKey)
+        defaults.set("synthetic-install", forKey: "DJConnectHAInstallID")
+        defaults.set(true, forKey: "DJConnectFirstSessionPushSetupCompleted")
+        defaults.set(true, forKey: "DJConnectAskDJNotificationsEnabled")
+        defaults.set(true, forKey: "DJConnectMomentNotificationsEnabled")
+        let model = DJConnectAppModel(defaults: defaults,
+            tokenStore: DJConnectInMemoryTokenStore(token: "synthetic"), startBackgroundTasks: false)
+        model.pairingStatus = .paired
+        defer { model.pairingStatus = .unpaired }
+        func resolve(_ owner: String?, _ requested: Set<DJConnectPushChannel>) throws -> Set<DJConnectPushChannel> {
+            try model.recoveredAlertChoices(epoch: "one", pairing: "pair", owner: owner, requested: requested)
+        }
+        #expect(throws: CancellationError.self) { _ = try resolve(nil, [.askDJ, .moments]) }
+        #expect(model.askDJNotificationsEnabled && model.momentNotificationsEnabled)
+        #expect(throws: CancellationError.self) { _ = try resolve("owner", [.askDJ, .moments]) }
+        #expect(!model.askDJNotificationsEnabled && model.momentNotificationsEnabled)
+        #expect(try resolve("owner", [.moments]) == [.moments])
+        #expect(throws: CancellationError.self) { _ = try resolve("other", [.moments]) }
+        #expect(!model.askDJNotificationsEnabled && !model.momentNotificationsEnabled)
+        #expect(defaults.data(forKey: storageKey) == nil)
+    }
+
+    @Test(.isolatedClientResources, arguments: [DJConnectPushChannel.askDJ, .moments])
+    func pendingAlertPermissionCannotFollowAnOwnerChange(_ channel: DJConnectPushChannel) throws {
+        let name = "alert-permission-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: "DJConnectFirstSessionPushSetupCompleted")
+        let model = DJConnectAppModel(defaults: defaults,
+            tokenStore: DJConnectInMemoryTokenStore(token: "synthetic"), startBackgroundTasks: false)
+        model.pairingStatus = .paired
+        model.setVisiblePushChoices(askDJ: channel == .askDJ, moments: channel == .moments)
+        try #require(model.isShowingPermissionExplanation)
+        model.activeVoiceOwnerDidChange()
+        #expect(!model.isShowingPermissionExplanation)
+        model.continueAfterPermissionExplanation()
+        #expect(!model.isRequestingPermissions)
+        #expect(!model.askDJNotificationsEnabled && !model.momentNotificationsEnabled)
+    }
+
+    @Test func activityTransportSeparatesRecoveredMobileKeyAndLeavesOrdinaryCustodyUnchanged() async throws {
+        let host = try #require(URL(string: "https://paired.invalid"))
+        let device = "djconnect-ios-ABCDEF123456"
+        let epoch = String(repeating: "a", count: 64)
+        func client(_ value: String?, type: DJConnectClientType = .ios) -> DJConnectClient {
+            DJConnectClient(baseURL: host,
+                identity: .init(deviceID: device, deviceName: "Fixture", clientType: type, firmware: "4.1.0",
+                                platform: type == .macos ? .macos : .ios),
+                tokenStore: DJConnectInMemoryTokenStore(token: "synthetic"), activityTransportEpoch: value)
+        }
+        func scope(_ client: DJConnectClient) throws -> String {
+            try client.neutralPairedKeyScope(installation: expectedInstallation, environment: environment, token: "synthetic")
+        }
+        let ordinary = client(nil), activity = client(epoch)
+        let previous = [expectedInstallation, device, "ios", environment, "synthetic"]
+            .map { "\($0.utf8.count):\($0)" }.joined()
+        let oldScope = SHA256.hash(data: Data(previous.utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(try scope(ordinary) == oldScope)
+        let dedicated = try scope(activity)
+        #expect(dedicated != oldScope)
+        #expect(try scope(client(epoch)) == dedicated)
+        #expect(try scope(client(String(repeating: "b", count: 64))) != dedicated)
+        let header = "X-DJConnect-Activity-Transport-Epoch"
+        for action in ["bootstrap", "challenge", "status", "register", "retire", "restore-evidence", "renew"] {
+            var request = URLRequest(url: host.appendingPathComponent(NeutralPairedTransportChallenge.path + action))
+            try ordinary.bindActivityTransportEpoch(to: &request, action: action)
+            #expect(request.value(forHTTPHeaderField: header) == nil)
+            try activity.bindActivityTransportEpoch(to: &request, action: action)
+            #expect(request.value(forHTTPHeaderField: header) == epoch)
+        }
+        for rejected in [client(""), client(epoch.uppercased()), client(String(epoch.dropLast())),
+                         client(epoch + "0"), client(epoch, type: .macos), client(epoch, type: .watchos)] {
+            #expect(throws: DJConnectError.self) { _ = try scope(rejected) }
+        }
+        #expect(throws: DJConnectError.self) {
+            var request = URLRequest(url: host.appendingPathComponent("alerts/status"))
+            try activity.bindActivityTransportEpoch(to: &request, action: "status")
+        }
+        await #expect(throws: DJConnectError.self) {
+            _ = try await activity.reconcileOrdinaryAlertConsent(askDJ: true, moments: false, nativeToken: nil,
+                registrationID: nil, installation: self.expectedInstallation, isCurrent: { true })
+        }
+    }
+
     @Test func activityReadinessRecoversAfterTwoUnavailableReads() async throws {
         var attempts = 0
         var delays: [Duration] = []
@@ -92,7 +324,30 @@ import Testing
                          environment: environment, started: .now, now: now, metadataOnly: metadataOnly)
     }
 
-    @Test func exactNeutralTranscriptAndReceiptCannotBindAnotherInstallationOrRole() throws {
+    private func checkAlertRenewal(_ challenge: NeutralPairedTransportChallenge, saved: Data,
+                                   renewed: Data, now: Int64) async throws {
+        typealias Alerts = OrdinaryAlertConsent
+        #expect(throws: DJConnectError.self) { _ = try challenge.hostWakePairing(from: saved, now: now) }
+        let current = try challenge.hostWakePairing(from: renewed, now: now)
+        #expect(current.operation == operation && current.expiresAt > now)
+        var state = Alerts.State()
+        let id = "alert-recipient"
+        state.recipient = .init(registrationID: id, generation: nil)
+        for channel in Alerts.Channel.allCases {
+            state.choices[channel.rawValue] = .init(enabled: true, registrationID: id,
+                consentGeneration: String(repeating: channel == .askDJ ? "a" : "b", count: 32))
+        }
+        let storage = Alerts.Storage(load: { state }, save: { _ in Issue.record("Unexpected choice change") })
+        let channels = try await Alerts.reconcile(wanted: [.askDJ, .moments], nativeToken: Data(repeating: 3, count: 32),
+            registrationID: id, scope: "renewal", transport: current.operation, pairingGeneration: current.generation,
+            environment: environment, storage: storage, isCurrent: { current.expiresAt > now }) { _, _ in
+                Issue.record("Renewing transport must not issue a duplicate consent operation")
+                throw DJConnectError.invalidResponse
+            }
+        #expect(channels == [.askDJ, .moments])
+    }
+
+    @Test func exactNeutralTranscriptAndReceiptCannotBindAnotherInstallationOrRole() async throws {
         let now: Int64 = 1_798_000_000_000
         let (challenge, original) = fields(now: now)
         let received = try parse(challenge: challenge, original: original, now: now)
@@ -114,7 +369,9 @@ import Testing
         try received.validateReceipt(DirectRichWireJSON.object(receipt).canonicalData(), now: now)
         let expiry = now + 420_000
         let refreshed = try received.refreshedReceipt(DirectRichWireJSON.object(receipt).canonicalData(),
-                                                       expiresAt: expiry, now: now)
+                                                       expiresAt: expiry, now: now + 380_000)
+        try await checkAlertRenewal(received, saved: DirectRichWireJSON.object(receipt).canonicalData(),
+                                   renewed: refreshed, now: now + 380_000)
         #expect(try DirectRichWireJSON.parse(refreshed, maximumBytes: 4_096).object ==
             receipt.merging(["evidence_expires_at_ms": .integer(expiry)], uniquingKeysWith: { _, latest in latest }))
         #expect(throws: DJConnectError.self) {
@@ -193,7 +450,7 @@ import Testing
         }
     }
 
-    @Test func nativeMacProfileIsBoundInBothSignedObjectsAndBothResponses() throws {
+    @Test func nativeMacProfileIsBoundInBothSignedObjectsAndBothResponses() async throws {
         typealias Profile = NeutralPairedTransportAttestationProfile
         let now: Int64 = 1_798_000_000_000
         let (mobileChallenge, mobileOriginal) = fields(now: now)
@@ -240,7 +497,8 @@ import Testing
             return try .init(body: body, profile: profile)
         }
         let current = try macStatus("registered", expires: now + 420_000)
-        let renewed = try current.refreshedMacProjectReceipt(saved, original: bound, now: now)
+        let renewed = try current.refreshedMacProjectReceipt(saved, original: bound, now: now + 380_000)
+        try await checkAlertRenewal(bound, saved: saved, renewed: renewed, now: now + 380_000)
         try bound.validateReceipt(renewed, now: now + 380_000)
         let earlier = try macStatus("registered", expires: now + 20)
         let shortened = try earlier.refreshedMacProjectReceipt(saved, original: bound, now: now)

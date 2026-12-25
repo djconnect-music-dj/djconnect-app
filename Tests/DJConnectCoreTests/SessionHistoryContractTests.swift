@@ -1079,8 +1079,8 @@ private final class HistoryReplySequence: @unchecked Sendable {
     #expect(reader.requests.allSatisfy { $0.httpMethod == "GET" })
 }
 
-@Test(.isolatedClientResources, arguments: [false, true], ["fresh", "late", "lateStartup"])
-@MainActor func momentNotificationTapOpensExactSessionEntryOnlyOnOptedInDevice(_ revokeDuringRead: Bool, _ delivery: String) async throws {
+@Test(.isolatedClientResources, arguments: ["open", "revoke", "navigate", "retap"], ["fresh", "late", "lateStartup"])
+@MainActor func momentNotificationTapOpensExactSessionEntryOnlyOnOptedInDevice(_ action: String, _ delivery: String) async throws {
     let receipt = try historyObject()
     let profile = try historyData(try #require(receipt["later_historical_answer"]))
     var opened = try #require(receipt["validated_open_target"] as? [String: Any])
@@ -1097,7 +1097,7 @@ private final class HistoryReplySequence: @unchecked Sendable {
     let fixture = HistoryWireFixture { request in
         if request.url!.path.hasSuffix("/capabilities") { return (200, caps, 0) }
         if request.url!.path.hasSuffix("/history/open") {
-            if revokeDuringRead { throw HistoryWireHeldResponse(data: body, gate: openReply) }
+            if action != "open" { throw HistoryWireHeldResponse(data: body, gate: openReply) }
             return (200, body, 0)
         }
         return (200, profile, 0)
@@ -1141,20 +1141,29 @@ private final class HistoryReplySequence: @unchecked Sendable {
         #expect(await model.handleRemoteNotificationPayload(tapped, openedFromTap: true))
     }
     let intent = try #require(model.pendingMomentOpen)
-    if revokeDuringRead {
+    if action != "open" {
         let opening = Task { await model.openPendingMoment(intent) }
         let deadline = ContinuousClock.now + .seconds(5)
         while !openReply.hasHeldResponse && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(openReply.hasHeldResponse)
-        model.setMomentNotificationsEnabled(false)
+        if action == "revoke" {
+            model.setMomentNotificationsEnabled(false)
+        } else {
+            model.performHomeScreenAction(.playlists)
+            #expect(model.pendingMomentOpen == nil)
+            if action == "retap" { model.queueMomentOpen(intent) }
+        }
         openReply.release()
         await opening.value
-        #expect(model.pendingMomentOpen == nil)
         #expect(model.sessionHistory.openTarget == nil)
         #expect(model.sessionHistory.timelines[target.session.id] == nil)
-        return
+        if action != "retap" {
+            #expect(model.pendingMomentOpen == nil)
+            return
+        }
+        #expect(model.pendingMomentOpen == intent)
     }
     await model.openPendingMoment(intent)
     #expect(model.sessionHistory.openTarget == target.entry.reference)
@@ -1162,6 +1171,12 @@ private final class HistoryReplySequence: @unchecked Sendable {
     #expect(model.pendingMomentOpen == nil)
     #expect(await model.handleRemoteNotificationPayload(tapped, openedFromTap: true))
     #expect(model.pendingMomentOpen == nil)
+    model.sessionHistory.openTarget = nil
+    #expect(await model.handleRemoteNotificationPayload(tapped, openedFromTap: true))
+    #expect(model.pendingMomentOpen == intent)
+    await model.openPendingMoment(intent)
+    #expect(model.sessionHistory.notificationMomentTarget == target.entry.reference)
+    #expect(model.sessionHistory.openTarget == target.entry.reference)
     model.setMomentNotificationsEnabled(false)
     #expect(!defaults.bool(forKey: "DJConnectMomentNotificationsEnabled"))
     var nextPayload = payload

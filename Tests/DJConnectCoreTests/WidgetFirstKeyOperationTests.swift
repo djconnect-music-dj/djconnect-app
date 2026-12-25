@@ -426,11 +426,27 @@ func widgetFirstKeyResumesPreparedProofAndReadsOnlyStatusAfterLostResponse() asy
             receipt: fixture.receipt, nowMS: fixture.expiry - 1_000, requestedUptime: 100, uptime: 100,
             projectRelease: release)
     }
-    #expect(try parse(release).operationID == fixture.operation)
+    let submitted = try parse(release)
+    #expect(submitted.operationID == fixture.operation)
     #expect(throws: DJConnectError.self) { try parse(nil) }
     let wrong = try #require(DJConnectWidgetProjectReleaseLocator(
         build: "40626", client: .ios, mobilePlatform: "ipados", environment: .sandbox, negotiated: true))
     #expect(throws: DJConnectError.self) { try parse(wrong) }
+    let policy = try #require(delegation["policy"] as? [String: Any])
+    let end = try #require(policy["original_grant_expires_at_ms"] as? Int64)
+    func comparable(_ current: DJConnectWidgetProjectReleaseLocator?, _ wall: Int64 = fixture.expiry + 1,
+                    _ uptime: TimeInterval = 102, _ bytes: Data = fixture.receipt) -> Bool {
+        submitted.permitsStatusComparison(receipt: bytes, projectRelease: current, nowMS: wall, uptime: uptime)
+    }
+    #expect(!submitted.isCurrent(nowMS: fixture.expiry + 1, uptime: 102))
+    #expect(comparable(release))
+    #expect(!comparable(nil))
+    #expect(!comparable(wrong))
+    #expect(!comparable(release, fixture.expiry - 1))
+    #expect(!comparable(release, fixture.expiry, 0))
+    #expect(!comparable(release, end))
+    #expect(!comparable(release, fixture.expiry, 101 + Double(end - fixture.expiry) / 1000))
+    #expect(!comparable(release, fixture.expiry, 102, Data("wrong receipt".utf8)))
 }
 
 @Test(.isolatedClientResources, arguments:["producer","fraction","bool-version","hash","receipt","nonce","duplicate","unsafe","late","policy","extra"])
@@ -527,6 +543,44 @@ func widgetFirstKeyResumesPreparedProofAndReadsOnlyStatusAfterLostResponse() asy
     #expect(restarted.calls.isEmpty)
     #expect(try restarted.record()?.phase == .registrationStarted)
     #expect(try restarted.record()?.operationID == original.producer.operation)
+}
+
+@Test(.isolatedClientResources, arguments: ["ready", "writeInterrupted", "statusLost", "ownerLost", "otherPublication", "expired"])
+@MainActor func widgetReauthorizationAfterNonceExpiryComparesOnlyThePreviouslySubmittedOriginal(_ mode: String) async throws {
+    let initial = try WidgetReauthorizationFixture()
+    initial.fail = .register
+    do {
+        try await WidgetReauthorizationOperation.run(key: initial.key, receipt: initial.producer.receipt,
+            priorProjectPublication: "predecessor", ports: initial.ports())
+        Issue.record("Expected an uncertain submission")
+    } catch {}
+    let resumed = try WidgetReauthorizationFixture()
+    resumed.bytes = initial.bytes
+    resumed.expired = true
+    if mode == "statusLost" { resumed.fail = .status }
+    if mode == "ownerLost" { resumed.hold = .status }
+    var ports = resumed.ports()
+    ports.canCompareSubmittedStatus = { $0.operationID == initial.producer.operation && mode != "expired" }
+    let publication = mode == "writeInterrupted" ? initial.producer.operation :
+        (mode == "otherPublication" ? "unrelated" : "predecessor")
+    let task = Task {
+        try await WidgetReauthorizationOperation.run(key: resumed.key, receipt: resumed.producer.receipt,
+            priorProjectPublication: publication, ports: ports)
+    }
+    if mode == "ownerLost" {
+        await resumed.latch.awaitEntry()
+        resumed.owner = false
+        resumed.latch.release()
+    }
+    let success = mode == "ready" || mode == "writeInterrupted"
+    do { try await task.value; #expect(success) } catch { #expect(!success) }
+    if mode == "expired" || mode == "otherPublication" { #expect(resumed.calls.isEmpty) }
+    else { #expect(resumed.calls == [.status: 1]) }
+    let result = try #require(try resumed.record())
+    #expect(result.operationID == initial.producer.operation)
+    #expect(result.phase == (success ? .ready : .registrationStarted))
+    #expect((result.proof == nil) == success)
+    if !success { #expect(initial.bytes == resumed.bytes) }
 }
 @Test(.isolatedClientResources) @MainActor func widgetReauthorizationOwnsEachPhaseWithoutGeneratingAnotherKey() async throws {
     let f = try WidgetReauthorizationFixture();try await f.run()

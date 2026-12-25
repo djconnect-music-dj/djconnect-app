@@ -20,6 +20,30 @@ import CryptoKit
         static func parse(_ data: Data, operationID: String, receipt: Data, nowMS: Int64,
                           requestedUptime: TimeInterval, uptime: TimeInterval,
                           projectRelease: DJConnectWidgetProjectReleaseLocator? = nil) throws -> Self {
+            try validated(data, operationID: operationID, receipt: receipt, nowMS: nowMS,
+                          requestedUptime: requestedUptime, uptime: uptime, projectRelease: projectRelease).challenge
+        }
+
+        // The assertion nonce is never reusable. Core can still compare an
+        // already submitted operation to its original, independently live owner.
+        // Revalidate the exact release transcript without resetting either clock.
+        func permitsStatusComparison(receipt: Data, projectRelease: DJConnectWidgetProjectReleaseLocator?,
+                                     nowMS: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+                                     uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+            guard let projectRelease, nowMS >= expiresAtMS, uptime >= deadline,
+                  deadline > requestedUptime, deadline <= requestedUptime + 120,
+                  let original = try? Self.validated(originalResponse, operationID: operationID,
+                      receipt: receipt, nowMS: admittedAtMS, requestedUptime: requestedUptime,
+                      uptime: requestedUptime, projectRelease: projectRelease),
+                  original.challenge.hash == hash, original.challenge.expiresAtMS == expiresAtMS,
+                  nowMS < original.statusEnd else { return false }
+            return uptime < requestedUptime + Double(original.statusEnd - admittedAtMS) / 1000
+        }
+
+        private static func validated(_ data: Data, operationID: String, receipt: Data, nowMS: Int64,
+                                      requestedUptime: TimeInterval, uptime: TimeInterval,
+                                      projectRelease: DJConnectWidgetProjectReleaseLocator?) throws
+            -> (challenge: Self, statusEnd: Int64) {
             try DJConnectSurfacePushJSON.validate(data)
             guard let object = try JSONSerialization.jsonObject(with:data) as? [String:Any],
                   Set(object.keys) == ["contract_version","api_audience","operation_id","challenge","first_key_receipt","delegation","client_data_hash_b64"],
@@ -57,8 +81,9 @@ import CryptoKit
             guard Data(SHA256.hash(data:try canonical(transcript))) == hash else { throw DJConnectError.invalidResponse }
             let deadline = min(requestedUptime+120,uptime+Double(expiry-nowMS)/1000)
             guard uptime < deadline else { throw DJConnectError.invalidResponse }
-            return .init(operationID:operationID,hash:hash,expiresAtMS:expiry,admittedAtMS:nowMS,
-                         requestedUptime:requestedUptime,deadline:deadline,originalResponse:data)
+            return (.init(operationID:operationID,hash:hash,expiresAtMS:expiry,admittedAtMS:nowMS,
+                          requestedUptime:requestedUptime,deadline:deadline,originalResponse:data),
+                    min(evidence, status, policyEnd))
         }
     }
     enum Phase: String, Codable, Sendable { case challengeStarted, challengeReceived, assertionStarted, assertionReady, registrationStarted, ready }
@@ -81,6 +106,7 @@ import CryptoKit
         let assertion: (String, Data) async throws -> Data
         let register: (Challenge, String, Data) async throws -> Void
         let status: (Challenge) async throws -> Void
+        var canCompareSubmittedStatus: ((Challenge) -> Bool)? = nil
     }
     enum Failure: Error { case closed, unknown, invalidRecord }
     // A pre-upgrade journal may still own an uncertain submission. Keep it
@@ -141,9 +167,18 @@ import CryptoKit
             case .registrationStarted, .ready:
                 guard let challenge = old.challenge, challenge.operationID == old.operationID else { throw Failure.unknown }
                 if old.phase == .registrationStarted || ports.current(challenge) {
-                    try check(ports, challenge)
+                    let exactSubmission = old.phase == .registrationStarted &&
+                        (1...16384).contains(old.proof?.count ?? 0) && old.priorProjectPublication != nil &&
+                        (old.priorProjectPublication == priorProjectPublication || old.operationID == priorProjectPublication)
+                    func checkStatus() throws {
+                        try check(ports)
+                        guard ports.current(challenge) ||
+                              (exactSubmission && ports.canCompareSubmittedStatus?(challenge) == true)
+                        else { throw Failure.closed }
+                    }
+                    try checkStatus()
                     try await ports.status(challenge)
-                    try check(ports, challenge)
+                    try checkStatus()
                     old.phase = .ready; old.proof = nil; try ports.save(old)
                     return
                 }
