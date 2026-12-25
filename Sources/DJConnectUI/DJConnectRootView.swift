@@ -1600,30 +1600,34 @@ public struct DJConnectRootView: View {
         let refreshDates = [now] + [expiry].compactMap { $0 }.filter { $0 > now }
         let cardInset: CGFloat = 4
         return NavigationStack {
-            ZStack {
-                DJConnectCanvasBackground()
-                ScrollView {
-                    VStack(spacing: djConnectCardSpacing) {
-                        TimelineView(.explicit(refreshDates)) { context in
-                            if let entry, entry.isRetained(at: context.date) {
-                                let theme = DJConnectSessionMoodTheme(sessionMood: entry.mood)
-                                VStack(spacing: djConnectCardSpacing) {
-                                    notificationMomentDJCard(entry, theme: theme)
-                                        .padding(.horizontal, cardInset)
-                                    SessionEntryView(entry: entry, language: model.language, artworkModel: model,
-                                                     momentTheme: theme, horizontalInset: cardInset)
-                                        .accessibilityIdentifier("notification-moment-card")
-                                }
+            TimelineView(.explicit(refreshDates)) { context in
+                let retainedEntry = entry.flatMap { $0.isRetained(at: context.date) ? $0 : nil }
+                let theme = DJConnectSessionMoodTheme(sessionMood: retainedEntry?.mood)
+                ZStack {
+                    if theme == .brand {
+                        DJConnectCanvasBackground()
+                    } else {
+                        DJSessionPinnedMoodBackground(mood: theme.rawValue)
+                            .ignoresSafeArea(.container)
+                    }
+                    ScrollView {
+                        VStack(spacing: djConnectCardSpacing) {
+                            if let retainedEntry {
+                                notificationMomentDJCard(retainedEntry, theme: theme)
+                                    .padding(.horizontal, cardInset)
+                                SessionEntryView(entry: retainedEntry, language: model.language, artworkModel: model,
+                                                 momentTheme: theme, horizontalInset: cardInset)
+                                    .accessibilityIdentifier("notification-moment-card")
                             } else {
                                 Text(localizedKey(model.language, "ui.session.history.contribution_unavailable"))
                             }
+                            Button(localizedKey(model.language, "ui.close")) { closeSessionHistory() }
+                                .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
+                                .accessibilityIdentifier("notification-moment-close")
+                                .padding(.horizontal, cardInset)
                         }
-                        Button(localizedKey(model.language, "ui.close")) { closeSessionHistory() }
-                            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
-                            .accessibilityIdentifier("notification-moment-close")
-                            .padding(.horizontal, cardInset)
+                        .padding(djConnectScreenHorizontalPadding)
                     }
-                    .padding(djConnectScreenHorizontalPadding)
                 }
             }
         }
