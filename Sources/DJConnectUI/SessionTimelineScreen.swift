@@ -1996,7 +1996,7 @@ struct SessionEntryView: View, Equatable {
                     }
                     .djSessionFrostedSurface(cornerRadius: DJConnectCardAppearance.conversationCornerRadius,
                                             currentMomentBorder: momentTheme != nil, mood: momentTheme?.rawValue,
-                                            surfaceTint: momentTheme?.swiftUIColors.first)
+                                            surfaceTint: momentTheme?.swiftUIColors.last)
                     .accessibilityAddTraits(isSelectedMatch ? [.isSelected] : [])
                 }
             }

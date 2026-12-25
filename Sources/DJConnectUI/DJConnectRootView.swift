@@ -1639,20 +1639,20 @@ public struct DJConnectRootView: View {
         let persona = entry.persona.flatMap(DJConnectSessionPersonaValue.init(rawValue:))
         let djType = persona.map { localizedKey(model.language, $0.localizationKey) } ?? "DJ"
 
-        return HStack(spacing: 16) {
+        return SessionCurrentDJCard(sessionID: entry.sessionID, state: .expanded,
+                                    mood: theme.rawValue, surfaceTint: theme.swiftUIColors.last) {
             DJPersonaAvatarView(confirmedMood: theme.rawValue, language: model.language)
-                .frame(width: 64, height: 64)
+                .frame(width: DJConnectCardAppearance.currentDJAvatarSize,
+                       height: DJConnectCardAppearance.currentDJAvatarSize)
+                .fixedSize()
                 .accessibilityHidden(true)
+        } detail: {
             Text(localizedKey(model.language, "ui.session.moment.notification_from_dj", arguments: djType))
-                .font(.title3.weight(.semibold))
+                .font(.headline)
+                .foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(.white)
-        .djSessionFrostedSurface(currentMomentBorder: true, mood: theme.rawValue,
-                                surfaceTint: theme.swiftUIColors.first)
         .accessibilityIdentifier("notification-moment-dj-card")
     }
 
