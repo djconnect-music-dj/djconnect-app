@@ -371,6 +371,7 @@ struct SessionCurrentDJCard<Avatar: View, Detail: View>: View {
     let sessionID: String
     let state: SessionCurrentDJCardState
     let mood: String?
+    var surfaceTint: Color? = nil
     var mediaFirst = false
     @ViewBuilder let avatar: () -> Avatar
     @ViewBuilder let detail: () -> Detail
@@ -402,7 +403,7 @@ struct SessionCurrentDJCard<Avatar: View, Detail: View>: View {
         // never cache a moment or issue a scroll request. Clip before the glass
         // so offscreen replacement text cannot spill into retained Flow rows.
         .clipShape(DJConnectCardAppearance.shape)
-        .djSessionFrostedSurface(currentMomentBorder: !compact, mood: mood)
+        .djSessionFrostedSurface(currentMomentBorder: !compact, mood: mood, surfaceTint: surfaceTint)
         .accessibilityElement(children: .contain)
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
         .onChange(of: Observation(sessionID: sessionID, state: state, visible: visible), initial: true) { _, observation in

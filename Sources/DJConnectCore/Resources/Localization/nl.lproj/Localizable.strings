@@ -1391,6 +1391,7 @@
 "ui.session.history.silence" = "Bewust stil DJ-moment";
 
 "ui.session.history.contribution_unavailable" = "Deze DJ-bijdrage is niet meer beschikbaar.";
+"ui.session.moment.notification_from_dj" = "Je %@ heeft een bijdrage voor je";
 
 "ui.session.history.source_revision" = "Bronversie";
 
