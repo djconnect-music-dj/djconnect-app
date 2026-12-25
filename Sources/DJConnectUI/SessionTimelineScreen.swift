@@ -1860,6 +1860,7 @@ struct SessionEntryView: View, Equatable {
     var selected = false
     var contributionQuestion: String? = nil
     var contributionAction: ((Bool) -> Void)? = nil
+    var momentTheme: DJConnectSessionMoodTheme? = nil
     var horizontalInset: CGFloat = 4
     var askAction: () -> Void = {}
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1870,7 +1871,7 @@ struct SessionEntryView: View, Equatable {
         (lhs.replayAction != nil) == (rhs.replayAction != nil) && lhs.isReplayBusy == rhs.isReplayBusy &&
         lhs.artworkModel === rhs.artworkModel && lhs.highlights == rhs.highlights && lhs.isSelectedMatch == rhs.isSelectedMatch && lhs.selected == rhs.selected &&
         lhs.contributionQuestion == rhs.contributionQuestion && (lhs.contributionAction != nil) == (rhs.contributionAction != nil) &&
-        lhs.horizontalInset == rhs.horizontalInset
+        lhs.momentTheme == rhs.momentTheme && lhs.horizontalInset == rhs.horizontalInset
     }
     private func text(_ key: String) -> String { DJConnectLocalization.localized(key: key, language: language) }
     var body: some View {
@@ -1993,7 +1994,9 @@ struct SessionEntryView: View, Equatable {
                                 .allowsHitTesting(false)
                         }
                     }
-                    .djSessionFrostedSurface(cornerRadius: DJConnectCardAppearance.conversationCornerRadius)
+                    .djSessionFrostedSurface(cornerRadius: DJConnectCardAppearance.conversationCornerRadius,
+                                            currentMomentBorder: momentTheme != nil, mood: momentTheme?.rawValue,
+                                            surfaceTint: momentTheme?.swiftUIColors.first)
                     .accessibilityAddTraits(isSelectedMatch ? [.isSelected] : [])
                 }
             }

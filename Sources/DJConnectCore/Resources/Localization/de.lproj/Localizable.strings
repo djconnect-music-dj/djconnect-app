@@ -1391,6 +1391,7 @@
 "ui.session.history.silence" = "Bewusst stiller DJ-Moment";
 
 "ui.session.history.contribution_unavailable" = "Dieser DJ-Beitrag ist nicht mehr verfügbar.";
+"ui.session.moment.notification_from_dj" = "Dein %@ hat einen Beitrag für dich";
 
 "ui.session.history.source_revision" = "Quellenversion";
 

@@ -36,6 +36,29 @@ private func historyObject(_ name: String = "producer-receipt") throws -> [Strin
 }
 private func historyData(_ value: Any) throws -> Data { try JSONSerialization.data(withJSONObject: value) }
 
+@Test func retainedMomentPreservesOriginalMoodAndPersona() throws {
+    let payload: [String: Any] = [
+        "entry_id": "entry", "session_id": "session", "order": 1, "kind": "dj_moment",
+        "occurred_at": "2026-01-01T10:00:00Z", "retained_until": "2026-01-02T10:00:00Z",
+        "moment_id": "moment", "moment_type": "music_announcement",
+        "persona": "radio_dj", "mood": "groove", "text": "Test contribution",
+        "archive_basis": "owner_metadata_narration_v1",
+        "historical_view_only": true, "current_display_allowed": false,
+    ]
+    let entry = try JSONDecoder().decode(DJConnectHistoryEntry.self, from: historyData(payload))
+    #expect(entry.isContractValid)
+    #expect(entry.persona == "radio_dj")
+    #expect(entry.mood == "groove")
+    let persisted = try JSONDecoder().decode(DJConnectHistoryEntry.self, from: JSONEncoder().encode(entry))
+    #expect(persisted == entry)
+
+    var legacy = payload
+    legacy.removeValue(forKey: "mood")
+    let legacyEntry = try JSONDecoder().decode(DJConnectHistoryEntry.self, from: historyData(legacy))
+    #expect(legacyEntry.isContractValid)
+    #expect(legacyEntry.mood == nil)
+}
+
 private struct GoldenCatalogueTransport: Decodable {
     struct Row: Decodable {
         let id: String
