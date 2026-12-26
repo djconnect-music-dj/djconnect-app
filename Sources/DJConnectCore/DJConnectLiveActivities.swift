@@ -220,17 +220,29 @@ public struct DJConnectDirectActivityPlayback: Codable, Equatable, Hashable, Sen
     public let observedAtMS: Int64
     public let expiresAtMS: Int64
     public let playback: Playback
+    public let activityUpdateTimestamp: Int64?
+    public var artworkRedrawTimestamp: Date {
+        activityUpdateTimestamp.map { Date(timeIntervalSince1970: Double($0)) } ?? observedAt
+    }
     public var observedAt: Date { Date(timeIntervalSince1970: Double(observedAtMS) / 1000) }
     public var expiresAt: Date { Date(timeIntervalSince1970: Double(expiresAtMS) / 1000) }
     private enum CodingKeys: String, CodingKey {
         case schema, presentationID = "presentation_id", presentationGeneration = "presentation_generation"
         case revision, observedAtMS = "source_observed_at_ms", expiresAtMS = "source_expires_at_ms", playback
+        case activityUpdateTimestamp = "activity_update_timestamp"
     }
 
     public init(from decoder: any Decoder) throws {
-        try Self.requireKeys(decoder,
-            ["schema","presentation_id","presentation_generation","revision","source_observed_at_ms","source_expires_at_ms","playback"])
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        var keys: Set<String> = ["schema","presentation_id","presentation_generation","revision",
+                                 "source_observed_at_ms","source_expires_at_ms","playback"]
+        if c.contains(.activityUpdateTimestamp) {
+            keys.insert(CodingKeys.activityUpdateTimestamp.rawValue)
+            activityUpdateTimestamp = try c.decode(Int64.self, forKey: .activityUpdateTimestamp)
+        } else {
+            activityUpdateTimestamp = nil
+        }
+        try Self.requireKeys(decoder, keys)
         schema = try c.decode(String.self, forKey: .schema)
         presentationID = try c.decode(String.self, forKey: .presentationID)
         presentationGeneration = try c.decode(String.self, forKey: .presentationGeneration)
@@ -245,6 +257,10 @@ public struct DJConnectDirectActivityPlayback: Codable, Equatable, Hashable, Sen
               (1...253_402_300_799_999).contains(expiresAtMS),
               expiresAtMS > observedAtMS, expiresAtMS - observedAtMS <= Self.maximumLifetimeMilliseconds
         else { throw DJConnectError.invalidResponse }
+        if let activityUpdateTimestamp {
+            guard activityUpdateTimestamp >= observedAtMS / 1000,
+                  activityUpdateTimestamp < expiresAtMS / 1000 else { throw DJConnectError.invalidResponse }
+        }
     }
 
     private static func requireKeys(_ decoder: any Decoder, _ expected: Set<String>) throws {

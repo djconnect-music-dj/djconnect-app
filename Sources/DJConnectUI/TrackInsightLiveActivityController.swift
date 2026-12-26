@@ -57,7 +57,7 @@ enum DJConnectSessionSurfaceActivityController {
             guard #available(iOS 17.2, *), currentPlaybackFrame == frame else { return false }
             let content = activity.content
             guard content.state.directActivityPlayback == frame else { return false }
-            await activity.update(content, timestamp: frame.observedAt)
+            await activity.update(content, timestamp: frame.artworkRedrawTimestamp)
             return true
         }
         var canFillInitialPlayback: Bool {
