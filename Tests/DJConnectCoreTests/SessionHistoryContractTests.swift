@@ -36,6 +36,29 @@ private func historyObject(_ name: String = "producer-receipt") throws -> [Strin
 }
 private func historyData(_ value: Any) throws -> Data { try JSONSerialization.data(withJSONObject: value) }
 
+@Test func retainedMomentPreservesOriginalMoodAndPersona() throws {
+    let payload: [String: Any] = [
+        "entry_id": "entry", "session_id": "session", "order": 1, "kind": "dj_moment",
+        "occurred_at": "2026-01-01T10:00:00Z", "retained_until": "2026-01-02T10:00:00Z",
+        "moment_id": "moment", "moment_type": "music_announcement",
+        "persona": "radio_dj", "mood": "groove", "text": "Test contribution",
+        "archive_basis": "owner_metadata_narration_v1",
+        "historical_view_only": true, "current_display_allowed": false,
+    ]
+    let entry = try JSONDecoder().decode(DJConnectHistoryEntry.self, from: historyData(payload))
+    #expect(entry.isContractValid)
+    #expect(entry.persona == "radio_dj")
+    #expect(entry.mood == "groove")
+    let persisted = try JSONDecoder().decode(DJConnectHistoryEntry.self, from: JSONEncoder().encode(entry))
+    #expect(persisted == entry)
+
+    var legacy = payload
+    legacy.removeValue(forKey: "mood")
+    let legacyEntry = try JSONDecoder().decode(DJConnectHistoryEntry.self, from: historyData(legacy))
+    #expect(legacyEntry.isContractValid)
+    #expect(legacyEntry.mood == nil)
+}
+
 private struct GoldenCatalogueTransport: Decodable {
     struct Row: Decodable {
         let id: String
@@ -899,8 +922,188 @@ private final class HistoryReplySequence: @unchecked Sendable {
     #expect(fixture.requests.allSatisfy { $0.httpMethod == "GET" || ($0.httpMethod == "POST" && $0.url!.path.hasSuffix("/session/history/open")) })
 }
 
-@Test(.isolatedClientResources, arguments: [false, true])
-@MainActor func momentNotificationTapOpensExactSessionEntryOnlyOnOptedInDevice(_ revokeDuringRead: Bool) async throws {
+@Test(.isolatedClientResources, arguments: [
+    "warm", "cold", "pair", "profile", "withdraw", "newerRevision", "deleted", "ambiguous",
+    "olderRetained", "profileRoundTrip", "pairRoundTrip", "otherDevice", "failed", "actionDuringRead", "actionAfterRead"
+])
+@MainActor func ordinaryAskDJTapRequiresExactOriginalAndCurrentRead(_ scenario: String) async throws {
+    let client = UUID(), later = UUID()
+    let scope = ["profile", "profileRoundTrip"].contains(scenario) ? "changed" : "original"
+    let read = HistoryWireResponseGate()
+    defer { read.release() }
+    let metadata: String
+    switch scenario {
+    case "olderRetained": metadata = #","created_at":"2020-01-02T03:04:05+00:00""#
+    case "otherDevice": metadata = #","client_id":"different-device""#
+    case "failed": metadata = #","status":"error""#
+    default: metadata = ""
+    }
+    let request = scenario == "deleted" ? UUID() : client
+    let other = scenario == "ambiguous" ? client : later
+    let caps = Data(#"{"capabilities":{"session_conversation_history":true},"contract_versions":{"session_conversation_history":1}}"#.utf8)
+    func data(_ owner: String) -> Data {
+        Data("""
+        {"success":true,"owner_profile_id":"\(owner)","history_revision":12,"clear_revision":0,"messages":[
+          {"id":"question","role":"user","text":"Question","client_message_id":"\(client.uuidString)"},
+          {"id":"first","role":"assistant","text":"First reply","client_message_id":"\(request.uuidString)"\(metadata)},
+          {"id":"second","role":"assistant","text":"Later reply","client_message_id":"\(other.uuidString)"}
+        ]}
+        """.utf8)
+    }
+    let initial = data("original"), subsequent = data(scope)
+    let fixture = HistoryWireFixture { request in
+        if request.url?.path.hasSuffix("/capabilities") == true { return (200, caps, 0) }
+        return (200, initial, 0)
+    }
+    let restored = HistoryWireFixture { request in
+        if request.url?.path.hasSuffix("/capabilities") == true { return (200, caps, 0) }
+        if scenario == "actionDuringRead" { throw HistoryWireHeldResponse(data: subsequent, gate: read) }
+        return (200, subsequent, 0)
+    }
+    defer { fixture.close(); restored.close() }
+    let suite = "ask-reply-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("original-installation", forKey: "DJConnectHAInstallID")
+    defaults.set("local", forKey: "DJConnectHAConnectionMode")
+    defaults.set(true, forKey: "DJConnectFirstSessionPushSetupCompleted")
+    defaults.set(true, forKey: "DJConnectAskDJNotificationsEnabled")
+    func launch(_ source: HistoryWireFixture, token: String = "fixture-only") -> DJConnectAppModel {
+        defaults.set(source.baseURL.absoluteString, forKey: "DJConnectHomeAssistantURL")
+        defaults.set(source.baseURL.absoluteString, forKey: "DJConnectHALocalURL")
+        return DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(token: token),
+                                 urlSession: source.session(), startBackgroundTasks: false)
+    }
+    let first = launch(fixture)
+    await first.sessionHistory.prepare()
+    try #require(first.sessionHistory.authorizedProfileID == "original")
+    first.rememberAskDJReplyOrigin(client.uuidString)
+    if scenario == "profileRoundTrip" || scenario == "pairRoundTrip" {
+        let interim = launch(restored, token: scenario == "pairRoundTrip" ? "new-pair" : "fixture-only")
+        await interim.sessionHistory.prepare()
+        try #require(interim.sessionHistory.authorizedProfileID == scope)
+    }
+    let original = ["profileRoundTrip", "pairRoundTrip"].contains(scenario)
+    let model = scenario == "warm" ? first : launch(original ? fixture : restored, token: scenario == "pair" ? "new-pair" : "fixture-only")
+    let payload: [AnyHashable: Any] = [
+        "event_type": "ask_dj_response", "open_target": "ask_dj", "client_message_id": client.uuidString.lowercased(),
+        "history_revision": scenario == "newerRevision" ? "13" : "10", "aps": ["alert": "never retained"]
+    ]
+    var buffer = DJConnectPushStartupBuffer()
+    let acceptedTap = buffer.enqueue(payload, openedFromTap: true)
+    #expect(acceptedTap)
+    var late = payload
+    late["client_message_id"] = later.uuidString.lowercased()
+    let acceptedLate = buffer.enqueue(late)
+    #expect(acceptedLate)
+    let tapped = try #require(buffer.drain().deliveries.first { $0.openedFromTap })
+    #expect(tapped.userInfo["aps"] == nil)
+    #expect(tapped.userInfo["client_message_id"] as? String == client.uuidString.lowercased())
+    #expect(await model.handleRemoteNotificationPayload(tapped.userInfo, openedFromTap: true))
+    let pending = try #require(model.pendingAskDJReply)
+    if scenario == "withdraw" { model.setAskDJNotificationsEnabled(false) }
+    if scenario == "actionDuringRead" {
+        let opening = Task { await model.openPendingAskDJReply(pending) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !read.hasHeldResponse && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(read.hasHeldResponse)
+        model.performHomeScreenAction(.queue)
+        read.release()
+        await opening.value
+    } else {
+        await model.openPendingAskDJReply(pending)
+    }
+    #expect(model.pendingAskDJReply == nil)
+    if scenario == "actionAfterRead" || scenario == "actionDuringRead" {
+        if scenario == "actionAfterRead" {
+            try #require(model.askDJReplyFocusID != nil)
+            model.performHomeScreenAction(.queue)
+        }
+        #expect(model.askDJReplyFocusID == nil)
+        #expect(model.homeScreenActionRequest?.action == .queue)
+    } else if ["warm", "cold", "olderRetained"].contains(scenario) {
+        let focused = try #require(model.askDJReplyFocusID)
+        #expect(model.canFocusAskDJReply(focused))
+        #expect(model.askDJMessages.first { $0.id == focused }?.serverID == "first")
+        #expect(model.homeScreenActionRequest?.action == .askDJ)
+    } else {
+        #expect(model.askDJReplyFocusID == nil)
+        #expect(model.homeScreenActionRequest == nil)
+    }
+    #expect((fixture.requests + restored.requests).allSatisfy { $0.httpMethod == "GET" })
+}
+
+@Test(.isolatedClientResources)
+@MainActor func ordinaryAskDJTapRecoversRealComposerSubmissionBeforeResponse() async throws {
+    let caps = Data(#"{"capabilities":{"session_conversation_history":true},"contract_versions":{"session_conversation_history":1}}"#.utf8)
+    let empty = Data(#"{"success":true,"owner_profile_id":"original","history_revision":1,"clear_revision":0,"messages":[]}"#.utf8)
+    let response = HistoryWireResponseGate()
+    defer { response.release() }
+    let sender = HistoryWireFixture { request in
+        if request.url?.path.hasSuffix("/capabilities") == true { return (200, caps, 0) }
+        if request.url?.path.hasSuffix("/ask_dj/message") == true {
+            throw HistoryWireHeldResponse(data: empty, gate: response)
+        }
+        return (200, empty, 0)
+    }
+    defer { sender.close() }
+    let suite = "ask-composer-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("original-installation", forKey: "DJConnectHAInstallID")
+    defaults.set("local", forKey: "DJConnectHAConnectionMode")
+    defaults.set(true, forKey: "DJConnectFirstSessionPushSetupCompleted")
+    defaults.set(true, forKey: "DJConnectAskDJNotificationsEnabled")
+    func launch(_ source: HistoryWireFixture) -> DJConnectAppModel {
+        defaults.set(source.baseURL.absoluteString, forKey: "DJConnectHomeAssistantURL")
+        defaults.set(source.baseURL.absoluteString, forKey: "DJConnectHALocalURL")
+        return DJConnectAppModel(defaults: defaults, tokenStore: DJConnectInMemoryTokenStore(token: "fixture-only"),
+                                 urlSession: source.session(), startBackgroundTasks: false)
+    }
+    let first = launch(sender)
+    await first.sessionHistory.prepare()
+    first.isConnected = true
+    first.askDJDraft = "Fixture question"
+    first.sendAskDJText()
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !response.hasHeldResponse && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(response.hasHeldResponse)
+    let post = try #require(sender.requests.first { $0.url?.path.hasSuffix("/ask_dj/message") == true })
+    let request = try #require(JSONSerialization.jsonObject(with: presenceRequestBody(post)) as? [String: Any])
+    let actual = try #require(request["client_message_id"] as? String)
+    let device = try #require(request["client_id"] as? String)
+    let platform = try #require(request["client_type"] as? String)
+    first.markInactiveSession()
+    response.release()
+    let retained = Data("""
+    {"success":true,"owner_profile_id":"original","history_revision":3,"clear_revision":0,"messages":[
+      {"id":"exact","role":"assistant","text":"Earlier","client_message_id":"\(actual)",
+       "client_id":"\(device)","client_type":"\(platform)","created_at":"2020-01-02T03:04:05+00:00"},
+      {"id":"newest","role":"assistant","text":"Later","client_message_id":"\(UUID().uuidString)"}
+    ]}
+    """.utf8)
+    let reader = HistoryWireFixture { request in
+        (200, request.url?.path.hasSuffix("/capabilities") == true ? caps : retained, 0)
+    }
+    defer { reader.close() }
+    let model = launch(reader)
+    let tap: [AnyHashable: Any] = ["event_type": "ask_dj_confirm", "open_target": "ask_dj",
+        "client_message_id": actual.lowercased(), "history_revision": "2"]
+    #expect(await model.handleRemoteNotificationPayload(tap, openedFromTap: true))
+    let pending = try #require(model.pendingAskDJReply)
+    await model.openPendingAskDJReply(pending)
+    let focus = try #require(model.askDJReplyFocusID)
+    #expect(model.canFocusAskDJReply(focus))
+    #expect(model.askDJMessages.first { $0.id == focus }?.serverID == "exact")
+    #expect(reader.requests.allSatisfy { $0.httpMethod == "GET" })
+}
+
+@Test(.isolatedClientResources, arguments: ["open", "revoke", "navigate", "retap"], ["fresh", "late", "lateStartup"])
+@MainActor func momentNotificationTapOpensExactSessionEntryOnlyOnOptedInDevice(_ action: String, _ delivery: String) async throws {
     let receipt = try historyObject()
     let profile = try historyData(try #require(receipt["later_historical_answer"]))
     var opened = try #require(receipt["validated_open_target"] as? [String: Any])
@@ -917,7 +1120,7 @@ private final class HistoryReplySequence: @unchecked Sendable {
     let fixture = HistoryWireFixture { request in
         if request.url!.path.hasSuffix("/capabilities") { return (200, caps, 0) }
         if request.url!.path.hasSuffix("/history/open") {
-            if revokeDuringRead { throw HistoryWireHeldResponse(data: body, gate: openReply) }
+            if action != "open" { throw HistoryWireHeldResponse(data: body, gate: openReply) }
             return (200, body, 0)
         }
         return (200, profile, 0)
@@ -938,34 +1141,65 @@ private final class HistoryReplySequence: @unchecked Sendable {
     #expect(await model.handleRemoteNotificationPayload(malformed, openedFromTap: true))
     #expect(model.pendingMomentOpen == nil)
     var expired = payload
+    expired["locator_expires_at_ms"] = Int64(Date().addingTimeInterval(-1).timeIntervalSince1970 * 1_000)
     expired["transport_expires_at_ms"] = Int64(Date().addingTimeInterval(-1).timeIntervalSince1970 * 1_000)
     #expect(await model.handleRemoteNotificationPayload(expired, openedFromTap: true))
     #expect(model.pendingMomentOpen == nil)
     #expect(await model.handleRemoteNotificationPayload(payload))
     #expect(model.pendingMomentOpen == nil)
-    #expect(await model.handleRemoteNotificationPayload(payload, openedFromTap: true))
+    var tapped = payload
+    if delivery != "fresh" {
+        tapped["transport_expires_at_ms"] = Int64(Date().addingTimeInterval(-15 * 60).timeIntervalSince1970 * 1_000)
+        #expect(throws: DJConnectError.self) { try DJConnectWatchMomentOpenIntent(notification: tapped) }
+        #expect(await model.handleRemoteNotificationPayload(tapped))
+        #expect(model.pendingMomentOpen == nil)
+    }
+    if delivery == "lateStartup" {
+        var startup = DJConnectPushStartupBuffer()
+        let accepted = startup.enqueue(tapped, openedFromTap: true)
+        #expect(accepted)
+        let batch = startup.drain()
+        model.queueMomentOpen(try #require(batch.deliveries.first?.moment))
+    } else {
+        #expect(await model.handleRemoteNotificationPayload(tapped, openedFromTap: true))
+    }
     let intent = try #require(model.pendingMomentOpen)
-    if revokeDuringRead {
+    if action != "open" {
         let opening = Task { await model.openPendingMoment(intent) }
         let deadline = ContinuousClock.now + .seconds(5)
         while !openReply.hasHeldResponse && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(openReply.hasHeldResponse)
-        model.setMomentNotificationsEnabled(false)
+        if action == "revoke" {
+            model.setMomentNotificationsEnabled(false)
+        } else {
+            model.performHomeScreenAction(.playlists)
+            #expect(model.pendingMomentOpen == nil)
+            if action == "retap" { model.queueMomentOpen(intent) }
+        }
         openReply.release()
         await opening.value
-        #expect(model.pendingMomentOpen == nil)
         #expect(model.sessionHistory.openTarget == nil)
         #expect(model.sessionHistory.timelines[target.session.id] == nil)
-        return
+        if action != "retap" {
+            #expect(model.pendingMomentOpen == nil)
+            return
+        }
+        #expect(model.pendingMomentOpen == intent)
     }
     await model.openPendingMoment(intent)
     #expect(model.sessionHistory.openTarget == target.entry.reference)
     #expect(model.sessionHistory.timelines[target.session.id]?.entries.map(\.id) == [target.entry.id])
     #expect(model.pendingMomentOpen == nil)
-    #expect(await model.handleRemoteNotificationPayload(payload, openedFromTap: true))
+    #expect(await model.handleRemoteNotificationPayload(tapped, openedFromTap: true))
     #expect(model.pendingMomentOpen == nil)
+    model.sessionHistory.openTarget = nil
+    #expect(await model.handleRemoteNotificationPayload(tapped, openedFromTap: true))
+    #expect(model.pendingMomentOpen == intent)
+    await model.openPendingMoment(intent)
+    #expect(model.sessionHistory.notificationMomentTarget == target.entry.reference)
+    #expect(model.sessionHistory.openTarget == target.entry.reference)
     model.setMomentNotificationsEnabled(false)
     #expect(!defaults.bool(forKey: "DJConnectMomentNotificationsEnabled"))
     var nextPayload = payload
@@ -4811,7 +5045,12 @@ func momentInsightCreditProvenanceDoesNotInventAnalysisOrParseDebugObjects(_ var
     if scenario != "unknown" { #expect(model.applyProfileConversationResponse(firstResponse, fallback: nil)) }
     #expect(model.applyProfileConversationResponse(selectedResponse, fallback: nil))
     if scenario != "unknown" { #expect(model.askDJMessages.contains { !$0.playbackActions.isEmpty }) }
-    try await Task.sleep(for: .milliseconds(450))
+    // Coverage can delay the main-actor expiry task past a fixed sleep.
+    // Wait for that task to run, well before a renewed 600-second grant could expire.
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while model.askDJMessages.contains(where: { !$0.playbackActions.isEmpty }), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
     #expect(model.askDJMessages.allSatisfy { $0.playbackActions.isEmpty }, "A selection reply cannot renew or invent its frozen result grant")
     #expect(fixture.requests.allSatisfy { $0.httpMethod == "GET" })
 }

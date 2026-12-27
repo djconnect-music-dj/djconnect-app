@@ -28,6 +28,29 @@ import Testing
         #expect(!queued.isOwnerCurrent && !attenuated.isOwnerCurrent)
         #expect(custody.capture().currentSnapshot() == nil && !custody.capture().canPublish())
     }
+    @Test func snapshotExpiryCanRetainOnlyTheOriginalEnrollingActivity() throws {
+        let custody = SessionSurfaceNativeCustody()
+        let scope = SessionSurfaceNativeCustody.Scope(installation: "install", binding: "profile",
+            session: "session", settingsGeneration: "generation", settingsRevision: 1)
+        let presentation = "presentation"
+        custody.bind(scope: scope, presentationID: presentation,
+            snapshot: .init(observedAt: Date(), theme: .party), foreground: true, confirmedForeground: true)
+        let original = custody.capture()
+        let generation = try #require(original.originalPresentationGeneration)
+
+        custody.bind(scope: scope, presentationID: presentation, snapshot: nil, foreground: false)
+        let expired = custody.capture()
+        #expect(expired.retainsActivityDuringEnrollment(presentationID: presentation, generation: generation))
+        #expect(!expired.canPublish() && !expired.canStart)
+        #expect(!expired.retainsActivityDuringEnrollment(presentationID: "different", generation: generation))
+        #expect(!original.retainsActivityDuringEnrollment(presentationID: presentation, generation: generation))
+
+        custody.suppressPrivateFields()
+        #expect(!custody.capture().retainsActivityDuringEnrollment(presentationID: presentation, generation: generation))
+        custody.withdraw()
+        #expect(!custody.capture().retainsActivityDuringEnrollment(presentationID: presentation, generation: generation))
+    }
+
     @MainActor private final class Handle: SessionSurfaceRetirableHandle {
         private(set) var isRetired = false
         func retire() { isRetired = true }
@@ -719,6 +742,52 @@ private final class NativeSurfaceObservationWire: URLProtocol, @unchecked Sendab
 }
 
 extension SessionSurfaceNativeCustodyTests {
+    @Test func activityArtworkWakeSkipsDeniedFrameUntilNewerRevisionOfSamePresentation() {
+        var frames = ActivityArtworkReadPolicy.WakeFrames(generation: "current")
+        var requested: [Int64] = []
+        // Core already moved to track B while ActivityKit still showed track A.
+        for revision: Int64 in [7, 7, 6, 8] {
+            guard frames.permits(revision, generation: "current") else { continue }
+            requested.append(revision)
+            if revision == 7 { frames.reject(revision) }
+        }
+        #expect(requested == [7, 8])
+        #expect(!frames.permits(9, generation: "replacement"))
+        frames.reject(8)
+        #expect(!frames.permits(8, generation: "current"))
+        #expect(frames.permits(9, generation: "current"))
+    }
+
+    @Test func registeredArtworkWaitsForForegroundReleaseAndRechecksAuthority() async throws {
+        let scope = DJConnectAppModel.OrdinaryActivityScope(origin: try #require(URL(string: "https://paired.invalid")),
+            installation: "install", pairing: "pair", binding: "profile", session: "session", consent: UUID(),
+            revision: 1, consentEpoch: String(repeating: "a", count: 64), activityTransportEpoch: nil,
+            activityID: "activity", presentationID: "presentation", presentationGeneration: "generation",
+            updateScope: .privateExistingActivityPlayback)
+        let enrollment = DJConnectAppModel.OrdinaryActivityEnrollment(scope: scope)
+        #expect(await enrollment.claimArtwork(registeredWake: false, live: { true }))
+        #expect(!(await enrollment.claimArtwork(registeredWake: false, live: { true })))
+        var checks = 0
+        let revoked = await enrollment.claimArtwork(registeredWake: true) {
+            checks += 1
+            if checks == 2 { enrollment.readingArtwork = false }
+            return checks == 1
+        }
+        #expect(!revoked && !enrollment.readingArtwork)
+        enrollment.readingArtwork = true
+        checks = 0
+        let resumed = await enrollment.claimArtwork(registeredWake: true) {
+            checks += 1
+            if checks == 2 { enrollment.readingArtwork = false }
+            return true
+        }
+        #expect(resumed && checks == 2)
+        #expect(ActivityArtworkReadPolicy.transient(.cannotFindHost))
+        #expect(ActivityArtworkReadPolicy.transient(.networkConnectionLost))
+        #expect(!ActivityArtworkReadPolicy.transient(.cancelled))
+        #expect(!ActivityArtworkReadPolicy.transient(.serverCertificateUntrusted))
+    }
+
     @Test func suspendedProfileNeedsAnExistingAuthorizedWakeForActivityArtwork() {
         func allowed(_ foreground: Bool, active: Bool, wake: Bool,
                      paired: Bool = true, consent: Bool = true, bound: Bool = true) -> Bool {

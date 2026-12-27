@@ -1055,6 +1055,7 @@ public struct DJConnectRootView: View {
             if !enabled, selectedSection == .logs { selectedSection = .settings }
         }
         .onChange(of: selectedSection) { _, section in
+            if section != .askDJ { model.cancelAskDJReplyNavigation() }
             if section != .djSession {
                 canvasPresented = false
                 model.isShowingVibeScape = false
@@ -1094,6 +1095,10 @@ public struct DJConnectRootView: View {
         .task(id: model.pairingStatus) { await history.prepare() }
         .task(id: scenePhase == .active ? model.vibeCastStatusScope : nil) {
             await model.pollVibeCastDisplays(scope: scenePhase == .active ? model.vibeCastStatusScope : nil)
+        }
+        .task(id: scenePhase == .active && model.canRefreshSessionHistory ? model.pendingAskDJReply : nil) {
+            guard scenePhase == .active, model.canRefreshSessionHistory, let reply = model.pendingAskDJReply else { return }
+            await model.openPendingAskDJReply(reply)
         }
         .task(id: scenePhase == .active && model.canRefreshSessionHistory ? model.pendingMomentOpen : nil) {
             guard scenePhase == .active, model.canRefreshSessionHistory, let intent = model.pendingMomentOpen else { return }
@@ -1595,26 +1600,34 @@ public struct DJConnectRootView: View {
         let refreshDates = [now] + [expiry].compactMap { $0 }.filter { $0 > now }
         let cardInset: CGFloat = 4
         return NavigationStack {
-            ZStack {
-                DJConnectCanvasBackground()
-                ScrollView {
-                    VStack(spacing: djConnectCardSpacing) {
-                        AboutBanner()
-                        TimelineView(.explicit(refreshDates)) { context in
-                            if let entry, entry.isRetained(at: context.date) {
-                                SessionEntryView(entry: entry, language: model.language, artworkModel: model,
-                                                 horizontalInset: cardInset)
+            TimelineView(.explicit(refreshDates)) { context in
+                let retainedEntry = entry.flatMap { $0.isRetained(at: context.date) ? $0 : nil }
+                let theme = DJConnectSessionMoodTheme(sessionMood: retainedEntry?.mood)
+                ZStack {
+                    if theme == .brand {
+                        DJConnectCanvasBackground()
+                    } else {
+                        DJSessionPinnedMoodBackground(mood: theme.rawValue)
+                            .ignoresSafeArea(.container)
+                    }
+                    ScrollView {
+                        VStack(spacing: djConnectCardSpacing) {
+                            if let retainedEntry {
+                                notificationMomentDJCard(retainedEntry, theme: theme)
+                                    .padding(.horizontal, cardInset)
+                                SessionEntryView(entry: retainedEntry, language: model.language, artworkModel: model,
+                                                 momentTheme: theme, horizontalInset: cardInset)
                                     .accessibilityIdentifier("notification-moment-card")
                             } else {
                                 Text(localizedKey(model.language, "ui.session.history.contribution_unavailable"))
                             }
+                            Button(localizedKey(model.language, "ui.close")) { closeSessionHistory() }
+                                .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
+                                .accessibilityIdentifier("notification-moment-close")
+                                .padding(.horizontal, cardInset)
                         }
-                        Button(localizedKey(model.language, "ui.close")) { closeSessionHistory() }
-                            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
-                            .accessibilityIdentifier("notification-moment-close")
-                            .padding(.horizontal, cardInset)
+                        .padding(djConnectScreenHorizontalPadding)
                     }
-                    .padding(djConnectScreenHorizontalPadding)
                 }
             }
         }
@@ -1624,6 +1637,27 @@ public struct DJConnectRootView: View {
         #else
         .frame(minWidth: 500, idealWidth: 900, minHeight: 550, idealHeight: 800)
         #endif
+    }
+
+    private func notificationMomentDJCard(_ entry: DJConnectHistoryEntry, theme: DJConnectSessionMoodTheme) -> some View {
+        let persona = entry.persona.flatMap(DJConnectSessionPersonaValue.init(rawValue:))
+        let djType = persona.map { localizedKey(model.language, $0.localizationKey) } ?? "DJ"
+
+        return SessionCurrentDJCard(sessionID: entry.sessionID, state: .expanded,
+                                    mood: theme.rawValue, surfaceTint: theme.swiftUIColors.last) {
+            DJPersonaAvatarView(confirmedMood: theme.rawValue, language: model.language)
+                .frame(width: DJConnectCardAppearance.currentDJAvatarSize,
+                       height: DJConnectCardAppearance.currentDJAvatarSize)
+                .fixedSize()
+                .accessibilityHidden(true)
+        } detail: {
+            Text(localizedKey(model.language, "ui.session.moment.notification_from_dj", arguments: djType))
+                .font(.headline)
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .accessibilityIdentifier("notification-moment-dj-card")
     }
 
     private func closeSessionHistory() {
@@ -11742,6 +11776,7 @@ private struct AskDJView: View {
     @State private var isAskDJAtTop = true
     @State private var isAskDJScrollToTopButtonSuppressed = false
     @State private var didScrollAskDJToInitialTop = false
+    @State private var initialAskDJScrollGeneration = UUID()
     @State private var submittedQuestionID: UUID?
     @State private var followsSubmittedQuestion = false
     @State private var composerKeyboardVisible = false
@@ -12183,10 +12218,15 @@ private struct AskDJView: View {
                             }
                             scrollAskDJToInitialTopIfNeeded(proxy: proxy)
                         }
+                        .onChange(of: model.askDJReplyFocusID) {
+                            scrollAskDJToInitialTopIfNeeded(proxy: proxy)
+                        }
                         .onChange(of: model.privateAskDJNoticeText) { _, reply in
                             if reply != nil { proxy.scrollTo("private-ask-dj-reply", anchor: .top) }
                         }
                         .onDisappear {
+                            initialAskDJScrollGeneration = UUID()
+                            model.clearAskDJReplyFocus()
                             model.dismissPrivateAskDJNotice()
                             orderedPersistentMessages = []; askDJTimelineMessages = []
                             searchResultIDs = []; searchResultIDSet = []
@@ -12194,6 +12234,7 @@ private struct AskDJView: View {
                             submittedQuestionID = nil; followsSubmittedQuestion = false
                         }
                         .onChange(of: model.askDJScrollRequestID) {
+                            guard model.askDJReplyFocusID == nil else { return }
                             if submittedQuestionID != nil {
                                 positionSubmittedQuestion(proxy: proxy)
                                 return
@@ -12450,6 +12491,27 @@ private struct AskDJView: View {
     }
 
     private func scrollAskDJToInitialTopIfNeeded(proxy: ScrollViewProxy) {
+        if let target = model.askDJReplyFocusID {
+            guard !model.isCheckingAskDJHistoryState else { return }
+            rebuildAskDJRows()
+            guard model.canFocusAskDJReply(target), askDJTimelineMessages.contains(where: { $0.id == target }) else {
+                model.clearAskDJReplyFocus()
+                return
+            }
+            let generation = UUID()
+            initialAskDJScrollGeneration = generation
+            didScrollAskDJToInitialTop = true
+            submittedQuestionID = nil
+            followsSubmittedQuestion = false
+            if isSearchVisible { dismissAskDJSearch() }
+            DispatchQueue.main.async {
+                guard generation == initialAskDJScrollGeneration,
+                      !model.isCheckingAskDJHistoryState, model.canFocusAskDJReply(target) else { return }
+                proxy.scrollTo(target, anchor: .center)
+                model.clearAskDJReplyFocus()
+            }
+            return
+        }
         guard submittedQuestionID == nil else { return }
         guard !didScrollAskDJToInitialTop else {
             return
@@ -12458,11 +12520,14 @@ private struct AskDJView: View {
             return
         }
         didScrollAskDJToInitialTop = true
+        let generation = initialAskDJScrollGeneration
         DispatchQueue.main.async {
+            guard generation == initialAskDJScrollGeneration else { return }
             isAskDJAtTop = true
             proxy.scrollTo("ask-dj-top", anchor: .top)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            guard generation == initialAskDJScrollGeneration else { return }
             isAskDJAtTop = true
             proxy.scrollTo("ask-dj-top", anchor: .top)
         }

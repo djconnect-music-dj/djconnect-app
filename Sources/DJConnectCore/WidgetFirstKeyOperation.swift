@@ -53,9 +53,21 @@ import Foundation
         // was withdrawn during await. It cannot restore the old role/admission.
         try ports.save(record)
     }
+    private static func submitPreparedProof(_ record: inout Record, ports: Ports) async throws {
+        try check(record, ports: ports)
+        guard record.phase == .proofReady, record.receipt == nil, let key = record.keyIdentifier,
+              let proof = record.proof else { throw Failure.invalidRecord }
+        record.phase = .registrationStarted
+        try ports.save(record)
+        let data = try await ports.register(record.challenge, key, proof)
+        try retainReceipt(data, record: &record, ports: ports)
+        try check(record, ports: ports)
+    }
+
     static func run(_ ports: Ports) async throws {
         try Task.checkCancellation()
         guard ports.ownerCurrent() else { throw Failure.closed }
+        var abandonedChallenge: DJConnectClient.WidgetFirstKeyChallenge?
         var abandonedOperation: String?
         var priorAbandonedOperation: String?
         if var previous = try ports.load() {
@@ -70,9 +82,14 @@ import Foundation
             if expiredUnsubmitted || expiredSubmitted {
                 // A fresh server challenge is required before replacing the
                 // journal. The submitted proof is never replayed.
+                abandonedChallenge = previous.challenge
                 abandonedOperation = previous.challenge.operationID
                 priorAbandonedOperation = previous.replacesUnsubmittedOperationID
             } else {
+                if previous.phase == .proofReady {
+                    try await submitPreparedProof(&previous, ports: ports)
+                    return
+                }
                 try check(previous, ports: ports)
                 guard [.registrationStarted, .registered].contains(previous.phase) else {
                     throw Failure.sdkOutcomeUnknown
@@ -85,7 +102,8 @@ import Foundation
         }
 
         let challenge = try await ports.challenge()
-        guard challenge.operationID != abandonedOperation, challenge.operationID != priorAbandonedOperation else {
+        guard abandonedChallenge?.permitsSuccessor(challenge) != false,
+              challenge.operationID != abandonedOperation, challenge.operationID != priorAbandonedOperation else {
             throw Failure.invalidRecord
         }
         var record = Record(challenge: challenge, phase: .generationStarted,
@@ -104,11 +122,6 @@ import Foundation
         guard (1...16_384).contains(proof.count) else { throw Failure.invalidRecord }
         record.proof = proof; record.phase = .proofReady
         try ports.save(record)
-        try check(record, ports: ports)
-        record.phase = .registrationStarted
-        try ports.save(record)
-        let data = try await ports.register(challenge, key, proof)
-        try retainReceipt(data, record: &record, ports: ports)
-        try check(record, ports: ports)
+        try await submitPreparedProof(&record, ports: ports)
     }
 }

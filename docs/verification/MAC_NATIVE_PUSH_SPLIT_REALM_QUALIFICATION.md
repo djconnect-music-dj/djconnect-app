@@ -1,5 +1,25 @@
 # Native Mac push split-realm qualification
 
+## Ordinary signed project releases
+
+The current host and paired transport use the signed
+`macos_project_release_v1` profile for ordinary Ask DJ and Moments.
+Core documents this route in `docs/technical/DJConnect-Push-Implementatie.md`.
+Only the active native signed Mac host on arm64 macOS 27 or later may request
+it. The host checks App Attest availability, App Group, team, designated
+identifier, development APNs and CDhash signing shape. Relay must independently
+verify the actual Apple proof, the exact approved project release and each
+channel's current consent and target. APNs remains sandbox. Registration and
+renewal of the paired key alone do not enable any channel. WidgetKit still
+uses its own first key and signed extension policy.
+
+Presence of the private canary marker excludes the ordinary route. Its broker
+checks and separate custody remain mandatory for marked packages. A malformed
+marker closes both routes. The following historical private qualification
+applies to the separate canary and supplies no authority for a project release.
+
+## Historical private development qualification
+
 This is a private development policy for `dev.djconnect.mac` on macOS 27+.
 It does not enable native Mac enrollment, production APNs, or any device test.
 

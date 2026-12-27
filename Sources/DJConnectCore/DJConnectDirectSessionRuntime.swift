@@ -65,12 +65,27 @@ import UIKit
         candidate = received
     }
 
+    /// A positive operation after suspension needs the original foreground
+    /// read. A registered background read never authorizes an SDK operation.
+    func resumeOrdinaryActivity(intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        try Task.checkCancellation()
+        guard intentIsCurrent() else { throw CancellationError() }
+        if phase == .suspended || custody.lastReadWasRegistered {
+            try await read()
+        }
+        try Task.checkCancellation()
+        guard phase == .active, !custody.lastReadWasRegistered, intentIsCurrent() else { throw CancellationError() }
+    }
+
     public func registerOrdinaryLiveActivity(target: DJConnectOrdinaryLiveActivityTarget, installation: String,
-        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID, previousOperation: String?,
+        readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentRevision: Int64, consentGeneration: UUID,
+        consentEpoch: String, previousOperation: String?,
         updateScope: DJConnectOrdinaryLiveActivityUpdateScope? = nil,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectOrdinaryLiveActivityRegistration {
-        try await custody.registerOrdinaryLiveActivity(target: target, installation: installation,
-            readiness: readiness, consentRevision: consentRevision, consentGeneration: consentGeneration, previousOperation: previousOperation,
+        try await resumeOrdinaryActivity(intentIsCurrent: intentIsCurrent)
+        return try await custody.registerOrdinaryLiveActivity(target: target, installation: installation,
+            readiness: readiness, consentRevision: consentRevision, consentGeneration: consentGeneration,
+            consentEpoch: consentEpoch, previousOperation: previousOperation,
             updateScope: updateScope, intentIsCurrent: intentIsCurrent)
     }
 
@@ -102,31 +117,42 @@ import UIKit
 
     public var hasRegisteredHostWakeRead: Bool {
         guard let registeredTokenIsCurrent else { return false }
-        guard !registeredReadRetired, registeredTokenIsCurrent(), custody.hasRegisteredRead else {
+        guard !registeredReadRetired, registeredTokenIsCurrent() else {
+            registeredReadRetired = true; return false
+        }
+        // Only a positively expired, confirmed lease may start another
+        // foreground exchange. A revoked owner remains terminal.
+        if custody.ordinaryWakeTransportEnded { return false }
+        guard custody.hasRegisteredRead else {
             registeredReadRetired = true; return false
         }
         return true
     }
 
     @MainActor public func enrollOrdinaryLiveActivityWake(installation: String, hostToken: Data,
-        consentRevision: Int64, consentGeneration: UUID,
+        consentRevision: Int64, consentGeneration: UUID, consentEpoch: String,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
-        guard let captureHostWakeAttempt, !registeredReadRetired, !hasRegisteredHostWakeRead else {
+        guard let captureHostWakeAttempt, !hasRegisteredHostWakeRead, !registeredReadRetired else {
             throw CancellationError()
         }
         let tokenIsCurrent = captureHostWakeAttempt()
         let current: @MainActor @Sendable () -> Bool = { intentIsCurrent() && tokenIsCurrent() }
         guard current() else { throw CancellationError() }
-        // The relay produces the enrollment offer only after the paired witness
-        // is verified. That offer qualifies the ordinary route for a new SDK key.
+        // A retained role resumes with new assertions after the paired check.
+        // The Keychain claim still prevents repeating a first attestation.
         if phase == .idle {
             try await begin()
         }
+        try await resumeOrdinaryActivity(intentIsCurrent: current)
+        guard !registeredReadRetired, registeredTokenIsCurrent?() != false else { throw CancellationError() }
+        try custody.beginOrdinaryWake(token: hostToken)
+        defer { custody.finishOrdinaryWakePreparation() }
         let role = try await custody.verifyOrdinaryHostWakeRole(installation: installation, consentRevision: consentRevision,
-            consentGeneration: consentGeneration, intentIsCurrent: current)
+            consentGeneration: consentGeneration, consentEpoch: consentEpoch, intentIsCurrent: current)
         let origin = try await custody.verifyOrdinaryHostWakeOrigin(role: role, consentGeneration: consentGeneration,
-            intentIsCurrent: current)
-        try await custody.retainOrdinaryLiveActivityWake(role: role, origin: origin, hostToken: hostToken, isCurrent: current)
+            consentEpoch: consentEpoch, intentIsCurrent: current)
+        try await custody.retainOrdinaryLiveActivityWake(role: role, origin: origin, hostToken: hostToken,
+            consentGeneration: consentGeneration, consentEpoch: consentEpoch, isCurrent: current)
         registeredTokenIsCurrent = tokenIsCurrent
     }
     /// An OS hint may read only an already transferred warm original. It never
@@ -246,9 +272,9 @@ import UIKit
     var firstKeySurfaceData: String { custody.firstKeySurfaceData }
     var firstKeyPairSourceIsCurrent: Bool { custody.firstKeyPairSourceIsCurrent }
 
-    func confirmPairedLiveActivityReadiness(revision: Int64, platform: String, environment: String,
+    func confirmPairedLiveActivityReadiness(expected: DJConnectClient.LiveActivityPushConsent, platform: String, environment: String,
         intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> DJConnectClient.PairedLiveActivityReadiness {
-        try await custody.confirmPairedLiveActivityReadiness(revision: revision, platform: platform,
+        try await custody.confirmPairedLiveActivityReadiness(expected: expected, platform: platform,
             environment: environment, intentIsCurrent: intentIsCurrent)
     }
     var originalPurposeContext: DirectRichReadCustody.OriginalPurposeContext? { custody.originalPurposeContext }

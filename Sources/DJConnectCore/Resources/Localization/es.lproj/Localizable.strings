@@ -1391,6 +1391,7 @@
 "ui.session.history.silence" = "Momento de DJ intencionadamente silencioso";
 
 "ui.session.history.contribution_unavailable" = "Esta contribución del DJ ya no está disponible.";
+"ui.session.moment.notification_from_dj" = "Tu %@ tiene una aportación para ti";
 
 "ui.session.history.source_revision" = "Versión de la fuente";
 

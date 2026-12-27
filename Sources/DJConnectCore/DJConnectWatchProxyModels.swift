@@ -116,6 +116,43 @@ public struct DJConnectWatchWidgetConsent: Codable, Equatable, Sendable {
             purpose == "paired_watch_widget_v1:track_cover_locked_display"
     }
 
+    /// The foreground observation fences pixels. A mood change alone does
+    /// not replace the independently authorized Watch grant or its lifetime.
+    public struct Observation: Equatable, Sendable {
+        public let owner: String
+        public let binding: String
+        public let pairing: String
+        public let session: String
+        public let moodRevision: Int?
+
+        public init(owner: String, binding: String, pairing: String, session: String, moodRevision: Int?) {
+            self.owner = owner
+            self.binding = binding
+            self.pairing = pairing
+            self.session = session
+            self.moodRevision = moodRevision
+        }
+
+        public func sharesGrantScope(with previous: Self?) -> Bool {
+            guard let previous else { return false }
+            return owner == previous.owner && binding == previous.binding &&
+                pairing == previous.pairing && session == previous.session
+        }
+
+        public enum Change: Equatable, Sendable { case replaceScope, refreshMood, unchanged, stale }
+
+        public func change(from previous: Self?) -> Change {
+            guard sharesGrantScope(with: previous) else { return .replaceScope }
+            if previous?.moodRevision == moodRevision { return .unchanged }
+            guard let moodRevision, moodRevision > (previous?.moodRevision ?? -1) else { return .stale }
+            return .refreshMood
+        }
+
+        public func acceptsFrame(mood: Int, sequence: Int, previousSequence: Int?) -> Bool {
+            (moodRevision == nil || mood == moodRevision) && sequence >= (previousSequence ?? 0)
+        }
+    }
+
     /// Local intent awaiting the Watch's own authoritative Core revision.
     public struct PushChoice: Codable, Sendable {
         public let pairing: String

@@ -1195,6 +1195,14 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         }
     }
 
+    func isShowingNotificationMoment(_ intent: DJConnectWatchMomentOpenIntent) -> Bool {
+        guard let target = notificationMomentTarget, openTarget == target,
+              target.sessionID == intent.sessionID else { return false }
+        return timelines[target.sessionID]?.entries.contains {
+            $0.reference == target && $0.kind == .djMoment && $0.momentID == intent.momentID
+        } == true
+    }
+
     func openNotificationMoment(_ intent: DJConnectWatchMomentOpenIntent, isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
         await openSession(sessionID: intent.sessionID, entryID: nil, navigate: true, notificationMomentID: intent.momentID, isCurrent: isCurrent) {
             try await $0.openRetainedMomentSession(.init(sessionID: intent.sessionID, momentID: intent.momentID))
@@ -1503,6 +1511,7 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         do {
             let response = try await host.withHomeAssistantClient(allowsOperationReplay: false, notifiesTransportFailure: false) {
                 guard isCurrent(), captured == self.epoch, self.ownerScope == owner else { throw CancellationError() }
+                host.rememberAskDJReplyOrigin(id)
                 return try await $0.sendSessionConversation(payload)
             }
             guard isCurrent(), captured == epoch, ownerScope == owner else { throw CancellationError() }
@@ -1570,6 +1579,7 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         let captured = turn.requestEpoch, archives = archiveGeneration
         do {
             let payload = turn.payload
+            host.rememberAskDJReplyOrigin(turn.id)
             let response = try await host.withHomeAssistantClient(allowsOperationReplay: false, notifiesTransportFailure: false) {
                 try await $0.sendSessionConversation(payload)
             }
@@ -1600,6 +1610,7 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
                 try await host.requireHADeviceSpeech(client: $0, language: payload.language ?? "en")
                 guard !host.deviceSTTEnabled, captured == self.epoch, self.voiceClientID == id,
                       !Task.isCancelled else { throw CancellationError() }
+                host.rememberAskDJReplyOrigin(id)
                 return try await $0.sendSessionVoice(wavData: data, context: context, clientMessageID: id, language: payload.language ?? "en",
                                               mood: payload.mood, djStyle: payload.djStyle, musicDNAKey: payload.musicDNAKey)
             }
@@ -1658,6 +1669,7 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
         do {
             let payload = host.profileConversationPayload(text: text, clientMessageID: clientMessageID, context: currentContext())
             selectedEntry = nil
+            host.rememberAskDJReplyOrigin(clientMessageID)
             let response = try await host.withHomeAssistantClient(allowsOperationReplay: false) { try await $0.sendSessionConversation(payload) }
             guard captured == epoch else { throw CancellationError() }
             try await accept(response, fallback: nil, apply: false, historicalGeneration: archives)
@@ -1969,6 +1981,10 @@ public final class DJConnectSessionHistoryModel: ObservableObject {
     private func currentContext() -> DJConnectConversationContext {
         .init(sessionID: host?.activeDJSession?.sessionID, selectedEntry: selectedEntry)
     }
+    func reportUnavailableAskDJReply() {
+        navigationErrorKey = "ui.ask_dj.answer.retained_unavailable"
+    }
+
     func reportMomentNotificationUnavailable() {
         // Keep any more specific authorized read failure already shown.
         if navigationErrorKey == nil { navigationErrorKey = "ui.moments.notification_unavailable" }

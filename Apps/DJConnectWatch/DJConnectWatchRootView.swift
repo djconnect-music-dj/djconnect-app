@@ -6485,7 +6485,7 @@ private struct DJConnectWatchMomentNotificationView: View {
     @State private var isLoading = true
 
     private var original: DJConnectMoment? {
-        guard intent.isPending(), let session = state.current()?.session, session.id == intent.sessionID else { return nil }
+        guard intent.canRequestOriginalHistory(), let session = state.current()?.session, session.id == intent.sessionID else { return nil }
         let current = session.broadcast.nativeCurrentMoment(at: Date(), spotifyAttributionAvailable: true)
         return ([current].compactMap { $0 } + session.broadcast.nativeFlowMoments(at: Date())).first { $0.id == intent.momentID }
     }
@@ -6541,12 +6541,12 @@ private struct DJConnectWatchMomentNotificationView: View {
             isLoading = true
             defer { isLoading = false }
             await model.refreshForegroundSession(force: true)
-            guard !Task.isCancelled, intent.isPending(), original == nil,
+            guard !Task.isCancelled, intent.canRequestOriginalHistory(), original == nil,
                   let binding = state.current()?.settings.binding else { return }
             originalBinding = binding
             let entry = await model.loadOriginalHistoryEntry(
                 .init(binding: binding, sessionID: intent.sessionID, originalID: intent.momentID), isMoment: true)
-            if intent.isPending(), !Task.isCancelled, let entry, entry.kind == .djMoment,
+            if intent.canRequestOriginalHistory(), !Task.isCancelled, let entry, entry.kind == .djMoment,
                entry.sessionID == intent.sessionID, entry.momentID == intent.momentID {
                 retained = entry
             }

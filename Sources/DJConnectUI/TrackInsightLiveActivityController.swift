@@ -57,7 +57,7 @@ enum DJConnectSessionSurfaceActivityController {
             guard #available(iOS 17.2, *), currentPlaybackFrame == frame else { return false }
             let content = activity.content
             guard content.state.directActivityPlayback == frame else { return false }
-            await activity.update(content, timestamp: frame.observedAt)
+            await activity.update(content, timestamp: frame.artworkRedrawTimestamp)
             return true
         }
         var canFillInitialPlayback: Bool {
@@ -207,7 +207,7 @@ enum DJConnectSessionSurfaceActivityController {
             withdrawPush(activity)
             await activity.end(nil, dismissalPolicy: .immediate)
         }
-        if retained { return "Session Live Activity retained; reason=newer_registered_playback" }
+        if retained { return "Session Live Activity retained; reason=current_native_target" }
         return activities.isEmpty ? nil : "Session Live Activity ended by app; reason=\(reason)"
     }
     static func sync(snapshot: DJConnectSessionSurfaceSnapshot?, presentationID: String?,

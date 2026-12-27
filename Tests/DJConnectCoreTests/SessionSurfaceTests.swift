@@ -559,6 +559,24 @@ private func decodeDirectActivityWire(_ wire: [String:Any]) throws -> DJConnectS
     }
 }
 
+@Test func directActivityArtworkRedrawUsesTheMatchingPushTimestamp() throws {
+    var wire = directActivityWire()
+    let legacy = try #require(decodeDirectActivityWire(wire).directActivityPlayback)
+    #expect(legacy.artworkRedrawTimestamp == legacy.observedAt)
+    let pushTime = directActivitySample / 1000 + 2
+    wire["activity_update_timestamp"] = pushTime
+    let snapshot = try decodeDirectActivityWire(wire)
+    let frame = try #require(snapshot.directActivityPlayback)
+    #expect(frame.artworkRedrawTimestamp == Date(timeIntervalSince1970: Double(pushTime)))
+    #expect(frame.trackTimer == legacy.trackTimer)
+    #expect(frame.expiresAt == legacy.expiresAt)
+    #expect(try JSONDecoder().decode(DJConnectSessionSurfaceSnapshot.self, from: JSONEncoder().encode(snapshot)) == snapshot)
+    for invalid: Any in [NSNull(), true, pushTime - 3, pushTime + 60] {
+        wire["activity_update_timestamp"] = invalid
+        #expect(throws: (any Error).self) { try decodeDirectActivityWire(wire) }
+    }
+}
+
 @Test func directActivityPlaybackOnlyRendersExactStatusPermissionAndOriginalWindow() throws {
     let snapshot = try decodeDirectActivityWire(directActivityWire())
     let frame = try #require(snapshot.directActivityPlayback)

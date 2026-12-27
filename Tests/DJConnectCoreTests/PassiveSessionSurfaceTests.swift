@@ -1438,6 +1438,12 @@ private func passiveProgressV3Response(at now: Date? = nil) throws -> DJConnectP
 @Test func widgetPreparationRequiresANewAcknowledgmentOnTheVerifiedOrigin() throws {
     let previous = try #require(URL(string: "https://previous.example.test"))
     let replacement = try #require(URL(string: "https://replacement.example.test"))
+    let local = try #require(URL(string: "http://local.example.test"))
+    #expect(!WidgetSurfacePreparation.canEnroll(clientURL: local, verifiedOrigin: nil))
+    #expect(!WidgetSurfacePreparation.canEnroll(clientURL: local, verifiedOrigin: local))
+    #expect(!WidgetSurfacePreparation.canEnroll(clientURL: previous, verifiedOrigin: nil))
+    #expect(!WidgetSurfacePreparation.canEnroll(clientURL: previous, verifiedOrigin: replacement))
+    #expect(WidgetSurfacePreparation.canEnroll(clientURL: replacement, verifiedOrigin: replacement))
     var preparation = WidgetSurfacePreparation(source: "paired-session-consent", operation: "original-operation")
     #expect(!preparation.isAcknowledged(source: preparation.source, on: previous))
     #expect(preparation.work(source: preparation.source, on: replacement) == .enroll)
@@ -1631,6 +1637,13 @@ func widgetTrackTransitionsPublishFreshContentAndClearOnForbiddenRead() async th
     #expect(DJConnectActivityPlaybackCover.image(for: push, in: shared, at: now) == png)
     #expect(DJConnectActivityPlaybackCover.image(for: other, in: shared, at: now) == nil)
     #expect(DJConnectActivityPlaybackCover.image(for: push, in: shared, at: now.addingTimeInterval(31)) == nil)
+    #expect(!DJConnectActivityPlaybackCover.needsRead(for: push, in: shared, at: now, registeredWake: false))
+    #expect(DJConnectActivityPlaybackCover.needsRead(for: push, in: shared, at: now, registeredWake: true))
+    fields["expires_at_ms"] = .integer(ms + 60_000)
+    try decodeCover(fields).store(for: push, in: shared, at: now)
+    #expect(!DJConnectActivityPlaybackCover.needsRead(for: push, in: shared, at: now, registeredWake: true))
+    #expect(DJConnectActivityPlaybackCover.image(for: push, in: shared, at: now.addingTimeInterval(31)) == png)
+    #expect(DJConnectActivityPlaybackCover.image(for: push, in: shared, at: now.addingTimeInterval(61)) == nil)
     for key in ["activity_id", "presentation_generation", "registration_operation_id", "item_id", "revision", "bytes_sha256", "extra"] {
         var changed = fields
         changed[key] = .string("wrong")

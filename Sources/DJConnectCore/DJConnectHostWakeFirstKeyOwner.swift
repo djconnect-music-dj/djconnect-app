@@ -94,11 +94,11 @@ import DeviceCheck
     }
 
     /// Called only from the foreground AppModel owning the active Activity.
-    /// The revision is an expectation checked against the exact authenticated
+    /// The receipt is an expectation checked against the exact authenticated
     /// pairing. A local choice or decoded payload alone cannot start the SDK.
     public func pairedLiveActivityOptInRequestsFirstKey(runtime: DJConnectDirectSessionRuntime,
-        expectedConsentRevision: Int64, intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) {
-        guard acceptsPairedLiveActivityOptIn, task == nil, intentIsCurrent(), expectedConsentRevision > 0,
+        expectedConsent: DJConnectClient.LiveActivityPushConsent, intentIsCurrent: @escaping @MainActor @Sendable () -> Bool) {
+        guard acceptsPairedLiveActivityOptIn, task == nil, intentIsCurrent(), expectedConsent.enabled,
               runtime.firstKeySurfaceData == DJConnectPassiveSurface.liveActivity.rawValue,
               runtime.firstKeyPairSourceIsCurrent,
               let actual = try? ActualHost.capture(pairedLiveActivity: true),
@@ -107,7 +107,7 @@ import DeviceCheck
         startFirstKey(runtimes: [runtime], expected: [.liveActivity], actual: actual,
             apnsEnvironment: environment, namespace: .pairedLiveActivity, intentIsCurrent: intentIsCurrent,
             beforePrepare: {
-                try await runtime.confirmPairedLiveActivityReadiness(revision: expectedConsentRevision,
+                try await runtime.confirmPairedLiveActivityReadiness(expected: expectedConsent,
                     platform: actual.platform, environment: environment, intentIsCurrent: intentIsCurrent)
             })
     }

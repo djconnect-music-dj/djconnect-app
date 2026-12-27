@@ -60,6 +60,13 @@ import DJConnectCore
         // the genuine original source and actual OS Activity/cache choice.
         var canStartStatus: Bool { isCurrent && owner?.foreground == true && owner?.awaitingForegroundConfirmation == false && dispatchCapture != nil }
         var privateFieldsSuppressed: Bool { owner?.privateFieldsSuppressed != false }
+        /// Keeps the original OS handle while enrollment completes. This grants no
+        /// content publication or new Activity request after the snapshot expires.
+        func retainsActivityDuringEnrollment(presentationID: String, generation: String) -> Bool {
+            isCurrent && !privateFieldsSuppressed && owner?.scope != nil &&
+                owner?.presentationID == presentationID && originalPresentationGeneration == generation
+        }
+
         /// Negative-only guard against retiring a newer OS update when an older
         /// local timer fires. This never renews a frame or creates a native owner.
         func retainsNewerPlayback(_ frame: DJConnectDirectActivityPlayback,
@@ -132,6 +139,25 @@ import DJConnectCore
 /// The foreground settings view is suspended on lock. A previously registered
 /// background wake can continue only for the same retained valid session.
 enum ActivityArtworkReadPolicy {
+    /// Local to a single bounded read. A denial is final for that frame.
+    struct WakeFrames {
+        let generation: String
+        private(set) var deniedThrough: Int64 = 0
+
+        func permits(_ revision: Int64, generation: String) -> Bool {
+            self.generation == generation && revision > deniedThrough
+        }
+
+        mutating func reject(_ revision: Int64) {
+            deniedThrough = max(deniedThrough, revision)
+        }
+    }
+
+    static func transient(_ code: URLError.Code) -> Bool {
+        [.networkConnectionLost, .notConnectedToInternet, .timedOut,
+         .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed].contains(code)
+    }
+
     static func allows(foreground: Bool, settingsActive: Bool, registeredWake: Bool,
                        paired: Bool, consentCurrent: Bool, sessionBound: Bool) -> Bool {
         paired && consentCurrent && sessionBound &&

@@ -224,6 +224,8 @@ public struct DJConnectHistoryEntry: Codable, Equatable, Sendable, Identifiable 
     public var momentID: String?
     public var momentType: String?
     public var persona: String?
+    /// Mood recorded when the original contribution was made.
+    public var mood: String?
     public var summary: String?
     public var title: String? = nil
     public var musicOrigin: DJConnectMusicOrigin? = nil
@@ -328,7 +330,7 @@ public struct DJConnectHistoryEntry: Codable, Equatable, Sendable, Identifiable 
         case historicalViewOnly = "historical_view_only", currentDisplayAllowed = "current_display_allowed"
         case entryID = "entry_id", sessionID = "session_id", order, kind, occurredAt = "occurred_at", retainedUntil = "retained_until"
         case text, playback, turnID = "turn_id", clientMessageID = "client_message_id", originMessageID = "origin_message_id"
-        case role, inputType = "input_type", context, momentID = "moment_id", momentType = "moment_type", persona, summary
+        case role, inputType = "input_type", context, momentID = "moment_id", momentType = "moment_type", persona, mood, summary
         case archiveBasis = "archive_basis", sourceAttribution = "source_attribution"
         case sources, contentState = "content_state", unavailableReason = "unavailable_reason", speechAvailable = "speech_available"
         case requiresSpotifyAttribution = "requires_spotify_attribution", openAction = "open_action", highlights
@@ -353,6 +355,7 @@ public struct DJConnectHistoryEntry: Codable, Equatable, Sendable, Identifiable 
         try c.encodeIfPresent(momentID, forKey: .momentID)
         try c.encodeIfPresent(momentType, forKey: .momentType)
         try c.encodeIfPresent(persona, forKey: .persona)
+        try c.encodeIfPresent(mood, forKey: .mood)
         try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(title, forKey: .title)
         try c.encodeIfPresent(optionalUserRequested, forKey: .optionalUserRequested)
