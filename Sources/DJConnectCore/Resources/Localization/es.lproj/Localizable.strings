@@ -129,7 +129,7 @@
 "ui.enable.voice.activation.321a28" = "Enable Voice Activation";
 "ui.not.now.b1e535" = "Not Now";
 "ui.update.required" = "Update Required";
-"ui.open.djconnect.update.page" = "Open DJConnect Update Page";
+"ui.open.djconnect.update.page" = "Ir a la página de actualización";
 "ui.the.app.may.have.crashed" = "The app may have crashed";
 "ui.version" = "Version";
 "ui.copy.logs" = "Copy Logs";
@@ -815,8 +815,7 @@
 "ui.djconnect.uses.the.camera.only.to.scan.the.pairing.qr" = "DJConnect uses the camera only to scan the pairing QR code from Home Assistant or Apple Watch. Nothing is recorded or stored.";
 "ui.scan.the.djconnect.qr.code.shown.by.home.assistant" = "Scan the DJConnect QR code shown by Home Assistant.";
 "ui.start.hands.free.with.hey.dj.while.djconnect.is.open" = "Start hands-free with \"Hey DJ\" while DJConnect is open. Microphone and speech recognition permission may be requested.";
-"ui.update.djconnect.before.continuing" = "Update DJConnect before continuing.";
-"ui.playback.queue.playlists.output.selection.and.voice.controls.are.blocked" = "Playback, queue, playlists, output selection and voice controls are blocked until the app and Home Assistant integration are compatible.";
+"ui.update.required.explanation" = "Para seguir usando DJConnect, actualiza la aplicación o la integración de DJConnect en Home Assistant. En la página de actualización encontrarás los pasos.";
 "ui.you.can.share.redacted.diagnostics.by.opening.a.github.issue" = "You can share logs if you want to. Nothing is uploaded automatically.";
 "ui.setup.runs.through.home.assistant.spotify.playback.requires.spotify.premium" = "Setup and music playback run through Home Assistant.";
 "ui.control.playback.volume.and.the.active.output.from.the.main" = "Control playback, volume and the active output from the main screen.";

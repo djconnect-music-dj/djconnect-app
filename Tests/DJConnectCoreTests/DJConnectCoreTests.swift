@@ -11288,7 +11288,7 @@ func transportFallsBackFromLocalToRemoteAfterPairing(device: String) async throw
     #expect(view.contains("WatchWidgetGalleryBrandPreview(family: family)"))
     #expect(view.contains("entry.isGalleryPreview, family == .accessoryRectangular"))
     #expect(view.contains(".widgetURL(entry.isGalleryPreview ? nil :"))
-    #expect(preview.contains(#"Image("BrandHeadset")"#))
+    #expect(preview.contains(#"Image("WatchWidgetBrandHeadset")"#))
     #expect(preview.contains(#"Text("DJConnect")"#))
     #expect(preview.contains(#"localized(key: "brand.tagline")"#))
     #expect(preview.contains("case .accessoryRectangular:"))

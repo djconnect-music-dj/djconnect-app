@@ -129,7 +129,7 @@
 "ui.enable.voice.activation.321a28" = "Stemactivatie inschakelen";
 "ui.not.now.b1e535" = "Niet nu";
 "ui.update.required" = "Update vereist";
-"ui.open.djconnect.update.page" = "Open DJConnect updatepagina";
+"ui.open.djconnect.update.page" = "Naar de updatepagina";
 "ui.the.app.may.have.crashed" = "De app is mogelijk gecrasht";
 "ui.version" = "Versie";
 "ui.copy.logs" = "Logs kopiëren";
@@ -815,8 +815,7 @@
 "ui.djconnect.uses.the.camera.only.to.scan.the.pairing.qr" = "DJConnect gebruikt de camera alleen om de koppel-QR-code van Home Assistant te scannen. Er wordt niets opgenomen of opgeslagen.";
 "ui.scan.the.djconnect.qr.code.shown.by.home.assistant" = "Scan de DJConnect QR-code die Home Assistant toont.";
 "ui.start.hands.free.with.hey.dj.while.djconnect.is.open" = "Start handsfree met \"Hey DJ\" terwijl DJConnect open is. Microfoon- en spraakherkenningstoestemming kunnen worden gevraagd.";
-"ui.update.djconnect.before.continuing" = "Update DJConnect voordat je verdergaat.";
-"ui.playback.queue.playlists.output.selection.and.voice.controls.are.blocked" = "Playback, wachtrij, afspeellijsten, uitvoerapparaat en stemfuncties zijn geblokkeerd totdat de app en Home Assistant-integratie compatibel zijn.";
+"ui.update.required.explanation" = "Werk de DJConnect-app of de DJConnect-integratie in Home Assistant bij om verder te gaan. Op de updatepagina vind je de stappen.";
 "ui.you.can.share.redacted.diagnostics.by.opening.a.github.issue" = "Je kunt logs delen als je dat wilt. Er wordt niets automatisch geüpload.";
 "ui.setup.runs.through.home.assistant.spotify.playback.requires.spotify.premium" = "Muziekbediening loopt via Home Assistant.";
 "ui.control.playback.volume.and.the.active.output.from.the.main" = "Bedien playback, volume en het actieve uitvoerapparaat vanaf het hoofdscherm.";
