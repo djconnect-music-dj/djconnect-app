@@ -126,7 +126,7 @@ private struct SessionComplicationView: View {
                     .accessibilityElement(children: .combine)
                 } else {
                 HStack(spacing: 6) {
-                    Image("BrandHeadset")
+                    Image("WatchWidgetBrandHeadset")
                         .resizable()
                         .scaledToFit()
                         .frame(width: 26, height: 26)
@@ -171,7 +171,7 @@ private struct WatchWidgetGalleryBrandPreview: View {
     @Environment(\.widgetRenderingMode) private var renderingMode
 
     private var mark: some View {
-        Image("BrandHeadset")
+        Image("WatchWidgetBrandHeadset")
             .renderingMode(renderingMode == .fullColor ? .original : .template)
             .resizable()
             .scaledToFit()

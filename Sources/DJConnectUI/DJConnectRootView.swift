@@ -1511,6 +1511,9 @@ public struct DJConnectRootView: View {
                 .tint(.white)
                 .accentColor(.white)
                 .interactiveDismissDisabled(true)
+                .presentationBackground {
+                    DJConnectCanvasBackground()
+                }
         case .pairing:
             PairingSheetView(model: model)
                 .tint(.white)
@@ -3222,6 +3225,25 @@ private struct UpdateRequiredView: View {
     private let websiteURL = URL(string: "https://djconnect.dev/start")!
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView {
+                content
+                    .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 22) {
+            AboutBanner()
+            updateCard
+        }
+        .padding(28)
+        .frame(minWidth: djConnectDialogMinimumWidth, idealWidth: 520, maxWidth: 620)
+    }
+
+    private var updateCard: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(spacing: 16) {
                 DJConnectHeroGlyph(systemImage: "arrow.down.app.fill")
@@ -3231,14 +3253,9 @@ private struct UpdateRequiredView: View {
                     .accessibilityAddTraits(.isHeader)
             }
             .frame(maxWidth: .infinity)
-            Text(model.updateRequiredMessage ?? localizedKey(model.language, "ui.update.djconnect.before.continuing"))
-                .foregroundStyle(.secondary)
+            Text(localizedKey(model.language, "ui.update.required.explanation"))
+                .foregroundStyle(.white.opacity(0.9))
                 .fixedSize(horizontal: false, vertical: true)
-
-            Text(localizedKey(model.language, "ui.playback.queue.playlists.output.selection.and.voice.controls.are.blocked"))
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
 
             Link(destination: websiteURL) {
                 Label(localizedKey(model.language, "ui.open.djconnect.update.page"), systemImage: "safari")
@@ -3248,9 +3265,8 @@ private struct UpdateRequiredView: View {
             .controlSize(.large)
         }
         .padding(24)
+        .frame(maxWidth: .infinity)
         .djSessionFrostedSurface()
-        .padding(28)
-        .frame(minWidth: djConnectDialogMinimumWidth, idealWidth: 520, maxWidth: 620)
     }
 }
 
