@@ -329,6 +329,35 @@ func personaMarkRemainsWithinSquareAndWideIconBounds(size: CGFloat) {
     }
 }
 
+@Test(.isolatedClientResources, arguments: [40, 120])
+@MainActor func notificationDJCardCentersAvatarAndDetail(_ detailHeight: Int) throws {
+    let avatarSide = DJConnectCardAppearance.currentDJAvatarSize
+    let inset = DJConnectCardAppearance.currentDJInset
+    let renderer = ImageRenderer(content: SessionCurrentDJCardLayout(sessionID: "notification", expansion: 1,
+        hasDetail: true, heldSize: nil, contentAlignment: .center) {
+        Color.red.frame(width: avatarSide, height: avatarSide)
+        Color.green.frame(height: CGFloat(detailHeight))
+    })
+    renderer.proposedSize = .init(width: 350, height: nil)
+    renderer.scale = 1
+    let tiff = try #require(renderer.nsImage?.tiffRepresentation)
+    let bitmap = try #require(NSBitmapImageRep(data: tiff))
+    let midpoint = bitmap.pixelsHigh / 2
+
+    func paintedRows(at x: Int) -> [Int] {
+        (0..<bitmap.pixelsHigh).filter { (bitmap.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.9 }
+    }
+
+    let avatarRows = paintedRows(at: Int(inset + avatarSide / 2))
+    let detailRows = paintedRows(at: 300)
+    #expect(avatarRows.count == Int(avatarSide))
+    #expect(detailRows.count == detailHeight)
+    let avatarTop = try #require(avatarRows.first)
+    let detailTop = try #require(detailRows.first)
+    #expect(avatarTop + avatarRows.count / 2 == midpoint)
+    #expect(detailTop + detailRows.count / 2 == midpoint)
+}
+
 @Test(.isolatedClientResources) @MainActor func personaOffscreenGeometryFitsANarrowerPaneWithoutBorrowingOldWidth() throws {
     let renderer = ImageRenderer(content: SessionCurrentDJCardLayout(sessionID: "current", expansion: 1, hasDetail: false,
         heldSize: CGSize(width: 1000, height: 240)) {

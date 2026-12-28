@@ -2191,6 +2191,9 @@ public final class DJConnectAppModel: ObservableObject {
     private var neutralPairedTransportTask: Task<Void, Never>?
     private var pendingActivityTransportRefresh = false
     private var neutralPairedTransportRetryAfter: ContinuousClock.Instant?
+    #if os(macOS)
+    private var macAlertTransportRetryTask: Task<Void, Never>?
+    #endif
     private var ordinaryAlertConsentTask: Task<Void, Never>?
     private var ordinaryAlertConsentNeedsReconcile = false
     private var ordinaryAlertChoiceEpoch = UUID()
@@ -5095,6 +5098,10 @@ public final class DJConnectAppModel: ObservableObject {
 
     public func markInactiveSession(enteringBackground: Bool = true) {
         withdrawForegroundPrivateViews(enteringBackground: enteringBackground)
+        #if os(macOS)
+        macAlertTransportRetryTask?.cancel()
+        macAlertTransportRetryTask = nil
+        #endif
         automaticSurfaceDiscovery.bind(nil)
         askDJHelpRuntimeGeneration = UUID()
         cancelAskDJTextSubmissions()
@@ -13828,8 +13835,7 @@ public final class DJConnectAppModel: ObservableObject {
         let discoverAlerts = Self.usesAlertDiscovery(activityEpoch: activityEpoch,
             askDJ: askDJNotificationsEnabled, moments: momentNotificationsEnabled)
         let client = DJConnectClient(baseURL: origin, identity: identity, tokenStore: tokenStore)
-        guard client.supportsNeutralPairedTransport,
-              neutralPairedTransportRetryAfter.map({ ContinuousClock.now >= $0 }) ?? true else { return }
+        guard client.supportsNeutralPairedTransport else { return }
         let pairingAttempt = pairingTaskGeneration
         let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
@@ -13838,11 +13844,22 @@ public final class DJConnectAppModel: ObservableObject {
                 self.pairingStatus == .paired && self.pairingTaskGeneration == pairingAttempt &&
                 self.nativePushConsentPairing == pairing && self.neutralHTTPSOriginForVerification(pairing: pairing) == origin
         }
+        if let retryAfter = neutralPairedTransportRetryAfter, retryAfter > ContinuousClock.now {
+            #if os(macOS)
+            scheduleMacAlertTransportRetry(after: retryAfter, isCurrent: current)
+            #endif
+            return
+        }
         pendingActivityTransportRefresh = false
         neutralPairedTransportRetryAfter = ContinuousClock.now.advanced(by: .seconds(120))
         neutralPairedTransportTask = Task { [weak self] in
             defer {
                 self?.neutralPairedTransportTask = nil
+                #if os(macOS)
+                if let self, let retryAfter = self.neutralPairedTransportRetryAfter {
+                    self.scheduleMacAlertTransportRetry(after: retryAfter, isCurrent: current)
+                }
+                #endif
                 #if os(iOS) && canImport(ActivityKit)
                 if self?.pendingActivityTransportRefresh == true { self?.refreshNeutralPairedTransport() }
                 if current() { self?.reconcileLiveActivityEnrollment() }
@@ -13906,6 +13923,35 @@ public final class DJConnectAppModel: ObservableObject {
         }
         #endif
     }
+
+    #if os(macOS)
+    private var macAlertNeedsTransport: Bool {
+        guard askDJNotificationsEnabled || momentNotificationsEnabled else { return false }
+        let evidence = ordinaryAlertReadback
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        guard let evidence, evidence.scope == currentOrdinaryAlertReadbackScope,
+              evidence.confirmation.expiresAtMilliseconds > now else { return true }
+        return (askDJNotificationsEnabled && !evidence.confirmation.channels.contains(.askDJ))
+            || (momentNotificationsEnabled && !evidence.confirmation.channels.contains(.moments))
+    }
+
+    private func scheduleMacAlertTransportRetry(after earliest: ContinuousClock.Instant,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) {
+        guard isCurrent(), macAlertNeedsTransport else { return }
+        macAlertTransportRetryTask?.cancel()
+        let deadline = max(earliest, ContinuousClock.now.advanced(by: .seconds(5)))
+        let ownerEpoch = sessionHistory.responseEpoch
+        macAlertTransportRetryTask = Task { [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline) }
+            catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.macAlertTransportRetryTask = nil
+            guard isCurrent(), self.sessionHistory.responseEpoch == ownerEpoch,
+                  self.macAlertNeedsTransport else { return }
+            self.refreshNeutralPairedTransport()
+        }
+    }
+    #endif
 
     private func logPushRegistrationFailure(_ stage: String, _ error: Error) {
         guard !(error is CancellationError) else { return }

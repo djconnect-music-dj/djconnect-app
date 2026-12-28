@@ -1075,6 +1075,14 @@ public struct DJConnectRootView: View {
                 pushSetupSession = nil
             }
         }
+        #if os(iOS)
+        .fullScreenCover(isPresented: notificationMomentBinding) {
+            if let target = presentedNotificationMoment {
+                notificationMomentCard(target)
+                    .interactiveDismissDisabled()
+            }
+        }
+        #endif
         .djConnectPopup(item: rootSheetBinding, onDismiss: applyFirstSessionPushChoices) { sheet in
             rootSheetView(sheet)
             #if os(iOS)
@@ -1403,8 +1411,27 @@ public struct DJConnectRootView: View {
     }
 
     #endif
+    #if os(iOS)
+    private var presentedNotificationMoment: DJConnectSessionEntryReference? {
+        guard activeRootSheet == .sessionHistory, let target = history.openTarget,
+              history.notificationMomentTarget == target else { return nil }
+        return target
+    }
+
+    private var notificationMomentBinding: Binding<Bool> {
+        Binding(get: { presentedNotificationMoment != nil }, set: { presented in
+            if !presented, presentedNotificationMoment != nil { closeSessionHistory() }
+        })
+    }
+    #endif
+
     private var rootSheetBinding: Binding<DJConnectRootSheet?> {
-        rendezvousOwnedSheetBinding(current: { activeRootSheet }, rendezvous: .rendezvous,
+        rendezvousOwnedSheetBinding(current: {
+            #if os(iOS)
+            if presentedNotificationMoment != nil { return nil }
+            #endif
+            return activeRootSheet
+        }, rendezvous: .rendezvous,
             dismissRendezvous: model.rendezvousPresentationDismissal(),
             dismissOther: { dismiss(rootSheet: $0) })
     }
@@ -1602,60 +1629,56 @@ public struct DJConnectRootView: View {
         let expiry = entry.flatMap { DJConnectHistoryEntry.date($0.retainedUntil) }
         let refreshDates = [now] + [expiry].compactMap { $0 }.filter { $0 > now }
         let cardInset: CGFloat = 4
-        return NavigationStack {
-            TimelineView(.explicit(refreshDates)) { context in
-                let retainedEntry = entry.flatMap { $0.isRetained(at: context.date) ? $0 : nil }
-                let theme = DJConnectSessionMoodTheme(sessionMood: retainedEntry?.mood)
-                ZStack {
-                    if theme == .brand {
-                        DJConnectCanvasBackground()
-                    } else {
-                        DJSessionPinnedMoodBackground(mood: theme.rawValue)
-                            .ignoresSafeArea(.container)
-                    }
-                    ScrollView {
-                        VStack(spacing: djConnectCardSpacing) {
-                            if let retainedEntry {
-                                notificationMomentDJCard(retainedEntry, theme: theme)
-                                    .padding(.horizontal, cardInset)
-                                SessionEntryView(entry: retainedEntry, language: model.language, artworkModel: model,
-                                                 momentTheme: theme, horizontalInset: cardInset)
-                                    .accessibilityIdentifier("notification-moment-card")
-                            } else {
-                                Text(localizedKey(model.language, "ui.session.history.contribution_unavailable"))
-                            }
-                            Button(localizedKey(model.language, "ui.close")) { closeSessionHistory() }
-                                .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
-                                .accessibilityIdentifier("notification-moment-close")
+        return TimelineView(.explicit(refreshDates)) { context in
+            let retainedEntry = entry.flatMap { $0.isRetained(at: context.date) ? $0 : nil }
+            let theme = DJConnectSessionMoodTheme(sessionMood: retainedEntry?.mood)
+            let mood = theme == .brand ? nil : theme.rawValue
+
+            ScrollView {
+                DJSessionGlassGroup {
+                    VStack(spacing: djConnectCardSpacing) {
+                        if let retainedEntry {
+                            notificationMomentDJCard(retainedEntry, mood: mood)
                                 .padding(.horizontal, cardInset)
+                            SessionEntryView(entry: retainedEntry, language: model.language, artworkModel: model,
+                                             horizontalInset: cardInset)
+                                .accessibilityIdentifier("notification-moment-card")
+                        } else {
+                            Text(localizedKey(model.language, "ui.session.history.contribution_unavailable"))
                         }
-                        .padding(djConnectScreenHorizontalPadding)
+                        Button(localizedKey(model.language, "ui.close")) { closeSessionHistory() }
+                            .djConnectButtonStyle(DJConnectButtonStyle(emphasis: .primary, expands: true))
+                            .accessibilityIdentifier("notification-moment-close")
+                            .padding(.horizontal, cardInset)
                     }
+                    .padding(djConnectScreenHorizontalPadding)
                 }
+                .environment(\.djConnectScrollingSurface, true)
+            }
+            .background {
+                DJConnectMainScreenBackground(mood: mood)
+                    .ignoresSafeArea()
             }
         }
-        #if os(iOS)
-        .presentationDetents([.large])
-        .presentationSizing(.page)
-        #else
+        #if os(macOS)
         .frame(minWidth: 500, idealWidth: 900, minHeight: 550, idealHeight: 800)
         #endif
     }
 
-    private func notificationMomentDJCard(_ entry: DJConnectHistoryEntry, theme: DJConnectSessionMoodTheme) -> some View {
+    private func notificationMomentDJCard(_ entry: DJConnectHistoryEntry, mood: String?) -> some View {
         let persona = entry.persona.flatMap(DJConnectSessionPersonaValue.init(rawValue:))
         let djType = persona.map { localizedKey(model.language, $0.localizationKey) } ?? "DJ"
 
         return SessionCurrentDJCard(sessionID: entry.sessionID, state: .expanded,
-                                    mood: theme.rawValue, surfaceTint: theme.swiftUIColors.last) {
-            DJPersonaAvatarView(confirmedMood: theme.rawValue, language: model.language)
+                                    mood: mood, contentAlignment: .center) {
+            DJPersonaAvatarView(confirmedMood: mood, language: model.language)
                 .frame(width: DJConnectCardAppearance.currentDJAvatarSize,
                        height: DJConnectCardAppearance.currentDJAvatarSize)
                 .fixedSize()
                 .accessibilityHidden(true)
         } detail: {
             Text(localizedKey(model.language, "ui.session.moment.notification_from_dj", arguments: djType))
-                .font(.headline)
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
