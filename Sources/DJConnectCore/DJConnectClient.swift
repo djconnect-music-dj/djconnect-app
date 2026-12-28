@@ -66,6 +66,7 @@ final class DJConnectTransportResources: Sendable {
     @TaskLocal static var current = shared
     let artwork = SessionArtworkBudget()
     let passiveAuthorization = SessionArtworkBudget()
+    let passiveRead = SessionArtworkBudget()
     let widgetEnrollment = SessionArtworkBudget()
     let pairedPushVerification = SessionArtworkBudget()
     let speech = SpeechTransferBudget()
@@ -4131,7 +4132,7 @@ public extension DJConnectClient {
             "client_type": identity.clientType.rawValue, "session_id": sessionID, "surface": surface.rawValue, "grant_id": grantID]
         if projectionVersion != 1 { body["projection_version"] = projectionVersion }
         let request = try passiveSurfacePOST(path: "read", body: body)
-        let r = try decoder.decode(DJConnectPassiveSurfaceResponse.self, from: await sessionArtworkTransport.prepare(request))
+        let r = try decoder.decode(DJConnectPassiveSurfaceResponse.self, from: await sessionArtworkTransport.prepare(request, budget: .passiveRead))
         guard r.validates(sessionID: sessionID, surface: surface, projectionVersion: projectionVersion), r.grant_id == grantID else { throw DJConnectError.invalidResponse }
         return r
     }

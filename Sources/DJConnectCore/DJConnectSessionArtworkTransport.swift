@@ -34,10 +34,11 @@ actor SessionArtworkBudget {
 /// Separate credentialed owner transport: redirects, cookies and URLCache are
 /// disabled. Bounded streaming precedes static-image validation and decoding.
 final class DJConnectSessionArtworkTransport: Sendable {
-    enum PreparationBudget { case artwork, widgetEnrollment, pairedPushVerification, passiveAuthorization }
+    enum PreparationBudget { case artwork, widgetEnrollment, pairedPushVerification, passiveAuthorization, passiveRead }
 
     private let budget: SessionArtworkBudget
     private let passiveAuthorizationBudget: SessionArtworkBudget
+    private let passiveReadBudget: SessionArtworkBudget
     private let widgetEnrollmentBudget: SessionArtworkBudget
     private let pairedPushVerificationBudget: SessionArtworkBudget
     private let session: URLSession
@@ -52,6 +53,7 @@ final class DJConnectSessionArtworkTransport: Sendable {
         let resources = DJConnectTransportResources.current
         budget = resources.artwork
         passiveAuthorizationBudget = resources.passiveAuthorization
+        passiveReadBudget = resources.passiveRead
         widgetEnrollmentBudget = resources.widgetEnrollment
         pairedPushVerificationBudget = resources.pairedPushVerification
         self.preparationTaskCreated = preparationTaskCreated
@@ -106,6 +108,7 @@ final class DJConnectSessionArtworkTransport: Sendable {
         case .widgetEnrollment: widgetEnrollmentBudget
         case .pairedPushVerification: pairedPushVerificationBudget
         case .passiveAuthorization: passiveAuthorizationBudget
+        case .passiveRead: passiveReadBudget
         }
         do { try await budget.acquire() }
         catch let error as URLError where selection == .passiveAuthorization && error.code == .resourceUnavailable {

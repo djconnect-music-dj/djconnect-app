@@ -1693,3 +1693,22 @@ func widgetTrackTransitionsPublishFreshContentAndClearOnForbiddenRead() async th
     for _ in 0..<2 { await resources.artwork.release() }
     #expect(model.enabled(.widget))
 }
+
+@Test(.isolatedClientResources) @MainActor func passiveProjectionReadDoesNotWaitForArtworkOrAuthorization() async throws {
+    let response = try passiveCurrentWidgetV4()
+    let payload = try JSONSerialization.data(withJSONObject: passiveResponseObject(response))
+    let wire = PassiveWire { request in
+        #expect(request.url?.path.hasSuffix("/read") == true)
+        return (200, "application/json", payload)
+    }
+    defer { wire.close() }
+    let client = wire.client()
+    let resources = DJConnectTransportResources.current
+    for _ in 0..<2 {
+        try await resources.artwork.acquire()
+        try await resources.passiveAuthorization.acquire()
+    }
+    let read = try await client.readPassiveSurface(sessionID: response.passive_session.session_id,
+                                                    surface: .widget, grantID: response.grant_id, projectionVersion: 4)
+    #expect(read.grant_id == response.grant_id)
+}
