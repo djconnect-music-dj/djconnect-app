@@ -1,10 +1,14 @@
 import Foundation
+#if canImport(DeviceCheck)
+import DeviceCheck
+#endif
 
 /// Operational SDK custody only. A journal phase or successful return is never
 /// a Widget issuer, native clock permission, or restored surface admission.
 @MainActor enum WidgetFirstKeyOperation {
     enum Phase: String, Codable, Sendable {
-        case generationStarted, keyGenerated, attestationStarted, proofReady, registrationStarted, registered
+        case generationStarted, keyGenerated, attestationStarted, attestationRetryable
+        case proofReady, registrationStarted, registered
     }
     struct Record: Codable, Sendable {
         let challenge: DJConnectClient.WidgetFirstKeyChallenge
@@ -64,6 +68,33 @@ import Foundation
         try check(record, ports: ports)
     }
 
+    private static func attestPreparedKey(_ record: inout Record, ports: Ports) async throws {
+        try check(record, ports: ports)
+        guard let key = record.keyIdentifier else { throw Failure.invalidRecord }
+        record.phase = .attestationStarted
+        try ports.save(record)
+        let proof: Data
+        do {
+            proof = try await ports.attestKey(key, record.challenge.clientDataHash)
+        } catch {
+            #if canImport(DeviceCheck)
+            let failure = error as NSError
+            if failure.domain == DCErrorDomain, failure.code == DCError.serverUnavailable.rawValue,
+               !Task.isCancelled, ports.ownerCurrent(), ports.current(record.challenge) {
+                // Apple explicitly permits using these same inputs after a
+                // server outage. An uncertain callback or rejected key stays fenced.
+                record.phase = .attestationRetryable
+                try ports.save(record)
+            }
+            #endif
+            throw error
+        }
+        guard (1...16_384).contains(proof.count) else { throw Failure.invalidRecord }
+        record.proof = proof; record.phase = .proofReady
+        try ports.save(record)
+        try await submitPreparedProof(&record, ports: ports)
+    }
+
     static func run(_ ports: Ports) async throws {
         try Task.checkCancellation()
         guard ports.ownerCurrent() else { throw Failure.closed }
@@ -74,7 +105,8 @@ import Foundation
             try validate(previous)
             let cooldown = previous.replacesUnsubmittedOperationID == nil ? 0 : replacementCooldownMilliseconds
             let (retryAfter, overflow) = previous.challenge.expiresAtMS.addingReportingOverflow(cooldown)
-            let expiredUnsubmitted = [.generationStarted, .keyGenerated, .attestationStarted, .proofReady].contains(previous.phase)
+            let expiredUnsubmitted = [.generationStarted, .keyGenerated, .attestationStarted,
+                                      .attestationRetryable, .proofReady].contains(previous.phase)
                 && previous.receipt == nil && !overflow
                 && ports.canReplaceExpiredUnsubmittedAttempt(previous.challenge, retryAfter)
             let expiredSubmitted = [.registrationStarted, .registered].contains(previous.phase)
@@ -88,6 +120,10 @@ import Foundation
             } else {
                 if previous.phase == .proofReady {
                     try await submitPreparedProof(&previous, ports: ports)
+                    return
+                }
+                if previous.phase == .attestationRetryable {
+                    try await attestPreparedKey(&previous, ports: ports)
                     return
                 }
                 try check(previous, ports: ports)
@@ -115,13 +151,6 @@ import Foundation
               bytes.base64EncodedString() == key else { throw Failure.invalidRecord }
         record.keyIdentifier = key; record.phase = .keyGenerated
         try ports.save(record)
-        try check(record, ports: ports)
-        record.phase = .attestationStarted
-        try ports.save(record)
-        let proof = try await ports.attestKey(key, challenge.clientDataHash)
-        guard (1...16_384).contains(proof.count) else { throw Failure.invalidRecord }
-        record.proof = proof; record.phase = .proofReady
-        try ports.save(record)
-        try await submitPreparedProof(&record, ports: ports)
+        try await attestPreparedKey(&record, ports: ports)
     }
 }

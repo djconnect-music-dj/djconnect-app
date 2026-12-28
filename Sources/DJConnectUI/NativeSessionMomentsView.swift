@@ -325,6 +325,7 @@ struct SessionCurrentDJCardLayout: Layout {
     var expansion: CGFloat
     let hasDetail: Bool
     let heldSize: CGSize?
+    var contentAlignment: VerticalAlignment = .top
     var mediaFirst = false
     var animatableData: CGFloat { get { expansion } set { expansion = newValue } }
     struct Cache {
@@ -356,10 +357,13 @@ struct SessionCurrentDJCardLayout: Layout {
         guard let avatar = subviews.first else { return }
         let inset = DJConnectCardAppearance.currentDJInset
         let side = DJConnectCardAppearance.currentDJAvatarSize
-        avatar.place(at: CGPoint(x: bounds.minX + inset, y: bounds.minY + inset), anchor: .topLeading,
+        let centered = contentAlignment == .center && hasDetail && !mediaFirst
+        let y = centered ? bounds.midY : bounds.minY + inset
+        let anchor: UnitPoint = centered ? .leading : .topLeading
+        avatar.place(at: CGPoint(x: bounds.minX + inset, y: y), anchor: anchor,
                      proposal: .init(width: mediaFirst && hasDetail ? 0 : side, height: mediaFirst && hasDetail ? 0 : side))
         if subviews.count > 1 {
-            subviews[1].place(at: CGPoint(x: bounds.minX + inset + (mediaFirst ? 0 : side + 16), y: bounds.minY + inset), anchor: .topLeading,
+            subviews[1].place(at: CGPoint(x: bounds.minX + inset + (mediaFirst ? 0 : side + 16), y: y), anchor: anchor,
                              proposal: .init(width: max(0, cache.fullWidth - (mediaFirst ? 0 : side + 16) - 2 * inset), height: nil))
         }
     }
@@ -371,7 +375,7 @@ struct SessionCurrentDJCard<Avatar: View, Detail: View>: View {
     let sessionID: String
     let state: SessionCurrentDJCardState
     let mood: String?
-    var surfaceTint: Color? = nil
+    var contentAlignment: VerticalAlignment = .top
     var mediaFirst = false
     @ViewBuilder let avatar: () -> Avatar
     @ViewBuilder let detail: () -> Detail
@@ -392,7 +396,8 @@ struct SessionCurrentDJCard<Avatar: View, Detail: View>: View {
     var body: some View {
         SessionCurrentDJCardLayout(sessionID: sessionID, expansion: compact ? 0 : 1,
             hasDetail: state == .expanded && !compact,
-            heldSize: (state == .unresolved || !mayResize) && remembered.sessionID == sessionID && remembered.size.height > 0 ? remembered.size : nil, mediaFirst: mediaFirst) {
+            heldSize: (state == .unresolved || !mayResize) && remembered.sessionID == sessionID && remembered.size.height > 0 ? remembered.size : nil,
+            contentAlignment: contentAlignment, mediaFirst: mediaFirst) {
             avatar().opacity(mediaFirst && state == .expanded ? 0 : 1)
                 .allowsHitTesting(!(mediaFirst && state == .expanded))
                 .accessibilityHidden(mediaFirst && state == .expanded)
@@ -403,7 +408,7 @@ struct SessionCurrentDJCard<Avatar: View, Detail: View>: View {
         // never cache a moment or issue a scroll request. Clip before the glass
         // so offscreen replacement text cannot spill into retained Flow rows.
         .clipShape(DJConnectCardAppearance.shape)
-        .djSessionFrostedSurface(currentMomentBorder: !compact, mood: mood, surfaceTint: surfaceTint)
+        .djSessionFrostedSurface(currentMomentBorder: !compact, mood: mood)
         .accessibilityElement(children: .contain)
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
         .onChange(of: Observation(sessionID: sessionID, state: state, visible: visible), initial: true) { _, observation in

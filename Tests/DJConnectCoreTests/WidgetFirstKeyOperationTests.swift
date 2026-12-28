@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(DeviceCheck)
+import DeviceCheck
+#endif
 import CryptoKit
 import Testing
 @testable import DJConnectCore
@@ -96,6 +99,43 @@ import Testing
         })
     }
 }
+#if canImport(DeviceCheck)
+@Test(.isolatedClientResources, arguments: [DCError.serverUnavailable.rawValue, DCError.invalidKey.rawValue])
+@MainActor func widgetFirstKeyOnlyResumesTheExactKeyAfterAppleServerUnavailable(_ code: Int) async throws {
+    let source = WidgetFirstKeyFixture()
+    let unavailable = NSError(domain: DCErrorDomain, code: code)
+    let original = source.ports()
+    var attestationInputs: (String, Data)?
+    let failed = WidgetFirstKeyOperation.Ports(load: original.load, save: original.save, challenge: original.challenge,
+        ownerCurrent: original.ownerCurrent, current: original.current, generateKey: original.generateKey,
+        attestKey: { key, hash in
+            attestationInputs = (key, hash)
+            throw unavailable
+        }, register: original.register, status: original.status)
+
+    await #expect(throws: NSError.self) { try await WidgetFirstKeyOperation.run(failed) }
+    let saved = try source.record()
+    let record = try #require(saved)
+    #expect(attestationInputs?.0 == record.keyIdentifier)
+    #expect(attestationInputs?.1 == record.challenge.clientDataHash)
+    #expect(source.calls[.register] == nil)
+    let resumed = WidgetFirstKeyFixture()
+    resumed.bytes = source.bytes
+    if code == DCError.serverUnavailable.rawValue {
+        #expect(record.phase == .attestationRetryable)
+        try await WidgetFirstKeyOperation.run(resumed.ports())
+        #expect(resumed.calls == [.attest: 1, .register: 1])
+        #expect(try resumed.record()?.keyIdentifier == record.keyIdentifier)
+    } else {
+        #expect(record.phase == .attestationStarted)
+        await #expect(throws: WidgetFirstKeyOperation.Failure.self) {
+            try await WidgetFirstKeyOperation.run(resumed.ports())
+        }
+        #expect(resumed.calls.isEmpty)
+    }
+}
+#endif
+
 @Test(.isolatedClientResources) @MainActor
 func widgetFirstKeyPreservesUnacknowledgedProofUntilRelayAdmitsExpiredSuccessor() async throws {
     let fixture = WidgetFirstKeyFixture()
