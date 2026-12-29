@@ -189,15 +189,17 @@ private final class ConsentWire: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 @Suite(.serialized) @MainActor struct DisplayConsentSessionTests {
-    @Test(.isolatedClientResources) func castLaunchMatchesThePairedClaimBeforeApproval() async throws {
+    @Test(.isolatedClientResources, arguments: [DJConnectClientType.ios, .macos])
+    func castLaunchMatchesThePairedClaimBeforeApproval(clientType: DJConnectClientType) async throws {
         for mode in ["normal", "cast-mismatch"] {
             ConsentWire.reset(mode)
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [ConsentWire.self]
             let origin = URL(string: "https://127.0.0.1:18801")!
             let client = DJConnectClient(baseURL: origin,
-                identity: DJConnectIdentity(deviceID: "djconnect-macos-ABCDEF123456", deviceName: "Fixture",
-                                            clientType: .macos, firmware: "test", platform: .macos),
+                identity: DJConnectIdentity(deviceID: "djconnect-\(clientType.rawValue)-ABCDEF123456", deviceName: "Fixture",
+                                            clientType: clientType, firmware: "test",
+                                            platform: clientType == .macos ? .macos : .ios),
                 tokenStore: DJConnectInMemoryTokenStore(token: "synthetic-owner"), session: URLSession(configuration: config))
             let flow = try DJConnectDisplayConsentSession(client: client, installationID: "fixture-install",
                 sessionID: "fixture-session", pairedLocalOrigin: origin, isCurrent: { true })
@@ -208,7 +210,7 @@ private final class ConsentWire: URLProtocol, @unchecked Sendable {
             #expect(body["receiver_id"] as? String == "88f78d37ee02414fa9430a4dce6407f6")
             #expect(body["session_id"] as? String == "fixture-session")
             #expect(body["identity"] as? [String: String] == [
-                "device_id": "djconnect-macos-ABCDEF123456", "client_type": "macos",
+                "device_id": "djconnect-\(clientType.rawValue)-ABCDEF123456", "client_type": clientType.rawValue,
             ])
             if mode == "normal" {
                 try await flow.resolve(code: claim.code, castClaim: claim)

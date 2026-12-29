@@ -434,7 +434,7 @@ public final class DJConnectClient: Sendable {
         receiverID: UUID, sessionID: String, expectedInstallationID: String,
         isCurrent: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> CastScreenClaim {
-        guard identity.clientType == .macos, DJConnectHybridTransport.trustedOrigin(baseURL), await isCurrent(),
+        guard [.ios, .macos].contains(identity.clientType), DJConnectHybridTransport.trustedOrigin(baseURL), await isCurrent(),
               !Task.isCancelled, !sessionID.isEmpty, !expectedInstallationID.isEmpty else { throw DJConnectError.invalidResponse }
         let originalToken = try loadedToken()
         let ownerIdentity = ["device_id": identity.deviceID, "client_type": identity.clientType.rawValue]
