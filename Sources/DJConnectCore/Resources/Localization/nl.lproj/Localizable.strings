@@ -1910,6 +1910,15 @@
 "ui.canvas.state.image_provider_required" = "Beeldgenerator instellen";
 "ui.canvas.state.waiting_screen" = "Wacht op scherm";
 "ui.canvas.state.unavailable" = "Wacht op scherm of verbinding";
+"ui.canvas.state.canvas_switchbot_album_full" = "SwitchBot-album is vol. Maak een plek vrij en vernieuw het kunstwerk.";
+"ui.canvas.state.canvas_switchbot_offline" = "De SwitchBot-fotolijst of hub is offline.";
+"ui.canvas.state.canvas_switchbot_cloud_error" = "SwitchBot Cloud kon de upload niet verwerken.";
+"ui.canvas.state.canvas_switchbot_access_denied" = "SwitchBot Cloud weigert toegang. Controleer de koppeling en het API-quotum in Home Assistant.";
+"ui.canvas.state.canvas_switchbot_rate_limited" = "SwitchBot-uploadlimiet bereikt. Probeer het later opnieuw.";
+"ui.canvas.state.canvas_switchbot_timeout" = "SwitchBot antwoordde niet op tijd. Controleer de fotolijst voordat je opnieuw probeert.";
+"ui.canvas.state.canvas_switchbot_uploading" = "Kunstwerk uploaden naar SwitchBot…";
+"ui.canvas.state.canvas_asset_lease_busy" = "Wachten op een beschikbare afbeeldingslink.";
+"ui.canvas.state.switchbot_setup_required" = "SwitchBot Cloud is niet beschikbaar. Controleer de integratie en fotolijst in Home Assistant.";
 
 "ui.displayConsent.remaining" = "Resterende sessietijd: %@";
 

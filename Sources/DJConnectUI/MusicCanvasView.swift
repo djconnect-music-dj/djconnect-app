@@ -518,6 +518,18 @@ struct MusicCanvasView: View {
         let known = ["disabled", "waiting_music", "preparing", "delivering", "displayed", "delivered_unknown",
                      "needs_setup", "discovered", "ready", "busy", "image_provider_required"]
         if known.contains(state) { return text("state." + state) }
+        switch state {
+        case "canvas_switchbot_album_full", "canvas_switchbot_offline", "canvas_switchbot_cloud_error",
+            "canvas_switchbot_access_denied", "canvas_switchbot_rate_limited", "canvas_switchbot_timeout",
+            "canvas_switchbot_uploading", "canvas_asset_lease_busy":
+            return text("state." + state)
+        case "canvas_switchbot_setup_required":
+            return text("state.switchbot_setup_required")
+        case "canvas_image_provider_required":
+            return text("state.image_provider_required")
+        default:
+            break
+        }
         if state == "canvas_image_provider_billing" { return text("provider.billing") }
         if state == "canvas_image_provider_failed" || state == "canvas_image_invalid" {
             return text("provider.unavailable")

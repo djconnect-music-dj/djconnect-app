@@ -4,6 +4,8 @@ All notable changes to DJConnect App are documented here.
 
 ## Unreleased
 
+- Show specific Music Canvas messages for a full SwitchBot album, offline devices, Cloud failures and upload limits.
+
 - Prepare Apple 4.1.23 build 40591 for internal qualification, so the consolidated client is distinguishable from the earlier performance build.
 
 - Open a fresh Moments notification once the app is active. Explain when an old

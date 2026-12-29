@@ -186,7 +186,12 @@ func musicCanvasLocalizesTheEntirePanel(language: String) {
                 "composition", "matte", "frame", "cadence", "cadence.track", "cadence.900",
                 "cadence.1800", "cadence.3600", "forget", "cleanup_remote",
                 "state.delivered_unknown", "uncertain", "tv_permission", "not_offered",
-                "new_artwork", "state.alternative_unchanged", "frame_finish"]
+                "new_artwork", "state.alternative_unchanged", "frame_finish",
+                "state.canvas_switchbot_album_full", "state.canvas_switchbot_offline",
+                "state.canvas_switchbot_cloud_error", "state.canvas_switchbot_access_denied",
+                "state.canvas_switchbot_rate_limited", "state.canvas_switchbot_timeout",
+                "state.canvas_switchbot_uploading", "state.canvas_asset_lease_busy",
+                "state.switchbot_setup_required"]
                 + DJConnectCanvasPresentation.frameFinishes.map({ "frame_finish." + $0 }) {
         let full = "ui.canvas." + key
         let value = DJConnectLocalization.localized(key: full, language: language)
