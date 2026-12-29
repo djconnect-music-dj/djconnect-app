@@ -16111,12 +16111,17 @@ public final class DJConnectAppModel: ObservableObject {
                           let target = DJConnectSessionSurfaceActivityController.ownedHostWakeTarget(presentationID: identity),
                           target.activityID == activityID else { return false }
                     if let (enrollment, token) = self.currentActivityEnrollment(identity: identity),
-                       token.activityID == activityID, enrollment.task?.isCancelled == false,
-                       enrollment.scope.updateScope != nil, enrollment.attemptIsCurrent?() == true,
+                       token.activityID == activityID, enrollment.scope.updateScope != nil,
                        publication.retainsActivityDuringEnrollment(presentationID: identity,
                            generation: enrollment.scope.presentationGeneration) {
-                        enrollment.deferredExpiry = publication
-                        return true
+                        // The server issues one authorization per device and session.
+                        // Expiring local content must not destroy the only native target
+                        // that can resume the retained authorization.
+                        if enrollment.runtime?.hasRetainedLiveActivityAuthorization == true { return true }
+                        if enrollment.task?.isCancelled == false, enrollment.attemptIsCurrent?() == true {
+                            enrollment.deferredExpiry = publication
+                            return true
+                        }
                     }
                     guard let observed = snapshot?.observedAt ?? priorLocalObservation,
                           self.desiredOrdinaryActivityUpdateScope == .privateExistingActivityPlayback,

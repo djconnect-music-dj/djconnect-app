@@ -58,6 +58,12 @@ import UIKit
         }
     }
 
+    /// Acknowledged, still-owned authorization for an existing Live Activity.
+    /// This does not allow publication or acquire a new delivery target.
+    public var hasRetainedLiveActivityAuthorization: Bool {
+        custody.originalPurposeContext?.surface == DJConnectPassiveSurface.liveActivity.rawValue
+    }
+
     public func begin() async throws {
         let received = try await custody.authorize()
         try Task.checkCancellation()
