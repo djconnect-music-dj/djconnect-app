@@ -9989,16 +9989,12 @@ private struct VibeCastDestinationPicker: View {
         .accessibilityIdentifier("vibecast-destination-picker")
         .onChange(of: scenePhase, initial: true) {
             if scansNetwork && scenePhase == .active {
-                #if os(iOS)
-                model.startLegacyCastDiscovery()
-                #else
                 discovery.start()
-                #endif
             } else {
-                discovery.stop(); model.stopLegacyCastDiscovery()
+                discovery.stop()
             }
         }
-        .onDisappear { discovery.stop(); model.stopLegacyCastDiscovery() }
+        .onDisappear { discovery.stop() }
         .task(id: castTarget) {
             guard let castTarget else { return }
             let ready = await model.resolveCastScreen(receiverID: castTarget)
@@ -10032,22 +10028,6 @@ private struct VibeCastDestinationPicker: View {
                     .buttonStyle(.plain)
                     .disabled(castTarget != nil)
                     .accessibilityIdentifier("vibecast-destination-screen")
-                #if os(iOS)
-                    ForEach(model.legacyCastDevices) { device in
-                        Button { model.connectLegacyCast(deviceID: device.id) } label: {
-                            destinationRow(device.name, isConnecting: model.legacyCastConnectingDeviceID == device.id) {
-                                GoogleCastDeviceGlyph()
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!model.canConnectLegacyCast || model.legacyCastConnectingDeviceID != nil)
-                        .accessibilityIdentifier("vibecast-cast-device-" + device.id)
-                    }
-                    if model.legacyCastState != .idle && model.legacyCastState != .stopped {
-                        Button(localizedKey(language, "ui.vibecast.cast.stop")) { model.stopLegacyCast() }
-                            .accessibilityIdentifier("vibecast-cast-stop")
-                    }
-                #else
                     ForEach(discovery.devices) { device in
                         Button {
                             castFailed = false
@@ -10061,7 +10041,6 @@ private struct VibeCastDestinationPicker: View {
                         .disabled(castTarget != nil || device.receiverID == nil || !model.canResolveDisplayConsent)
                         .accessibilityIdentifier("vibecast-cast-device-" + device.id)
                     }
-                #endif
                 }
             }
             if let statusKey {
@@ -10083,19 +10062,6 @@ private struct VibeCastDestinationPicker: View {
     }
 
     private var statusKey: String? {
-        #if os(iOS)
-        if model.legacyCastNeedsConfirmation { return "ui.vibecast.cast.confirm_again" }
-        switch model.legacyCastState {
-        case .connecting: return "ui.vibecast.cast.connecting"
-        case .presentingMoment, .presentingSilence: return "ui.vibecast.cast.presenting"
-        case .receiverReady, .snapshotAccepted: return "ui.vibecast.cast.waiting"
-        case .failed: return "ui.vibecast.cast.failed"
-        case .recovering: return "ui.vibecast.cast.waiting"
-        default: break
-        }
-        if !model.legacyCastDevices.isEmpty { return nil }
-        return "ui.vibecast.destinations.empty"
-        #else
         if castTarget != nil { return "ui.vibecast.cast.connecting" }
         if castFailed { return "ui.vibecast.cast.failed" }
         if discovery.devices.contains(where: { $0.receiverID != nil }) { return nil }
@@ -10103,7 +10069,6 @@ private struct VibeCastDestinationPicker: View {
         if discovery.failed { return "ui.vibecast.destinations.network" }
         if discovery.searching { return "ui.vibecast.destinations.scanning" }
         return "ui.vibecast.destinations.empty"
-        #endif
     }
 
     private func destinationRow<Icon: View>(_ title: String, isConnecting: Bool = false,

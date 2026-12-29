@@ -218,7 +218,7 @@ final class DJConnectIOSUITests: XCTestCase {
         #endif
     }
 
-    /// Discovery is read-only unless the operator selected one exact SDK ID.
+    /// Discovery is read-only until the operator selects an exact Bonjour receiver.
     func testPhysicalLiveCastOnSelectedDevice() throws {
         guard ProcessInfo.processInfo.environment["DJCONNECT_PHYSICAL_LIVE_QA"] == "1" else { throw XCTSkip("Physical QA is not armed") }
         #if targetEnvironment(simulator)
@@ -255,13 +255,16 @@ final class DJConnectIOSUITests: XCTestCase {
         }
         let target = app.buttons["vibecast-cast-device-"+id].firstMatch
         XCTAssertTrue(target.waitForExistence(timeout:15));XCTAssertTrue(target.isEnabled);target.tap()
-        let confirmed = app.staticTexts["VibeCast wordt door het scherm weergegeven."].firstMatch
-        XCTAssertTrue(confirmed.waitForExistence(timeout:30),"Receiver must confirm the actual owned handoff")
-        record("physical-Cast-correlated-status")
-        XCUIDevice.shared.press(.home);Thread.sleep(forTimeInterval:18);app.activate()
-        record("physical-Cast-after-background")
-        let stop = app.buttons["vibecast-cast-stop"].firstMatch
-        if stop.waitForExistence(timeout:10) { stop.tap() }
+        let confirmation = app.buttons["display-consent-confirm"].firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 45), "The selected receiver must return a correlated claim")
+        XCTAssertTrue(confirmation.isEnabled)
+        record("physical-Cast-awaiting-owner-approval")
+        confirmation.tap()
+        let stop = app.buttons["display-consent-stop"].firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout: 45), "The correlated display must become available to stop")
+        record("physical-Cast-correlated-display")
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 15))
         record("physical-Cast-owned-stop")
         #endif
     }
