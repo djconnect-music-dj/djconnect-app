@@ -359,13 +359,13 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
         // the delay to finish, then cap the one additional request at 3s.
         let retryUntil = ContinuousClock.now.advanced(by: .seconds(11))
         var retried = false
-        func fetch(_ path: String, cover: String? = nil,
+        func fetch(_ path: String, cover: String? = nil, timeout: TimeInterval = 10,
                    whileValid valid: @escaping @MainActor @Sendable () -> Bool) async throws -> Data {
             guard valid(), !Task.isCancelled else { throw CancellationError() }
             DJConnectWidgetOnlineRead.trace(cover == nil ? .readAttempt : .coverAttempt)
             do {
                 return try await sendRead(path: path, registrationID: auth.registration.registration_id,
-                    credential: auth.credential, coverAuthorization: cover, isCurrent: valid)
+                    credential: auth.credential, coverAuthorization: cover, timeout: timeout, isCurrent: valid)
             } catch {
                 guard !retried, Self.transientWidgetReadFailure(error),
                       ContinuousClock.now < retryUntil, valid(), !Task.isCancelled else { throw error }
@@ -409,43 +409,57 @@ private struct DJConnectWatchWidgetBackgroundRead: Decodable {
             }
             return .watch(try .init(projection: frame.passive_session, image: image, at: now))
         }
-        try DJConnectSurfacePushJSON.validate(data)
-        let frame = try JSONDecoder().decode(DJConnectOnlineWidgetBackgroundFrame.self, from: data)
-        guard frame.success && frame.contract_version == 1 && frame.cache_policy == "private,no-store",
-              auth.matches(frame.registration), frame.passive_session.session_id == record.sessionID,
-              let expires = DJConnectHistoryEntry.date(frame.passive_session.expires_at), expires <= remoteExpiry,
-              frame.passive_session.surface == .widget, frame.passive_session.isCurrent(at: now)
-        else { throw DJConnectError.invalidResponse }
-        let cache = try DJConnectPassiveSurfaceCache(projection: frame.passive_session, at: now)
-        guard supportsCover, let authorization = frame.cover_authorization,
-              authorization.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-              let artwork = frame.cover, let artworkExpiry = DJConnectHistoryEntry.date(artwork.expires_at),
-              let qualifiedProjection = try? frame.passive_session.admittingOnlineWidgetCover(artwork, at: now)
-        else {
-            DJConnectWidgetOnlineRead.trace(frame.cover == nil ? .coverAbsent : .coverRejected)
-            return .widget(cache)
-        }
-        let coveredCache = try DJConnectPassiveSurfaceCache(projection: qualifiedProjection, at: now)
-        let coverCurrent: @MainActor @Sendable () -> Bool = {
-            let time = Date()
-            return current() && time < artworkExpiry && cache.isCurrent(at: time)
-        }
-        do {
-            let body = try await fetch("widget/read-cover-v1", cover: authorization, whileValid: coverCurrent)
-            let cover = try JSONDecoder().decode(DJConnectOnlineWidgetCover.self, from: body)
-            let pixels = try cover.image(matching: authorization)
-            guard coverCurrent() else { throw CancellationError() }
-            return .widget(try coveredCache.staging(pixels: ["now_playing": pixels], at: Date()))
-        } catch DJConnectError.authStale {
-            throw CancellationError()
-        } catch DJConnectError.profile {
-            throw CancellationError()
-        } catch DJConnectError.server(statusCode: 410, message: _) {
-            throw CancellationError()
-        } catch {
-            DJConnectWidgetOnlineRead.trace(.coverUnavailable)
-            guard !Task.isCancelled, current(), cache.isCurrent(at: Date()) else { throw CancellationError() }
-            return .widget(cache)
+        var rendering = data
+        var rereadCover = false
+        while true {
+            let now = Date()
+            guard current(), !Task.isCancelled else { throw CancellationError() }
+            try DJConnectSurfacePushJSON.validate(rendering)
+            let frame = try JSONDecoder().decode(DJConnectOnlineWidgetBackgroundFrame.self, from: rendering)
+            guard frame.success && frame.contract_version == 1 && frame.cache_policy == "private,no-store",
+                  auth.matches(frame.registration), frame.passive_session.session_id == record.sessionID,
+                  let expires = DJConnectHistoryEntry.date(frame.passive_session.expires_at), expires <= remoteExpiry,
+                  frame.passive_session.surface == .widget, frame.passive_session.isCurrent(at: now)
+            else { throw DJConnectError.invalidResponse }
+            let cache = try DJConnectPassiveSurfaceCache(projection: frame.passive_session, at: now)
+            guard supportsCover, let authorization = frame.cover_authorization,
+                  authorization.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                  let artwork = frame.cover, let artworkExpiry = DJConnectHistoryEntry.date(artwork.expires_at),
+                  let qualifiedProjection = try? frame.passive_session.admittingOnlineWidgetCover(artwork, at: now)
+            else {
+                DJConnectWidgetOnlineRead.trace(frame.cover == nil ? .coverAbsent : .coverRejected)
+                return .widget(cache)
+            }
+            let coveredCache = try DJConnectPassiveSurfaceCache(projection: qualifiedProjection, at: now)
+            let coverCurrent: @MainActor @Sendable () -> Bool = {
+                let time = Date()
+                return current() && time < artworkExpiry && cache.isCurrent(at: time)
+            }
+            do {
+                let body = try await fetch("widget/read-cover-v1", cover: authorization,
+                                           timeout: rereadCover ? 3 : 10, whileValid: coverCurrent)
+                let cover = try JSONDecoder().decode(DJConnectOnlineWidgetCover.self, from: body)
+                let pixels = try cover.image(matching: authorization)
+                guard coverCurrent() else { throw CancellationError() }
+                return .widget(try coveredCache.staging(pixels: ["now_playing": pixels], at: Date()))
+            } catch DJConnectError.authStale {
+                throw CancellationError()
+            } catch DJConnectError.profile {
+                throw CancellationError()
+            } catch DJConnectError.server(statusCode: 410, message: _) {
+                throw CancellationError()
+            } catch DJConnectError.server(statusCode: 404, message: _) where !retried
+                        && ContinuousClock.now < retryUntil && coverCurrent() && !Task.isCancelled {
+                // A new playback sample or artwork can invalidate the exact cover
+                // descriptor between reads. Start from fresh rendering metadata.
+                retried = true
+                rereadCover = true
+                rendering = try await fetch("widget/read-rendering-v1", timeout: 3, whileValid: current)
+            } catch {
+                DJConnectWidgetOnlineRead.trace(.coverUnavailable)
+                guard !Task.isCancelled, current(), cache.isCurrent(at: Date()) else { throw CancellationError() }
+                return .widget(cache)
+            }
         }
     }
 

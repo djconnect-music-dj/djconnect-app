@@ -11,12 +11,13 @@ private final class SurfacePushHTTPWire: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static private var code = 200
     nonisolated(unsafe) static private var headerPatch: [String:String] = [:]
     nonisolated(unsafe) static private var initialCodes: [Int] = []
+    nonisolated(unsafe) static private var initialBodies: [Data?] = []
     nonisolated(unsafe) static private var networkFailures: [URLError.Code?] = []
     static func setup(_ data: Data, code: Int = 200, headers: [String:String] = [:], initial: [Int] = [],
-                      cover: Data? = nil, failures: [URLError.Code?] = []) {
+                      cover: Data? = nil, failures: [URLError.Code?] = [], bodies: [Data?] = []) {
         lock.withLock {
             requests = [];response = data;coverResponse = cover;Self.code = code;headerPatch = headers
-            initialCodes = initial;networkFailures = failures
+            initialCodes = initial;networkFailures = failures;initialBodies = bodies
         }
     }
     static var captured: [URLRequest] { lock.withLock { requests } }
@@ -36,7 +37,8 @@ private final class SurfacePushHTTPWire: URLProtocol, @unchecked Sendable {
         let (body,code,patch,failure) = Self.lock.withLock {
             Self.requests.append(captured)
             let next = Self.initialCodes.isEmpty ? Self.code : Self.initialCodes.removeFirst()
-            let data = captured.url?.lastPathComponent == "read-cover-v1" ? Self.coverResponse ?? Self.response : Self.response
+            let defaultBody = captured.url?.lastPathComponent == "read-cover-v1" ? Self.coverResponse ?? Self.response : Self.response
+            let data = Self.initialBodies.isEmpty ? defaultBody : Self.initialBodies.removeFirst() ?? defaultBody
             let failure = Self.networkFailures.isEmpty ? nil : Self.networkFailures.removeFirst()
             return (data, next, Self.headerPatch, failure)
         }
@@ -1633,6 +1635,28 @@ extension SurfacePushHTTPTests {
         #expect(recoveredCover.pixels["now_playing"] == pixels)
         #expect(SurfacePushHTTPWire.captured.compactMap { $0.url?.lastPathComponent } ==
             ["read-rendering-v1", "read-cover-v1", "read-cover-v1"])
+        let replacementAuthorization = String(repeating: "b", count: 64)
+        payload["cover_authorization"] = replacementAuthorization
+        let replacement = try JSONSerialization.data(withJSONObject: payload)
+        let replacementImage = try JSONSerialization.data(withJSONObject: ["success": true, "contract_version": 1,
+            "cover_authorization": replacementAuthorization, "image_b64": pixels.base64EncodedString()])
+        SurfacePushHTTPWire.setup(withCover, initial: [200, 404, 200, 200],
+                                 cover: replacementImage, bodies: [nil, nil, replacement])
+        guard case .widget(let replacedCover) = try await wire.readOnlineWidget(record, isCurrent: { true }) else {
+            Issue.record("Expected the cover from refreshed rendering metadata"); return
+        }
+        #expect(replacedCover.pixels["now_playing"] == pixels)
+        let coverReads = SurfacePushHTTPWire.captured
+        #expect(coverReads.compactMap { $0.url?.lastPathComponent } ==
+            ["read-rendering-v1", "read-cover-v1", "read-rendering-v1", "read-cover-v1"])
+        let updatedRequest = try #require(coverReads.last?.httpBody)
+        let updatedPayload = try #require(JSONSerialization.jsonObject(with: updatedRequest) as? [String: Any])
+        #expect(updatedPayload["cover_authorization"] as? String == replacementAuthorization)
+        SurfacePushHTTPWire.setup(withCover, initial: [200, 404, 200, 404])
+        guard case .widget(let missingReplacement) = try await wire.readOnlineWidget(record, isCurrent: { true }) else {
+            Issue.record("Expected metadata when the refreshed cover also disappeared"); return
+        }
+        #expect(missingReplacement.pixels.isEmpty && SurfacePushHTTPWire.captured.count == 4)
         for code in [401, 403, 410] {
             SurfacePushHTTPWire.setup(withCover, code: code, initial: [200])
             await #expect(throws: (any Error).self) { try await wire.readOnlineWidget(record, isCurrent: { true }) }
