@@ -1363,6 +1363,22 @@ public struct DJConnectOrdinaryLiveActivityTerminalReadiness: Sendable {
     }
 }
 
+public struct DJConnectLiveActivityRecovery: Sendable {
+    let fields: [String: DirectRichWireJSON]
+
+    public init(target: DJConnectOrdinaryLiveActivityTarget,
+                readiness: DJConnectOrdinaryLiveActivityTerminalReadiness, consentGeneration: UUID) throws {
+        guard ContinuousClock.now < readiness.expiresAt else { throw CancellationError() }
+        fields = ["activity_id": .string(target.observation.activityID),
+                  "presentation_id": .string(target.observation.presentationID),
+                  "presentation_generation": .string(target.presentationGeneration),
+                  "transport_operation_id": .string(readiness.transportOperation),
+                  "apns_environment": .string(readiness.environment),
+                  "consent_revision": .integer(readiness.revision),
+                  "consent_generation": .string(consentGeneration.uuidString.lowercased())]
+    }
+}
+
 extension DJConnectClient {
     @MainActor public func readOrdinaryLiveActivityTerminalReadiness(installation: String, session: String,
         consentRevision: Int64, isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws

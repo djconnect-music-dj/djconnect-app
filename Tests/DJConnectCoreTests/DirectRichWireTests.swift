@@ -68,6 +68,31 @@ import Testing
         #expect(throws: (any Error).self) { _ = try DirectRichRequest(operation: .status, originalBody: Data(raw.utf8)) }
     }
 
+    @Test func recoveryRequiresAnEnabledNativeActivityAndExactPresentation() throws {
+        let id = DirectRichWireJSON.string("63506d46-eeaf-409c-8d82-e6d01cc9e2fb")
+        let recovery: [String: DirectRichWireJSON] = [
+            "activity_id": .string("new-activity"), "presentation_id": id,
+            "presentation_generation": id, "transport_operation_id": .string("paired-operation"),
+            "apns_environment": .string("sandbox"), "consent_revision": .integer(1), "consent_generation": id,
+        ]
+        let fields: [String: DirectRichWireJSON] = [
+            "operation_id": id, "device_id": .string("djconnect-ios-ABCDEF012345"),
+            "client_type": .string("ios"), "session_id": .string("active-session"), "surface": .string("live_activity"),
+            "enabled": .bool(true), "os_snapshot_cache": .bool(true), "locked_display": .bool(true),
+            "recovery": .object(recovery),
+        ]
+        let authorized = try DirectRichRequest(operation: .authorize, profile: .activity, fields: fields)
+        #expect(try DirectRichRequest(operation: .authorize, originalBody: authorized.body).sha256 == authorized.sha256)
+        #expect(throws: (any Error).self) { _ = try DirectRichRequest(operation: .authorize, profile: .original, fields: fields) }
+        for (key, value) in [("enabled", DirectRichWireJSON.bool(false)), ("surface", .string("widget")),
+                             ("operation_id", .string("63506d46-eeaf-409c-8d82-e6d01cc9e2fc")),
+                             ("recovery", .object(recovery.filter { $0.key != "presentation_id" }))] {
+            var changed = fields
+            changed[key] = value
+            #expect(throws: (any Error).self) { _ = try DirectRichRequest(operation: .authorize, profile: .activity, fields: changed) }
+        }
+    }
+
     @Test func errorsAreClosedAndStatusBoundWithoutUnpairFallback() throws {
         for error in DirectRichServerError.allCases {
             let body = Data("{\"success\":false,\"contract_version\":1,\"error\":\"\(error.rawValue)\"}".utf8)

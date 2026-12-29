@@ -34,6 +34,19 @@ struct DirectRichRequest: Sendable {
         } else if fields["contract_version"] == .integer(1) {
             profile = .original
         } else { throw DJConnectError.invalidResponse }
+        if let recovery = fields["recovery"] {
+            guard operation == .authorize, profile == .activity,
+                  fields["enabled"] == .bool(true), fields["os_snapshot_cache"] == .bool(true),
+                  let value = recovery.object, value["presentation_id"] == fields["operation_id"],
+                  Set(value.keys) == ["activity_id", "presentation_id", "presentation_generation", "transport_operation_id",
+                                      "apns_environment", "consent_revision", "consent_generation"],
+                  let activityID = value["activity_id"]?.string, !activityID.isEmpty, activityID.utf8.count <= 200,
+                  ["presentation_id", "presentation_generation", "consent_generation"].allSatisfy({ Self.isUUID(value[$0]?.string) }),
+                  Self.matches(value["transport_operation_id"]?.string, "[A-Za-z0-9_-]{1,128}"),
+                  let environment = value["apns_environment"]?.string, ["sandbox", "production"].contains(environment),
+                  let revision = value["consent_revision"]?.integer, revision > 0 else { throw DJConnectError.invalidResponse }
+            expected.insert("recovery")
+        }
         guard Set(fields.keys) == expected else { throw DJConnectError.invalidResponse }
         switch operation {
         case .authorize, .status, .withdraw:
