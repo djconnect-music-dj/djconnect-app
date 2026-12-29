@@ -1910,6 +1910,15 @@
 "ui.canvas.state.image_provider_required" = "Set up image generator";
 "ui.canvas.state.waiting_screen" = "Waiting for screen";
 "ui.canvas.state.unavailable" = "Waiting for screen or connection";
+"ui.canvas.state.canvas_switchbot_album_full" = "SwitchBot album is full. Free a slot, then refresh the artwork.";
+"ui.canvas.state.canvas_switchbot_offline" = "SwitchBot frame or hub is offline.";
+"ui.canvas.state.canvas_switchbot_cloud_error" = "SwitchBot Cloud could not process the upload.";
+"ui.canvas.state.canvas_switchbot_access_denied" = "SwitchBot Cloud denied access. Check the connection and API quota in Home Assistant.";
+"ui.canvas.state.canvas_switchbot_rate_limited" = "SwitchBot upload limit reached. Try again later.";
+"ui.canvas.state.canvas_switchbot_timeout" = "SwitchBot did not respond in time. Check the frame before retrying.";
+"ui.canvas.state.canvas_switchbot_uploading" = "Uploading artwork to SwitchBot…";
+"ui.canvas.state.canvas_asset_lease_busy" = "Waiting for an image link to become available.";
+"ui.canvas.state.switchbot_setup_required" = "SwitchBot Cloud is unavailable. Check the integration and frame in Home Assistant.";
 
 "ui.displayConsent.remaining" = "Session time remaining: %@";
 

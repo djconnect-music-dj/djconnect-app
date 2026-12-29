@@ -1910,6 +1910,15 @@
 "ui.canvas.state.image_provider_required" = "Configurar generador de imágenes";
 "ui.canvas.state.waiting_screen" = "Esperando pantalla";
 "ui.canvas.state.unavailable" = "Esperando pantalla o conexión";
+"ui.canvas.state.canvas_switchbot_album_full" = "El álbum de SwitchBot está lleno. Libera un espacio y renueva la obra.";
+"ui.canvas.state.canvas_switchbot_offline" = "El marco o el concentrador SwitchBot está desconectado.";
+"ui.canvas.state.canvas_switchbot_cloud_error" = "SwitchBot Cloud no pudo procesar la carga.";
+"ui.canvas.state.canvas_switchbot_access_denied" = "SwitchBot Cloud denegó el acceso. Comprueba la conexión y la cuota de la API en Home Assistant.";
+"ui.canvas.state.canvas_switchbot_rate_limited" = "Se alcanzó el límite de carga de SwitchBot. Inténtalo más tarde.";
+"ui.canvas.state.canvas_switchbot_timeout" = "SwitchBot no respondió a tiempo. Comprueba el marco antes de volver a intentarlo.";
+"ui.canvas.state.canvas_switchbot_uploading" = "Subiendo la obra a SwitchBot…";
+"ui.canvas.state.canvas_asset_lease_busy" = "Esperando un enlace de imagen disponible.";
+"ui.canvas.state.switchbot_setup_required" = "SwitchBot Cloud no está disponible. Comprueba la integración y el marco en Home Assistant.";
 
 "ui.displayConsent.remaining" = "Tiempo de sesión restante: %@";
 
