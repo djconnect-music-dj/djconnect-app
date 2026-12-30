@@ -3631,6 +3631,17 @@ public final class DJConnectAppModel: ObservableObject {
             return original
         }
 
+        func replaceConsumedAuthorization(_ original: DJConnectDirectSessionRuntime,
+            _ create: () throws -> DJConnectDirectSessionRuntime) throws -> DJConnectDirectSessionRuntime {
+            guard !retired, registration == nil, runtime === original, original.authorizationWasConsumed else {
+                throw CancellationError()
+            }
+            let successor = try create()
+            original.cancelOwnedResources()
+            runtime = successor
+            return successor
+        }
+
         func wakeAuthorization(token: DJConnectActivityPushToken, origin: URL?,
             nowMilliseconds: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> DJConnectDirectSessionRuntime? {
             guard !retired, origin == scope.origin, origin?.scheme == "https",
@@ -16484,10 +16495,10 @@ public final class DJConnectAppModel: ObservableObject {
                     session: scope.session, consentRevision: scope.revision, isCurrent: current)
                 guard current() else { return }
                 stage = "Live Activity session authorization"
-                let runtime = try enrollment.authorization {
+                @MainActor func makeAuthorization(_ recovery: DJConnectLiveActivityRecovery? = nil) throws -> DJConnectDirectSessionRuntime {
                     try DJConnectDirectSessionRuntime(client: client, sessionID: scope.session,
                         surface: .liveActivity, lockedDisplay: true, sourceOwner: self, sourceGeneration: enrollment.generation,
-                        pairedIsCurrent: paired, ownerIsCurrent: ownsScope, captureAttempt: foreground,
+                        activityRecovery: recovery, pairedIsCurrent: paired, ownerIsCurrent: ownsScope, captureAttempt: foreground,
                         captureHostWakeAttempt: { [weak self] in
                             // The UIApplication token may arrive after ActivityKit's token.
                             guard let self, let hostToken = self.hostWakeOriginalAPNSToken else { return { false } }
@@ -16499,7 +16510,18 @@ public final class DJConnectAppModel: ObservableObject {
                             }
                         })
                 }
-                if runtime.phase == .idle { try await runtime.begin() }
+                var runtime = try enrollment.authorization { try makeAuthorization() }
+                if runtime.phase == .idle {
+                    do {
+                        try await runtime.begin()
+                    } catch where runtime.authorizationWasConsumed && current() {
+                        stage = "Live Activity presentation recovery"
+                        let recovery = try DJConnectLiveActivityRecovery(target: target, readiness: readiness,
+                                                                         consentGeneration: scope.consent)
+                        runtime = try enrollment.replaceConsumedAuthorization(runtime) { try makeAuthorization(recovery) }
+                        try await runtime.begin()
+                    }
+                }
                 guard current() else { return }
                 stage = "Live Activity target"
                 let registration = try await runtime.registerOrdinaryLiveActivity(target: target,

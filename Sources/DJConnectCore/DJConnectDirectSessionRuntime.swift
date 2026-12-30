@@ -14,6 +14,7 @@ import UIKit
     private let custody: DirectRichReadCustody
     private let captureHostWakeAttempt: (@MainActor @Sendable () -> (@MainActor @Sendable () -> Bool))?
     private var candidate: DirectRichReadCustody.Candidate?
+    public private(set) var authorizationWasConsumed = false
     private var statusOrigin: DJConnectDirectStatusObservationOrigin?
     private var registeredTokenIsCurrent: (@MainActor @Sendable () -> Bool)?
     private var registeredReadRetired = false
@@ -23,6 +24,7 @@ import UIKit
     public init(client: DJConnectClient, sessionID: String, surface: DJConnectPassiveSurface,
                 lockedDisplay: Bool,
                 sourceOwner: AnyObject? = nil, sourceGeneration: AnyObject? = nil,
+                activityRecovery: DJConnectLiveActivityRecovery? = nil,
                 pairedIsCurrent: @escaping @MainActor @Sendable () -> Bool,
                 ownerIsCurrent: @escaping @MainActor @Sendable () -> Bool,
                 captureAttempt: @escaping @MainActor @Sendable () -> (@MainActor @Sendable () -> Bool),
@@ -31,7 +33,7 @@ import UIKit
         self.captureHostWakeAttempt = captureHostWakeAttempt
         custody = try DirectRichReadCustody(client: client, sessionID: sessionID, surface: surface,
             lockedDisplay: lockedDisplay, profile: surface == .liveActivity ? .activity : .original,
-            pairedIsCurrent: pairedIsCurrent,
+            activityRecovery: activityRecovery, pairedIsCurrent: pairedIsCurrent,
             ownerIsCurrent: ownerIsCurrent, captureAttempt: captureAttempt)
     }
 
@@ -65,10 +67,15 @@ import UIKit
     }
 
     public func begin() async throws {
-        let received = try await custody.authorize()
-        try Task.checkCancellation()
-        guard received.isCurrent else { throw CancellationError() }
-        candidate = received
+        do {
+            let received = try await custody.authorize()
+            try Task.checkCancellation()
+            guard received.isCurrent else { throw CancellationError() }
+            candidate = received
+        } catch DirectRichServerError.purposeConsumed {
+            authorizationWasConsumed = true
+            throw DirectRichServerError.purposeConsumed
+        }
     }
 
     /// A positive operation after suspension needs the original foreground
