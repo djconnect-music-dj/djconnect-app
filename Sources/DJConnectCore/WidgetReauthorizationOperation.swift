@@ -95,6 +95,15 @@ import CryptoKit
         var challenge: Challenge?
         var proof: Data?
         var priorProjectPublication: String? = nil
+
+        func acknowledgedPredecessor(of publication: String, key: String, receipt originalReceipt: Data) -> String? {
+            guard phase == .ready, operationID == publication, challenge?.operationID == publication,
+                  proof == nil, keyIdentifier == key, receipt == originalReceipt,
+                  let priorProjectPublication, priorProjectPublication != publication,
+                  UUID(uuidString: priorProjectPublication)?.uuidString.lowercased() == priorProjectPublication
+            else { return nil }
+            return priorProjectPublication
+        }
     }
     struct Ports {
         let load: () throws -> Record?
@@ -136,8 +145,10 @@ import CryptoKit
         try Task.checkCancellation()
         guard ports.ownerCurrent(), challenge.map(ports.current) ?? true else { throw Failure.closed }
     }
+    @discardableResult
     static func run(key: String, receipt: Data, priorProjectPublication: String? = nil,
-                    nowMS: Int64 = Int64(Date().timeIntervalSince1970 * 1000), ports: Ports) async throws {
+                    replacingProjectPublication: String? = nil,
+                    nowMS: Int64 = Int64(Date().timeIntervalSince1970 * 1000), ports: Ports) async throws -> Record {
         try check(ports)
         guard let bytes = Data(base64Encoded: key), bytes.count == 32,
               bytes.base64EncodedString() == key, (1...4096).contains(receipt.count) else { throw Failure.invalidRecord }
@@ -145,6 +156,13 @@ import CryptoKit
         if var old = previous {
             guard uuidV7(old.operationID), old.keyIdentifier == key, old.receipt == receipt else {
                 throw Failure.unknown
+            }
+            if let replacingProjectPublication, let priorProjectPublication,
+               old.acknowledgedPredecessor(of: priorProjectPublication, key: key, receipt: receipt)
+                    == replacingProjectPublication {
+                // A stored Core acknowledgement survives the short-lived challenge.
+                // The caller must still check consent and prepare this exact successor.
+                return old
             }
             switch old.phase {
             case .challengeStarted, .challengeReceived, .assertionStarted, .assertionReady:
@@ -180,7 +198,7 @@ import CryptoKit
                     try await ports.status(challenge)
                     try checkStatus()
                     old.phase = .ready; old.proof = nil; try ports.save(old)
-                    return
+                    return old
                 }
             }
             try check(ports)
@@ -203,6 +221,7 @@ import CryptoKit
         try await ports.register(challenge,key,proof)
         try check(ports,challenge)
         record.phase = .ready; record.proof = nil; try ports.save(record)
+        return record
     }
     nonisolated static func uuidV7(_ value: String) -> Bool {
         UUID(uuidString:value)?.uuidString.lowercased() == value && value.dropFirst(14).first == "7" &&

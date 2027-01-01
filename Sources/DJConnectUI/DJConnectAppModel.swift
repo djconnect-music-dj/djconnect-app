@@ -15250,6 +15250,7 @@ public final class DJConnectAppModel: ObservableObject {
                 if work == .enroll {
                     evidence = try await client.enrollWidgetFirstKey(sourceReference: sourceReference,
                         renewedRegistration: intent.renewsRevokedRegistration == true ? intent.operationID : nil,
+                        replacingProjectPublication: rejected,
                         verifiedOrigin: origin, apnsEnvironment: environment == .production ? .production : nil,
                         installationProof: {
                             guard isCurrent(),
