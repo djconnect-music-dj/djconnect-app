@@ -826,3 +826,31 @@ func widgetFirstKeyResumesPreparedProofAndReadsOnlyStatusAfterLostResponse() asy
     #expect(retry.calls[.register] == (mode == "expiredUnsubmitted" ? 1 : 2))
     #expect(retry.calls[.status, default: 0] == (mode == "expiredUnsubmitted" ? 0 : 1))
 }
+
+@Test(.isolatedClientResources)
+@MainActor func acknowledgedWidgetSuccessorRetainsPredecessorAfterRestart() async throws {
+    let source = try WidgetReauthorizationFixture()
+    let rejected = "018e1234-5678-7abc-9123-123456789abc"
+    try await WidgetReauthorizationOperation.run(key: source.key, receipt: source.producer.receipt,
+        priorProjectPublication: rejected, ports: source.ports())
+
+    let restarted = try WidgetReauthorizationFixture()
+    restarted.bytes = source.bytes
+    restarted.expired = true
+    let publication = source.producer.operation
+    let acknowledged = try await WidgetReauthorizationOperation.run(key: restarted.key,
+        receipt: restarted.producer.receipt, priorProjectPublication: publication,
+        replacingProjectPublication: rejected, ports: restarted.ports())
+
+    #expect(acknowledged.acknowledgedPredecessor(of: publication, key: restarted.key,
+        receipt: restarted.producer.receipt) == rejected)
+    #expect(restarted.events.isEmpty)
+    #expect(acknowledged.acknowledgedPredecessor(of: rejected, key: restarted.key,
+        receipt: restarted.producer.receipt) == nil)
+    #expect(acknowledged.acknowledgedPredecessor(of: publication, key: restarted.key,
+        receipt: Data("another receipt".utf8)) == nil)
+    var pending = acknowledged
+    pending.phase = .registrationStarted
+    #expect(pending.acknowledgedPredecessor(of: publication, key: restarted.key,
+        receipt: restarted.producer.receipt) == nil)
+}

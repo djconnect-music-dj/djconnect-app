@@ -936,6 +936,7 @@ public final class DJConnectClient: Sendable {
     public func enrollWidgetFirstKey(
         sourceReference: String? = nil,
         renewedRegistration: UUID? = nil,
+        replacingProjectPublication: String? = nil,
         verifiedOrigin: URL? = nil,
         apnsEnvironment: DJConnectPushEnvironment? = nil,
         installationProof: (@MainActor @Sendable () async throws -> String)? = nil,
@@ -1045,6 +1046,7 @@ public final class DJConnectClient: Sendable {
         if !retainsCurrentReceipt {
             try await WidgetFirstKeyOperation.run(ports)
         }
+        var acknowledgedReauthorization: WidgetReauthorizationOperation.Record?
         // A replacement already completed the fresh registration path.
         if requiresReauthorization, try loadOriginal()?.challenge.operationID == originalRecord?.challenge.operationID {
             reportPhase("reauthorization")
@@ -1111,16 +1113,21 @@ public final class DJConnectClient: Sendable {
             },canCompareSubmittedStatus:{ challenge in
                 challenge.permitsStatusComparison(receipt:receipt,projectRelease:projectRelease)
             })
-            try await WidgetReauthorizationOperation.run(key:key,receipt:receipt,
-                priorProjectPublication: projectRelease == nil ? nil : previousPublication, ports:reauth)
+            acknowledgedReauthorization = try await WidgetReauthorizationOperation.run(key: key, receipt: receipt,
+                priorProjectPublication: projectRelease == nil ? nil : previousPublication,
+                replacingProjectPublication: projectRelease == nil ? nil : replacingProjectPublication, ports: reauth)
         }
         guard ownerCurrent(), let saved = try loadOriginal(), saved.phase == .registered,
               let receipt = saved.receipt else { throw DJConnectError.invalidResponse }
         var evidence = WidgetFirstKeyEvidence(operationID: saved.challenge.operationID,
             expiresAtMS: saved.challenge.receiptEvidenceExpiry(receipt))
         if projectRelease != nil {
-            evidence.projectPublicationID = saved.projectPublicationOperationID ?? saved.challenge.operationID
-            if let originalRecord, originalRecord.phase == .registered,
+            let publication = saved.projectPublicationOperationID ?? saved.challenge.operationID
+            evidence.projectPublicationID = publication
+            if let key = saved.keyIdentifier,
+               let prior = acknowledgedReauthorization?.acknowledgedPredecessor(of: publication, key: key, receipt: receipt) {
+                evidence.replacedPublicationID = prior
+            } else if let originalRecord, originalRecord.phase == .registered,
                originalRecord.challenge.operationID == saved.challenge.operationID ||
                 (expiredRegisteredEvidence(originalRecord) &&
                  saved.replacesUnsubmittedOperationID == originalRecord.challenge.operationID) {
